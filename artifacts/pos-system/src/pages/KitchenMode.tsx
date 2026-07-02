@@ -109,6 +109,26 @@ interface GroupedCard {
   allIds: string[];
 }
 
+// 🆕 2026-07-02 — TABLE KOTS card: everything one table is waiting on.
+interface TableCard {
+  key: string;
+  tableLabel: string;
+  floorLabel: string;
+  customerName: string;
+  captain: string;
+  totalQty: number;
+  oldestMins: number;
+  rows: Array<{
+    id: string;
+    itemName: string;
+    qty: number;
+    mins: number;
+    roundNum: number;
+    note: string;
+  }>;
+  allIds: string[];
+}
+
 export default function KitchenMode() {
   const { currentStaff, hasRole, logout } = useStaff();
   const [items, setItems] = useState<HodKDSItem[]>([]);
@@ -121,6 +141,20 @@ export default function KitchenMode() {
   const [station, setStation] = useState<"main" | "rt">(() =>
     getTabletFloor() === "rooftop" ? "rt" : "main",
   );
+  // 🆕 2026-07-02 (Khushi) — GROUP KOTS vs TABLE KOTS sub-tabs. Same live
+  // rows, display-only regrouping (zero new reads/writes). Chef's last pick
+  // is remembered per tablet. Works identically on MAIN and ROOFTOP.
+  const [viewMode, setViewMode] = useState<"group" | "table">(() => {
+    try {
+      return localStorage.getItem("hod_kds_view") === "table" ? "table" : "group";
+    } catch {
+      return "group";
+    }
+  });
+  const pickView = (v: "group" | "table") => {
+    setViewMode(v);
+    try { localStorage.setItem("hod_kds_view", v); } catch { /* fail-open */ }
+  };
   // 🆕 2026-07-02 (Khushi — "runner chit worked for a few items then STOPPED")
   // — on-screen diagnostic when a runner chit's paper never comes out. One-shot
   // getDoc probe ~12s after each bump (fail-open: probe error = no banner).
@@ -177,6 +211,54 @@ export default function KitchenMode() {
       });
     }
     // Sort cards by oldest first (FIFO fairness)
+    return Array.from(map.values()).sort((a, b) => b.oldestMins - a.oldestMins);
+  }, [items, station]);
+
+  // 🆕 2026-07-02 (Khushi) — TABLE KOTS view: same station-filtered rows,
+  // regrouped ONE CARD PER TABLE so the chef sees everything a table is
+  // waiting on. Display-only (no new reads/writes; bump paths identical).
+  const tableCards: TableCard[] = useMemo(() => {
+    const map = new Map<string, TableCard>();
+    for (const it of items) {
+      if (!it.id) continue;
+      if ((it.station || "main") !== station) continue;
+      const tableLabel = it.tableLabel || "—";
+      const floorLabel = it.floorLabel || "";
+      const key = `${tableLabel}|${floorLabel}`;
+      const mins = ageMinutes(it);
+      let t = map.get(key);
+      if (!t) {
+        t = {
+          key,
+          tableLabel,
+          floorLabel,
+          customerName: "",
+          captain: "",
+          totalQty: 0,
+          oldestMins: 0,
+          rows: [],
+          allIds: [],
+        };
+        map.set(key, t);
+      }
+      if (!t.customerName && it.customerName) t.customerName = it.customerName;
+      if (!t.captain && it.staff) t.captain = it.staff;
+      t.totalQty += it.qty || 1;
+      t.oldestMins = Math.max(t.oldestMins, mins);
+      t.allIds.push(it.id);
+      t.rows.push({
+        id: it.id,
+        itemName: it.itemName,
+        qty: it.qty || 1,
+        mins,
+        roundNum: it.roundNum || 1,
+        note: it.note || "",
+      });
+    }
+    for (const t of map.values()) {
+      // Oldest dish first inside the card (cook order), then by name for ties.
+      t.rows.sort((a, b) => b.mins - a.mins || a.itemName.localeCompare(b.itemName));
+    }
     return Array.from(map.values()).sort((a, b) => b.oldestMins - a.oldestMins);
   }, [items, station]);
 
@@ -348,15 +430,40 @@ export default function KitchenMode() {
             ))}
           </div>
           <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 42, fontWeight: 900, color: grouped.length > 0 ? "#23A094" : "#6B6B6B" }}>
-              {grouped.length}
+            <div style={{ fontSize: 42, fontWeight: 900, color: (viewMode === "table" ? tableCards.length : grouped.length) > 0 ? "#23A094" : "#6B6B6B" }}>
+              {viewMode === "table" ? tableCards.length : grouped.length}
             </div>
-            <div style={{ fontSize: 10, color: "#6B6B6B", letterSpacing: 1 }}>ACTIVE DISHES</div>
+            <div style={{ fontSize: 10, color: "#6B6B6B", letterSpacing: 1 }}>
+              {viewMode === "table" ? "ACTIVE TABLES" : "ACTIVE DISHES"}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* Empty state */}
+      {/* 🆕 2026-07-02 (Khushi) — GROUP KOTS / TABLE KOTS sub-tabs. Same data,
+          two ways to read it. Big chunky chips for greasy kitchen fingers. */}
+      <div style={{ display: "flex", gap: 0, marginBottom: 12, border: "2px solid #000", borderRadius: 8, overflow: "hidden", background: "#fff" }}>
+        {([
+          { v: "group" as const, label: "🍲 GROUP KOTS", sub: "BY DISH" },
+          { v: "table" as const, label: "🪧 TABLE KOTS", sub: "BY TABLE" },
+        ]).map((t) => (
+          <button
+            key={t.v}
+            onClick={() => pickView(t.v)}
+            style={{
+              flex: 1, padding: "14px 8px", border: "none", cursor: "pointer",
+              background: viewMode === t.v ? "#23A094" : "#fff",
+              color: viewMode === t.v ? "#fff" : "#000",
+              fontWeight: 900, fontSize: 17, letterSpacing: 1, lineHeight: 1.2,
+            }}
+          >
+            {t.label}
+            <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 2, opacity: 0.85 }}>{t.sub}</div>
+          </button>
+        ))}
+      </div>
+
+      {/* Empty state (both views read the same rows → same emptiness) */}
       {grouped.length === 0 && (
         <div style={{
           padding: 48, textAlign: "center", background: "#fff",
@@ -372,7 +479,8 @@ export default function KitchenMode() {
         </div>
       )}
 
-      {/* Grid of grouped cards */}
+      {/* Grid of grouped cards (GROUP KOTS view) */}
+      {viewMode === "group" && (
       <div style={{
         display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))",
         gap: 12,
@@ -489,6 +597,117 @@ export default function KitchenMode() {
           );
         })}
       </div>
+      )}
+
+      {/* 🆕 2026-07-02 — TABLE KOTS view: one card per table, every pending
+          dish inside. Same bump/runner paths; display-only regrouping. */}
+      {viewMode === "table" && (
+      <div style={{
+        display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))",
+        gap: 12,
+      }}>
+        {tableCards.map((t) => {
+          const c = ageColors(t.oldestMins);
+          const busy = t.allIds.every((id) => busyIds.has(id));
+          return (
+            <div
+              key={t.key}
+              style={{
+                background: c.bg, border: `3px solid ${c.border}`, borderRadius: 12, padding: 14,
+                animation: c.pulse ? "hodKdsUrgent 1.2s ease-in-out infinite" : "none",
+              }}
+            >
+              {/* Table header */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <span
+                    style={{
+                      display: "inline-block", padding: "5px 16px", borderRadius: 8,
+                      border: "2px solid #000", background: "#FF90E8", color: "#000",
+                      fontSize: 30, fontWeight: 900, lineHeight: 1.1,
+                      boxShadow: "3px 3px 0 #000", letterSpacing: 0.5,
+                    }}
+                  >
+                    {t.tableLabel}
+                  </span>
+                  <div style={{ marginTop: 6, fontSize: 13, fontWeight: 800, color: "#000", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {t.floorLabel ? t.floorLabel.split(" ")[0] : ""}
+                    {t.customerName ? ` · ${t.customerName}` : ""}
+                    {t.captain ? ` · 👨‍✈️ ${t.captain}` : ""}
+                  </div>
+                </div>
+                <div style={{ textAlign: "right", flexShrink: 0, marginLeft: 8 }}>
+                  <div style={{ fontSize: 11, color: c.border, fontWeight: 800, letterSpacing: 1 }}>{c.label}</div>
+                  <div style={{ fontSize: 24, fontWeight: 900, color: "#000" }}>{t.oldestMins}m</div>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: "#6B6B6B" }}>× {t.totalQty} ITEMS</div>
+                </div>
+              </div>
+
+              {/* Dishes for this table */}
+              <div style={{ marginBottom: 10, fontSize: 13 }}>
+                {t.rows.map((r) => (
+                  <div
+                    key={r.id}
+                    style={{
+                      display: "flex", justifyContent: "space-between", alignItems: "center",
+                      padding: "6px 8px", marginBottom: 4,
+                      background: "#fff", border: "1.5px solid #000", borderRadius: 6,
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 17, fontWeight: 900, color: "#000", lineHeight: 1.2 }}>
+                        {r.itemName.toUpperCase()}
+                        <span style={{ fontSize: 15, fontWeight: 900, color: "#FF5733" }}> ×{r.qty}</span>
+                      </div>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: "#6B6B6B" }}>
+                        {r.mins}m{r.roundNum > 1 ? ` · R${r.roundNum}` : ""}
+                      </div>
+                      {r.note && (
+                        <div style={{
+                          marginTop: 4, padding: "4px 8px", background: "#FFE066",
+                          border: "2px solid #000", borderRadius: 6, fontSize: 14,
+                          fontWeight: 800, color: "#000", lineHeight: 1.25,
+                          boxShadow: "2px 2px 0 #000",
+                        }}>
+                          📝 {r.note}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => handleBump(r.id)}
+                      disabled={busyIds.has(r.id)}
+                      style={{
+                        padding: "8px 14px", borderRadius: 6, border: "2px solid #000",
+                        background: busyIds.has(r.id) ? "#B0B0B0" : "#23A094",
+                        color: "#fff", fontSize: 13, fontWeight: 800, cursor: "pointer",
+                        marginLeft: 8, minWidth: 70,
+                      }}
+                    >
+                      {busyIds.has(r.id) ? "..." : "✓ BUMP"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Whole table ready → one runner chit for this table */}
+              {t.rows.length > 1 && (
+                <button
+                  onClick={() => handleBumpAll(t.allIds)}
+                  disabled={busy}
+                  style={{
+                    width: "100%", padding: "14px", borderRadius: 6, border: "2px solid #000",
+                    background: busy ? "#B0B0B0" : "#23A094",
+                    color: "#fff", fontSize: 16, fontWeight: 900, letterSpacing: 1, cursor: "pointer",
+                  }}
+                >
+                  {busy ? "BUMPING..." : `✓ TABLE READY — BUMP ALL × ${t.totalQty}`}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      )}
 
       {/* Footer hint */}
       {grouped.length > 0 && (

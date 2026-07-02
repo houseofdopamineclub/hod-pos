@@ -1882,7 +1882,7 @@ export async function updatePreparingRoundItems(
       // 🆕 2026-05-25 v2 (READ-COST FIX) — also clear the incoming-order
       // flag when the preparing round is fully removed, so the BarMode
       // dashboard tile doesn't keep showing an orphan with no items.
-      txn.update(ref, { tabRounds: rounds, pendingOrder: null, hasIncomingCustomerOrder: false });
+      txn.update(ref, { tabRounds: rounds, pendingOrder: null, hasIncomingCustomerOrder: false, incomingOrderNote: null });
       return { roundTotal: 0, removed: true };
     }
     const roundTotal = computeHodBreakdown(cleaned).grandTotal;
@@ -1971,7 +1971,9 @@ export async function activateCoverOrder(
       // 🆕 2026-05-25 (Khushi READ-COST FIX) — Clear the incoming-order
       // flag so the BarMode dashboard tile (subscribeIncomingCustomerOrders)
       // auto-dismisses without re-reading every cover. See helper below.
+      // 🆕 2026-07-02 — also clear the customer note mirror (see BarMode pre-order card).
       hasIncomingCustomerOrder: false,
+      incomingOrderNote: null,
     });
     return { newBalance: freshNewBal, updatedRounds: updRounds };
   }));

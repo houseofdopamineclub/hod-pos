@@ -1848,6 +1848,18 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             <div style={{ fontSize: 15, fontWeight: 900, color: "#000", letterSpacing: 0.3, textTransform: "uppercase" }}>📋 CUSTOMER PRE-ORDER — TAP −/+ IF OUT OF STOCK</div>
             {editBusy && <div style={{ fontSize: 12, fontWeight: 800, color: "#000" }}>Saving…</div>}
           </div>
+          {/* 🆕 2026-07-02 — customer note. Server-parked rounds (selfOrderPlace CF)
+              drop the round-level note, so the customer site mirrors it onto
+              cover.incomingOrderNote (rules-allowed flags write). Round note wins. */}
+          {(() => {
+            const note = String((_preparing as any)?.note || (cv as any).incomingOrderNote || "").trim();
+            if (!note) return null;
+            return (
+              <div style={{ background: "#FFF", border: "2px solid #000", borderRadius: 8, padding: "8px 12px", marginBottom: 10, fontSize: 14, fontWeight: 800, color: "#000" }}>
+                📝 NOTE: {note}
+              </div>
+            );
+          })()}
           {preOrderItems.map((it, i) => {
             const adjust = async (delta: number) => {
               if (editBusy) return;
