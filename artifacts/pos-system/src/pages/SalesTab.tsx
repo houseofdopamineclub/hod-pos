@@ -245,6 +245,29 @@ export default function SalesTab() {
     L.push("PAYMENT METHODS (real tender collected - cash/card/UPI into the drawer)");
     L.push("Method,Amount Rs");
     for (const m of PAY_META) L.push([m.label, Math.round(t.pay[m.key])].map(esc).join(","));
+    // 🆕 2026-07-02 — GROSS SALES TALLY (sums exactly to Gross Sales)
+    {
+      const gt = t.grossTally;
+      const rows: Array<[string, number]> = [
+        ["Cash (table settle)", gt.tender.cash], ["Card (table settle)", gt.tender.card],
+        ["UPI (table settle)", gt.tender.upi], ["Online", gt.tender.online],
+        ["Other tender", gt.tender.other + gt.tender.comp],
+        ["Zomato (net)", t.aggByPlatform.zomato.net], ["Swiggy (net)", t.aggByPlatform.swiggy.net],
+        ["EazyDiner (net)", t.aggByPlatform.eazydiner.net], ["Other app (net)", t.aggByPlatform.other.net],
+        ["Wallet prepaid - tables", gt.tender.wallet],
+        ["Wallet prepaid - bar", t.barGross - t.ncDue - t.ncBillDueBilled],
+        ["NC chargeable (due)", t.ncDue], ["Staff bill due (accrued)", t.ncBillDueBilled],
+        ["Complimentary", gt.comp], ["Discounts + platform cut", gt.giveaway],
+        ["Unsettled (open tables)", gt.unsettled],
+      ].filter(([, v]) => Math.abs(v as number) >= 0.5) as Array<[string, number]>;
+      const resid = t.grossSales - rows.reduce((s, [, v]) => s + v, 0);
+      if (Math.abs(resid) >= 1) rows.push(["Round-off / adjustment", resid]);
+      L.push("");
+      L.push("GROSS SALES TALLY (every payment mode behind GROSS - sums to Gross Sales)");
+      L.push("Mode,Amount Rs");
+      for (const [k, v] of rows) L.push([k, Math.round(v)].map(esc).join(","));
+      L.push(["TOTAL = GROSS SALES", Math.round(t.grossSales)].map(esc).join(","));
+    }
     if (t.pay.aggregator > 0) {
       L.push("");
       L.push("AGGREGATOR PAYMENTS (paid via food app - net = received after platform cut; excluded from in-house Net/Gross)");
@@ -351,6 +374,40 @@ export default function SalesTab() {
     () => !result ? [] : result.perNight.map((n) => ({ night: n.night.slice(5), Net: Math.round(n.netSales), Gross: Math.round(n.grossSales) })),
     [result],
   );
+
+  // 🆕 2026-07-02 (Khushi) — GROSS SALES TALLY: every mode of payment behind the
+  // GROSS SALES figure, summing to it exactly. Buckets come from grossTally
+  // (built in the SAME loop as tableGross), the bar wallet line is derived
+  // (barGross − ncDue − ncBillDueBilled = wallet redeemed at bar), and any
+  // sub-rupee drift is surfaced as an explicit "Round-off / adjustment" row so
+  // TOTAL === GROSS always. Display-only, zero extra reads.
+  const grossTallyRows = useMemo(() => {
+    if (!t) return [] as Array<{ label: string; sub?: string; value: number; give?: boolean }>;
+    const gt = t.grossTally;
+    const rows: Array<{ label: string; sub?: string; value: number; give?: boolean }> = [];
+    const push = (label: string, value: number, sub?: string, give?: boolean) => {
+      if (Math.abs(value) >= 0.5) rows.push({ label, sub, value, give });
+    };
+    push("Cash", gt.tender.cash, "collected at table settle");
+    push("Card", gt.tender.card, "collected at table settle");
+    push("UPI", gt.tender.upi, "collected at table settle");
+    push("Online", gt.tender.online, "website / Razorpay");
+    push("Other tender", gt.tender.other + gt.tender.comp);
+    for (const [key, label] of [["zomato", "Zomato"], ["swiggy", "Swiggy"], ["eazydiner", "EazyDiner"], ["other", "Other app"]] as const) {
+      push(label, t.aggByPlatform[key].net, "net — platform pays the venue");
+    }
+    push("Wallet (prepaid) — tables", gt.tender.wallet, "redeemed on table bills; cash for it came in at load time");
+    push("Wallet (prepaid) — bar", t.barGross - t.ncDue - t.ncBillDueBilled, "redeemed at the bar; cash for it came in at load time");
+    push("NC chargeable (due)", t.ncDue, "legacy NC overage — to collect");
+    push("Staff bill due (accrued)", t.ncBillDueBilled, "running tabs — collected later");
+    push("Complimentary", gt.comp, "full bill given free", true);
+    push("Discounts + platform cut", gt.giveaway, "in-house & app discounts, round-off", true);
+    push("Unsettled (open tables)", gt.unsettled, "billed, not yet settled", true);
+    const sum = rows.reduce((s, r) => s + r.value, 0);
+    const resid = t.grossSales - sum;
+    if (Math.abs(resid) >= 1) rows.push({ label: "Round-off / adjustment", value: resid, give: true });
+    return rows;
+  }, [t]);
 
   return (
     <div style={{ fontFamily: "Inter, sans-serif", color: C.ink }}>
@@ -509,6 +566,37 @@ export default function SalesTab() {
               </div>
             ) : null}
           </div>
+
+          {/* 🆕 2026-07-02 (Khushi) — GROSS SALES TALLY. Her ask: the payment-methods
+              pie (real cash collected) can NEVER equal GROSS (accrual, incl. SC+tax,
+              apps, wallets, dues) — so this card lists EVERY mode behind GROSS and
+              its TOTAL row equals the Gross Sales tile to the rupee. */}
+          {grossTallyRows.length > 0 && t ? (
+            <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, marginBottom: 16, overflowX: "auto" }}>
+              <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", marginBottom: 2 }}>🧮 Gross Sales Tally</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginBottom: 10 }}>
+                Where every ₹ of GROSS SALES went — cash / card / UPI, food apps (net), prepaid wallets, dues, comps &amp; discounts. Total = Gross Sales exactly.
+                The pie above is different on purpose: it shows real money into the drawer (wallet loads count when loaded, not when spent).
+              </div>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <tbody>
+                  {grossTallyRows.map((r) => (
+                    <tr key={r.label} style={{ borderTop: "1px solid #E5E5E0" }}>
+                      <td style={{ padding: "7px 4px", fontWeight: 800, color: r.give ? "#B45309" : C.ink }}>
+                        {r.label}
+                        {r.sub ? <span style={{ fontWeight: 700, color: C.grey, fontSize: 11 }}> · {r.sub}</span> : null}
+                      </td>
+                      <td style={{ padding: "7px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT, whiteSpace: "nowrap", color: r.give ? "#B45309" : C.ink }}>{inr(Math.round(r.value))}</td>
+                    </tr>
+                  ))}
+                  <tr style={{ borderTop: `2px solid ${C.ink}` }}>
+                    <td style={{ padding: "9px 4px", fontWeight: 900, textTransform: "uppercase", letterSpacing: 0.4 }}>Total = Gross Sales</td>
+                    <td style={{ padding: "9px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT, whiteSpace: "nowrap", color: C.accent }}>{inr(Math.round(t.grossSales))}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          ) : null}
 
           {/* 🆕 2026-06-30 (Khushi) — AGGREGATOR PAYMENTS split. Breaks the single
               "Aggregator" tender line into per-platform rows (Zomato / Swiggy /
@@ -736,6 +824,19 @@ function NcDashboard({
     [rangeDocs],
   );
 
+  // 🆕 2026-07-02 (Khushi) — WHO opened the tab: captain/staff bill-due rows are
+  // stamped with staffEmployeeId (CaptainMode settle → BILL DUE); bar NC tabs
+  // aren't. Display-only tag so captain-made rows are visibly present.
+  const byOf = (d: BillDueDoc) => (d.staffEmployeeId ? "👨‍✈️ Captain/Staff" : "🍸 Bar");
+  // 🆕 2026-07-02 (Khushi) — captain COMP bills (whole table comped to ₹0) live
+  // on the reservation doc, not on billDue → surface them from the venue-sales
+  // aggregate (t.compBills, filled when VENUE SALES range is LOADed).
+  const captainComps = useMemo(
+    () => (t?.compBills || []).slice().sort((a, b) => (b.night || "").localeCompare(a.night || "")),
+    [t],
+  );
+  const captainCompTotal = captainComps.reduce((s, c) => s + (c.value || 0), 0);
+
   const compValue = (d: BillDueDoc) => Math.round(d.compApplied ?? d.amountDue ?? 0);
   const billedOf = (d: BillDueDoc) =>
     Math.round((d.rounds || []).reduce((s, r) => s + (r.total || 0), 0) || d.totalBill || d.amountDue || 0);
@@ -755,6 +856,7 @@ function NcDashboard({
       {/* summary tiles (range aggregate from venue-sales, live outstanding) */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 22 }}>
         <DashTile label="NC Comp Given" value={inr(t ? t.ncComp : compTotal)} accent="#B45309" sub="≤₹1000, no tax · excluded from sales" />
+        <DashTile label="Captain Comp Bills" value={inr(captainCompTotal)} accent="#B45309" sub="tables comped to ₹0 · in loaded range" />
         <DashTile label="NC Bill Due Billed" value={inr(t?.ncBillDueBilled || 0)} accent={C.accent} sub="counts in Net/Gross" />
         <DashTile label="NC Bill Due Outstanding" value={inr(billOutstanding)} sub="balance owed (live)" />
         <DashTile label="Owners Owed" value={inr(ownerTotal)} sub="excluded from sales · live" />
@@ -766,9 +868,10 @@ function NcDashboard({
           <Empty>No open NC bill-due tabs. 🎉</Empty>
         ) : (
           <NcTable
-            head={["Person", "Role", "Billed", "Paid", "Balance", "Rounds", "Payments", "Open For"]}
+            head={["Person", "By", "Role", "Billed", "Paid", "Balance", "Rounds", "Payments", "Open For"]}
             rows={openBillDue.map((d) => [
               d.customerName || "—",
+              byOf(d),
               d.role || "—",
               inr(billedOf(d)),
               inr(Math.round(d.amountPaid || 0)),
@@ -777,7 +880,7 @@ function NcDashboard({
               String((d.payments || []).length),
               createdMs(d) ? fmtDur(Date.now() - createdMs(d)) : "—",
             ])}
-            highlightCol={4}
+            highlightCol={5}
           />
         )}
       </Section>
@@ -798,16 +901,17 @@ function NcDashboard({
           <Empty>No settled NC bill-due tabs in {loadedRange || "this range"}.</Empty>
         ) : (
           <NcTable
-            head={["Person", "Role", "Billed", "Opened", "Settled", "Lifetime"]}
+            head={["Person", "By", "Role", "Billed", "Opened", "Settled", "Lifetime"]}
             rows={settledBillDue.map((d) => [
               d.customerName || "—",
+              byOf(d),
               d.role || "—",
               inr(billedOf(d)),
               createdMs(d) ? new Date(createdMs(d)).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—",
               clearedMs(d) ? new Date(clearedMs(d)).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—",
               createdMs(d) && clearedMs(d) ? fmtDur(clearedMs(d) - createdMs(d)) : "—",
             ])}
-            highlightCol={5}
+            highlightCol={6}
           />
         )}
       </Section>
@@ -855,6 +959,38 @@ function NcDashboard({
               d.operationalNight || "—",
             ])}
             highlightCol={2}
+          />
+        )}
+      </Section>
+
+      {/* ── 🆕 2026-07-02 (Khushi) — CAPTAIN COMP BILLS (from venue-sales aggregate) ──
+          Whole table bills settled COMPLIMENTARY in Captain Mode live on the
+          reservation doc (not billDue) → they never showed in this tab. Zero new
+          reads: rows come from the already-LOADed VENUE SALES range aggregate. */}
+      <Section title="👨‍✈️ Captain Comp Bills — Tables Comped to ₹0 (in range)">
+        {!t ? (
+          <Empty>
+            <button onClick={onLoad} disabled={loading}
+              style={{ padding: "10px 22px", borderRadius: 8, background: loading ? C.grey : C.pink, border: `2px solid ${C.ink}`, color: C.ink, fontSize: 14, fontWeight: 900, letterSpacing: 0.6, cursor: loading ? "default" : "pointer", boxShadow: SHADOW_SM }}>
+              {loading ? "LOADING…" : "LOAD RANGE"}
+            </button>
+            <div style={{ marginTop: 8 }}>Pick a date range under VENUE SALES, then LOAD to see captain-comped table bills.</div>
+          </Empty>
+        ) : captainComps.length === 0 ? (
+          <Empty>No captain-comped table bills in {loadedRange || "this range"}.</Empty>
+        ) : (
+          <NcTable
+            head={["Table", "Guest", "Captain", "Comp Value", "Reason", "Approved By", "Night"]}
+            rows={captainComps.map((c) => [
+              c.tableId || "—",
+              c.name || "—",
+              c.captain || "—",
+              inr(c.value || 0),
+              c.reason || "—",
+              c.approvedBy || "—",
+              c.night || "—",
+            ])}
+            highlightCol={3}
           />
         )}
       </Section>

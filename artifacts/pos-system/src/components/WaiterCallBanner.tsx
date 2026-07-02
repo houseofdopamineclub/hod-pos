@@ -26,10 +26,33 @@ export function WaiterCallBanner({ staffName, role }: { staffName: string; role:
 
   // Beep — same shape as CaptainMode's useAudioAlert(true) so it's already
   // familiar to staff. Triple-tone urgent ring (660 → 880 → 1100 Hz).
+  // 🔴 2026-07-02 (Khushi LIVE) — same suspended-AudioContext bug as CaptainMode's
+  // useAudioAlert: a context first constructed OUTSIDE a user gesture (our beep
+  // fires from a Firestore snapshot) starts "suspended" and schedules oscillators
+  // SILENTLY forever. Unlock/resume on the first tap anywhere + try resume()
+  // inside every beep. Fail-open — alerts stay visual if audio is unsupported.
+  useEffect(() => {
+    const unlock = () => {
+      try {
+        if (!audioRef.current) audioRef.current = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+        if (audioRef.current.state === "suspended") void audioRef.current.resume();
+      } catch { /* audio unsupported */ }
+    };
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    window.addEventListener("touchstart", unlock, { passive: true });
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("touchstart", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+
   const beep = () => {
     try {
       if (!audioRef.current) audioRef.current = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
       const ctx = audioRef.current;
+      if (ctx.state === "suspended") void ctx.resume();
       [660, 880, 1100].forEach((freq, i) => {
         const o = ctx.createOscillator();
         const g = ctx.createGain();

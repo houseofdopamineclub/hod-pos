@@ -138,6 +138,20 @@ export interface PaymentMix {
 // gross = full bill printed to the guest; net = what the venue actually received
 // after the platform discount. (discount = gross − net.)
 export interface AggPlatformAmt { gross: number; net: number; }
+
+// 🆕 2026-07-02 (Khushi) — GROSS SALES TALLY: where every rupee of grossSales
+// went, by settlement mode. Accumulated in the SAME processRes loop that builds
+// tableGross (never a parallel recompute) so the identity holds to the rupee:
+//   Σtender + giveaway + comp + unsettled === tableGross
+// and the bar side is derived on display as barGross − ncDue − ncBillDueBilled
+// (= wallet redeemed at the bar). DISPLAY/REPORT only — no money write-path.
+export interface GrossTally {
+  tender: PaymentMix; // settled TABLE bills: fresh tender (cash/card/upi/online/other),
+                      // wallet = prepaid slices redeemed on tables, aggregator = platform NET
+  giveaway: number;   // discounts + platform cut + round-off on settled table bills (signed)
+  comp: number;       // complimentary table bills, full gross (subtotal+SC+tax)
+  unsettled: number;  // non-cancelled tables still OPEN (billed, not yet settled)
+}
 export interface AggByPlatform {
   zomato: AggPlatformAmt;
   swiggy: AggPlatformAmt;
@@ -191,6 +205,27 @@ export interface VenueSales {
 
   // ── per-platform aggregator settlement (subset of pay.aggregator) ──
   aggByPlatform: AggByPlatform;
+
+  // ── 🆕 gross-sales tally (buckets sum to grossSales, see GrossTally) ──
+  grossTally: GrossTally;
+
+  // ── 🆕 2026-07-02 (Khushi) — CAPTAIN COMP BILLS: whole table bills settled as
+  //  COMPLIMENTARY (₹0) in Captain Mode live on the reservation doc (NOT on an
+  //  NC billDue doc), so the Boss→Sales NC tab used to show only BAR-created
+  //  comps. Capture a lite row per comp bill here so the NC tab lists them.
+  //  Display/report-only; pay.comp already carried the value (unchanged).
+  compBills: CompBillLite[];
+}
+
+/** 🆕 2026-07-02 — one captain-comped table bill (display row for the NC tab). */
+export interface CompBillLite {
+  night: string;
+  tableId: string;
+  name: string;       // guest / booking name on the table
+  captain: string;    // who settled it
+  value: number;      // comped bill value (complimentaryValue)
+  reason: string;
+  approvedBy: string;
 }
 
 const zeroPay = (): PaymentMix => ({
@@ -210,6 +245,13 @@ const zeroSales = (night: string): VenueSales => ({
   ncOwner: 0, ncBillDueBilled: 0, ncBillDueOutstanding: 0,
   pay: zeroPay(),
   aggByPlatform: zeroAggByPlatform(),
+  grossTally: zeroGrossTally(),
+  compBills: [],
+});
+
+// 🆕 2026-07-02 — gross-sales tally accumulator (see GrossTally).
+const zeroGrossTally = (): GrossTally => ({
+  tender: zeroPay(), giveaway: 0, comp: 0, unsettled: 0,
 });
 
 // 🆕 2026-06-30 — per-platform aggregator settlement accumulator.
@@ -355,9 +397,33 @@ export function aggregateNight(
     }
 
     // payment mix — settlement tender (only settled bills tender money)
+    // 🆕 2026-07-02 — grossTally: in the SAME branches, bucket this table's FULL
+    // gross (subtotal+sc+tax, exactly what tableGross just accrued) by settlement
+    // mode so Σbuckets === tableGross to the rupee (giveaway soaks the remainder:
+    // discounts, platform cut, round-off — signed, never clamped).
+    const gt = out.grossTally;
+    const grossHere = subtotal + sc + tax;
     const comp = (r as { complimentary?: boolean }).complimentary;
     if (comp) {
-      out.pay.comp += num((r as { complimentaryValue?: number }).complimentaryValue) || (subtotal + sc + tax - disc);
+      const compVal = num((r as { complimentaryValue?: number }).complimentaryValue) || (subtotal + sc + tax - disc);
+      out.pay.comp += compVal;
+      gt.comp += grossHere;
+      // 🆕 2026-07-02 — lite row for the NC tab's "Captain Comp Bills" list.
+      // All fields defaulted to ""/0 (never undefined) so the summary-cache
+      // setDoc serializes cleanly.
+      const rr = r as {
+        captainName?: string; complimentaryReason?: string; complimentaryApprovedBy?: string;
+        customerName?: string; createdBy?: string;
+      };
+      out.compBills.push({
+        night,
+        tableId: String(r.tableId || ""),
+        name: String(rr.customerName || r.customerName || ""),
+        captain: String(rr.captainName || rr.createdBy || ""),
+        value: Math.round(compVal),
+        reason: String(rr.complimentaryReason || ""),
+        approvedBy: String(rr.complimentaryApprovedBy || ""),
+      });
     } else if (isPaid) {
       if (!isInhouse(r)) {
         const aggGross = num((r as { aggregatorGrossAmount?: number }).aggregatorGrossAmount) || (num(r.amountPaid) || billFinal);
@@ -369,6 +435,12 @@ export function aggregateNight(
         const pk = aggPlatformKey((r.aggregator || r.source || "") + "");
         out.aggByPlatform[pk].gross += aggGross;
         out.aggByPlatform[pk].net += num(aggNet);
+        // grossTally: platform NET + any wallet slice; the rest (platform cut +
+        // round-off) is giveaway.
+        const aggWallet = num((r as { walletPaidAmount?: number }).walletPaidAmount);
+        gt.tender.aggregator += num(aggNet);
+        gt.tender.wallet += aggWallet;
+        gt.giveaway += grossHere - num(aggNet) - aggWallet;
       } else {
         // walletSlice = the part paid from a pre-loaded cover. We do NOT add it
         // to pay.wallet — that money's real tender (cash/card/upi) is counted at
@@ -380,11 +452,20 @@ export function aggregateNight(
         if (splits && splits.length) {
           const sum = splits.reduce((s, sp) => s + num(sp.amount), 0);
           const f = sum > 0 ? direct / sum : 0;
-          for (const sp of splits) out.pay[tenderKey(sp.method)] += num(sp.amount) * f;
+          for (const sp of splits) {
+            out.pay[tenderKey(sp.method)] += num(sp.amount) * f;
+            gt.tender[tenderKey(sp.method)] += num(sp.amount) * f; // scaled → Σ === direct
+          }
         } else if (direct > 0) {
           out.pay[tenderKey(r.paymentMode || "")] += direct;
+          gt.tender[tenderKey(r.paymentMode || "")] += direct;
         }
+        // grossTally: wallet slice + fresh tender; discount + round-off → giveaway.
+        gt.tender.wallet += walletSlice;
+        gt.giveaway += grossHere - direct - walletSlice;
       }
+    } else {
+      gt.unsettled += grossHere; // still open — billed but not yet settled
     }
   };
   for (const r of res) processRes(r);
@@ -629,6 +710,15 @@ function sumSales(nights: VenueSales[]): VenueSales {
       t.aggByPlatform[k].gross += n.aggByPlatform[k].gross;
       t.aggByPlatform[k].net += n.aggByPlatform[k].net;
     }
+    // 🆕 2026-07-02 — gross-sales tally (sums linearly, identity preserved)
+    for (const k of Object.keys(t.grossTally.tender) as Array<keyof PaymentMix>) {
+      t.grossTally.tender[k] += n.grossTally.tender[k];
+    }
+    t.grossTally.giveaway += n.grossTally.giveaway;
+    t.grossTally.comp += n.grossTally.comp;
+    t.grossTally.unsettled += n.grossTally.unsettled;
+    // 🆕 2026-07-02 — captain comp bills merge by simple concat (lite rows)
+    if (n.compBills.length) t.compBills.push(...n.compBills);
   }
   return t;
 }
@@ -678,15 +768,30 @@ export function aggregateVenueSales(raw: VenueRaw, foodNames?: Set<string>): Ven
 //  tender total reconciles to the grand Total — the way her old Digitory
 //  "Sales Report" did. This is a SETTLEMENT view (how each bill was PAID),
 //  DISTINCT from the whole-venue ACCRUAL dashboard above:
-//    • Prepaid       = paid from a pre-loaded wallet (every bar-cover bill, plus
-//                      any table slice covered by wallet redemption).
-//    • Cash/Card/UPI = fresh tender collected at settle time.
+//    • Prepaid       = paid from a pre-loaded wallet (door cover-charge money +
+//                      online top-ups redeemed on bar bills, plus any table
+//                      slice covered by wallet redemption).
+//    • Cash/Card/UPI = fresh tender collected at settle time, PLUS (🆕 2026-07-02,
+//                      Khushi) the portion of a bar bill funded by CASHIER
+//                      RECHARGES at the bar (`*_topup` txns, capped at the bill
+//                      total) — recharge money shows as its real tender here,
+//                      not as Prepaid. Walk-ins therefore read as cash/card/upi.
 //    • SWIGGY/ZOMATO = aggregator NET received (unknown aggregators → UPI).
 //    • Due Payment   = credit / salary / pay-later.
 //    • Token         = always 0 (HOD has no token tender; column kept for parity).
 //  EXCLUDED (no clean single-bill tender → would break the reconciliation):
 //  complimentary bills + ALL NC (comp / owner / bill-due) — those live in the
 //  separate NC dashboard. So this report = real, fully-settled sales only.
+/** Minimal per-item capture for the DEPARTMENT SUMMARY (display-only). */
+export interface TicketDeptItem {
+  n: string;            // item name
+  cat?: string;          // category label if present
+  t?: string;            // menu tab id ("food"|"liquor"|"nab"|"smoke") when stamped
+  alc?: boolean;         // alcohol flag (drinks default alcoholic when undefined)
+  qty: number;
+  line: number;          // p × qty (base price, pre-discount pre-tax)
+}
+
 export interface SalesTicketRow {
   ticketNo: string;
   guests: number;
@@ -701,6 +806,8 @@ export interface SalesTicketRow {
   // tender split (sums to `total`)
   cash: number; swiggy: number; zomato: number; token: number;
   card: number; due: number; upi: number; prepaid: number;
+  /** Item lines for the ACCOUNT SUMMARY department block (optional, display-only). */
+  items?: TicketDeptItem[];
 }
 
 type TenderCol = "cash" | "swiggy" | "zomato" | "token" | "card" | "due" | "upi" | "prepaid";
@@ -775,6 +882,14 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
       basePrice: subtotal, discount: disc, netSales: net,
       serviceCharge: sc, tax, roundOff, total,
       cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: 0,
+      items: items.map((it) => ({
+        n: String(it.n || "—"),
+        cat: String((it as { cat?: string }).cat || "") || undefined,
+        t: (it as { t?: string }).t,
+        alc: (it as { alc?: boolean }).alc,
+        qty: num(it.qty) || 1,
+        line: num(it.p) * (num(it.qty) || 1),
+      })),
     };
 
     if (!inhouse) {
@@ -823,18 +938,144 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
     const subtotal = num(last.subtotal) || Math.max(0, total - sc - tax + disc);
     const net = Math.max(0, subtotal - disc);
     const roundOff = Math.round((total - (net + sc + tax)) * 100) / 100;
+    // dept items = all activated/served rounds (bar bill is the cumulative full tab)
+    const barItems: TicketDeptItem[] = [];
+    for (const rd of c.tabRounds || []) {
+      if (!rd || (rd.status !== "activated" && rd.status !== "served")) continue;
+      for (const it of rd.items || []) {
+        barItems.push({
+          n: String(it.n || "—"),
+          cat: String((it as { cat?: string }).cat || "") || undefined,
+          t: (it as { t?: string }).t,
+          alc: (it as { alc?: boolean }).alc,
+          qty: num(it.qty) || 1,
+          line: num(it.p) * (num(it.qty) || 1),
+        });
+      }
+    }
+    // 🆕 2026-07-02 (Khushi) — CASHIER RECHARGES made AT THE BAR must show in
+    // their REAL tender column (Cash/Card/UPI), not lumped into Prepaid. Only
+    // money loaded via `${method}_topup` / `split_topup` transactions (bartender
+    // recharges — incl. every walk-in, whose whole tab is collected this way)
+    // moves out; the door cover-charge activation and online top-ups stay
+    // Prepaid. Allocation is capped at the ticket total so the row's tender
+    // columns STILL sum exactly to Total (unspent recharge balance stays out).
+    let rcCash = 0, rcCard = 0, rcUpi = 0;
+    let remaining = total;
+    const takeTo = (col: "cash" | "card" | "upi", amt: number) => {
+      const a = Math.min(Math.max(0, amt), remaining);
+      if (a <= 0) return;
+      if (col === "cash") rcCash += a; else if (col === "card") rcCard += a; else rcUpi += a;
+      remaining -= a;
+    };
+    for (const tx of (c as { transactions?: HodTransaction[] }).transactions || []) {
+      if (remaining <= 0) break;
+      const ty = String((tx as { type?: string }).type || "");
+      if (ty === "split_topup") {
+        const sp = (tx as { split?: { cash?: number; upi?: number; card?: number } }).split || {};
+        takeTo("cash", num(sp.cash)); takeTo("upi", num(sp.upi)); takeTo("card", num(sp.card));
+      } else {
+        const m = /^(cash|card|upi)_topup$/.exec(ty);
+        if (m) takeTo(m[1] as "cash" | "card" | "upi", num((tx as { amount?: number }).amount));
+      }
+    }
+    rcCash = Math.round(rcCash); rcCard = Math.round(rcCard); rcUpi = Math.round(rcUpi);
+    let barPrepaid = total - rcCash - rcCard - rcUpi; // residual → Prepaid, sums exactly
+    while (barPrepaid < 0) { // per-column rounding pushed ₹1 over — shave the largest
+      if (rcCash >= rcCard && rcCash >= rcUpi) rcCash -= 1;
+      else if (rcCard >= rcUpi) rcCard -= 1;
+      else rcUpi -= 1;
+      barPrepaid += 1;
+    }
     rows.push({
       ticketNo: String(last.billNumber || (c as { ref?: string }).ref || c.tableId || ""),
       guests: num((c as { partySize?: number }).partySize) || num((c as { guests?: number }).guests) || 1,
       closeAt: String(last.at || ""),
       basePrice: subtotal, discount: disc, netSales: net,
       serviceCharge: sc, tax, roundOff, total,
-      cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: total,
+      cash: rcCash, swiggy: 0, zomato: 0, token: 0, card: rcCard, due: 0, upi: rcUpi, prepaid: barPrepaid,
+      items: barItems,
     });
   }
 
   rows.sort((a, b) => new Date(a.closeAt || 0).getTime() - new Date(b.closeAt || 0).getTime());
   return rows;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  ACCOUNT SUMMARY (Digitory-style) — one-page rollup of buildSalesTickets
+// ─────────────────────────────────────────────────────────────────────────
+//  Every figure is derived from the SAME per-ticket rows the Sales Report CSV
+//  uses, so both always reconcile with each other. Display/report-only.
+//   • Tips — not a tracked tender at HOD → always 0 (matches Digitory sample).
+//   • Item Discount — HOD has no per-item discounts → 0; everything is an
+//     "Open Discount" (in-house % + aggregator platform reductions combined).
+//   • CGST / SGST — GST is always split 50/50.
+//   • DEPARTMENTS — FOOD / LIQUOR / NAB / SMOKE from each ticket's item lines:
+//     explicit menu-tab stamp (it.t) wins; else smoke-regex, food-name set,
+//     and drinks default ALCOHOLIC (mirrors isHodItemGstExempt). Dept "net"
+//     apportions the bill discount pro-rata by item value (display-only).
+
+export interface DeptTotals { qty: number; base: number; net: number; }
+
+export interface AccountSummary {
+  orders: number; guests: number;
+  basePrice: number; discount: number; netSales: number;
+  serviceCharge: number; tips: number; tax: number; roundOff: number; total: number;
+  avgPerCover: number;
+  cgst: number; sgst: number;
+  itemDiscount: number; openDiscount: number;
+  pay: { cash: number; card: number; upi: number; zomato: number; swiggy: number; token: number; due: number; prepaid: number };
+  departments: { food: DeptTotals; liquor: DeptTotals; nab: DeptTotals; smoke: DeptTotals };
+}
+
+export function buildAccountSummary(
+  tickets: SalesTicketRow[],
+  foodNames?: Set<string>,
+): AccountSummary {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const out: AccountSummary = {
+    orders: tickets.length, guests: 0,
+    basePrice: 0, discount: 0, netSales: 0,
+    serviceCharge: 0, tips: 0, tax: 0, roundOff: 0, total: 0,
+    avgPerCover: 0, cgst: 0, sgst: 0, itemDiscount: 0, openDiscount: 0,
+    pay: { cash: 0, card: 0, upi: 0, zomato: 0, swiggy: 0, token: 0, due: 0, prepaid: 0 },
+    departments: {
+      food: { qty: 0, base: 0, net: 0 },
+      liquor: { qty: 0, base: 0, net: 0 },
+      nab: { qty: 0, base: 0, net: 0 },
+      smoke: { qty: 0, base: 0, net: 0 },
+    },
+  };
+  const deptOf = (it: TicketDeptItem): "food" | "liquor" | "nab" | "smoke" => {
+    const t = (it.t || "").toLowerCase();
+    if (t === "smoke" || SMOKE_RE.test(it.n) || SMOKE_RE.test(it.cat || "")) return "smoke";
+    if (t === "food" || (foodNames?.has(normName(it.n)) ?? false) || /^food/i.test(it.cat || "")) return "food";
+    if (t === "nab" || it.alc === false) return "nab";
+    return "liquor"; // drinks default alcoholic (mirrors isHodItemGstExempt)
+  };
+  for (const t of tickets) {
+    out.guests += t.guests;
+    out.basePrice += t.basePrice; out.discount += t.discount; out.netSales += t.netSales;
+    out.serviceCharge += t.serviceCharge; out.tax += t.tax; out.roundOff += t.roundOff; out.total += t.total;
+    out.pay.cash += t.cash; out.pay.card += t.card; out.pay.upi += t.upi;
+    out.pay.zomato += t.zomato; out.pay.swiggy += t.swiggy; out.pay.token += t.token;
+    out.pay.due += t.due; out.pay.prepaid += t.prepaid;
+    // dept pass — apportion this bill's discount pro-rata across its item lines
+    const factor = t.basePrice > 0 ? t.netSales / t.basePrice : 1;
+    for (const it of t.items || []) {
+      const d = out.departments[deptOf(it)];
+      d.qty += it.qty; d.base += it.line; d.net += it.line * factor;
+    }
+  }
+  out.openDiscount = out.discount;
+  out.cgst = r2(out.tax / 2); out.sgst = r2(out.tax - out.cgst);
+  out.avgPerCover = out.guests > 0 ? r2(out.total / out.guests) : 0;
+  (["basePrice", "discount", "netSales", "serviceCharge", "tax", "roundOff", "total", "openDiscount"] as const)
+    .forEach((k) => { out[k] = r2(out[k]); });
+  (Object.keys(out.pay) as Array<keyof AccountSummary["pay"]>).forEach((k) => { out.pay[k] = r2(out.pay[k]); });
+  (Object.values(out.departments)).forEach((d) => { d.base = r2(d.base); d.net = r2(d.net); });
+  return out;
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -858,7 +1099,7 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 5;
+export const SUMMARY_SCHEMA = 7; // 7 = 🆕 compBills captain-comp list (2026-07-02); 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
 /** Inclusive list of YYYY-MM-DD nights from `start` to `end` (calendar days). */
@@ -904,6 +1145,40 @@ function summaryFromDoc(night: string, data: Record<string, unknown>): VenueSale
       online: num(p.online), aggregator: num(p.aggregator), comp: num(p.comp), other: num(p.other),
     },
     aggByPlatform: aggByPlatformFromDoc(data.aggByPlatform),
+    grossTally: grossTallyFromDoc(data.grossTally),
+    compBills: compBillsFromDoc(data.compBills, night),
+  };
+}
+
+// 🆕 2026-07-02 — rebuild the captain-comp-bill list from a cached doc,
+// defaulting every field so a legacy/partial doc never breaks the dashboard.
+function compBillsFromDoc(raw: unknown, night: string): CompBillLite[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((v) => {
+    const o = (v || {}) as Record<string, unknown>;
+    return {
+      night: typeof o.night === "string" && o.night ? o.night : night,
+      tableId: String(o.tableId || ""),
+      name: String(o.name || ""),
+      captain: String(o.captain || ""),
+      value: num(o.value),
+      reason: String(o.reason || ""),
+      approvedBy: String(o.approvedBy || ""),
+    };
+  });
+}
+
+// 🆕 2026-07-02 — rebuild the gross-sales tally from a cached doc, defaulting
+// every bucket so a legacy/partial doc never NaNs the dashboard.
+function grossTallyFromDoc(raw: unknown): GrossTally {
+  const src = (raw || {}) as Record<string, unknown>;
+  const p = (src.tender || {}) as Record<string, unknown>;
+  return {
+    tender: {
+      wallet: num(p.wallet), cash: num(p.cash), card: num(p.card), upi: num(p.upi),
+      online: num(p.online), aggregator: num(p.aggregator), comp: num(p.comp), other: num(p.other),
+    },
+    giveaway: num(src.giveaway), comp: num(src.comp), unsettled: num(src.unsettled),
   };
 }
 

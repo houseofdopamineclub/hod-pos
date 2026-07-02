@@ -21,7 +21,7 @@
 //   ORANGE → modified discount OR any override/source-swap OR billStale
 //            OR unpaid > 30min after bill
 //   GREEN  → paid clean, single bill print, no overrides
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { collection, onSnapshot, query, where, Timestamp } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -41,6 +41,11 @@ import {
   parseSettlementCsv, reconcile,
   type ReconResult, type SettlementVendor,
 } from "@/lib/settlement-recon";
+import {
+  fetchVenueRange, buildSalesTickets, buildAccountSummary,
+  type AccountSummary,
+} from "@/lib/venue-sales";
+import { HOD_MENU_ITEMS } from "@/lib/hod-menu";
 
 const GOLD = "#C9A84C";
 const RED = "#ef4444";
@@ -601,7 +606,103 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
   const [guestlist, setGuestlist] = useState<HodGuestlistEntry[]>([]);
   const [covers, setCovers] = useState<Array<HodCover & { id: string }>>([]);
   const [orphans, setOrphans] = useState<any[]>([]);
-  const [view, setView] = useState<"tables" | "wallets" | "tally" | "edc" | "settlement">("tables");
+  const [view, setView] = useState<"tables" | "wallets" | "sales" | "tally" | "edc" | "settlement">("tables");
+
+  // ── 🆕 2026-07-02 SALES REPORT (Digitory-style ACCOUNT SUMMARY) view state ──
+  // One-shot on-demand fetch (same cheap getDocs the Sales dashboard uses):
+  // idle Reports pays ZERO extra reads — nothing loads until LOAD is tapped.
+  const [salesFrom, setSalesFrom] = useState<string>("");
+  const [salesTo, setSalesTo] = useState<string>("");
+  const [salesBusy, setSalesBusy] = useState(false);
+  const [salesErr, setSalesErr] = useState("");
+  const [salesData, setSalesData] = useState<{ from: string; to: string; sum: AccountSummary } | null>(null);
+
+  // Static menu food-name set for the department classifier (zero reads —
+  // items usually carry their own menu-tab stamp; this is only the fallback).
+  const salesFoodNames = useMemo(
+    () => new Set(HOD_MENU_ITEMS
+      .filter((m) => (m as { group?: string }).group === "food")
+      .map((m) => String(m.name || "").toLowerCase().replace(/\s+/g, " ").trim())),
+    [],
+  );
+
+  const loadSalesSummary = async () => {
+    if (salesBusy) return;
+    let s = salesFrom || selectedDate, e = salesTo || selectedDate;
+    if (s > e) { const tmp = s; s = e; e = tmp; }
+    setSalesBusy(true); setSalesErr("");
+    try {
+      const raw = await fetchVenueRange(s, e);
+      const tickets = buildSalesTickets(raw);
+      setSalesData({ from: s, to: e, sum: buildAccountSummary(tickets, salesFoodNames) });
+    } catch {
+      setSalesErr("Could not load the sales report. Please try again."); // 🛟 fail-open
+    } finally {
+      setSalesBusy(false);
+    }
+  };
+
+  const exportAccountSummary = () => {
+    if (!salesData) { alert("Load the report first."); return; }
+    const { from, to, sum } = salesData;
+    const m2 = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const esc = (v: unknown) => { const str = v == null ? "" : String(v); return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str; };
+    const L: string[] = [];
+    L.push(["Account Summary", "House of Dopamine", `From : ${from}  To : ${to}`].map(esc).join(","));
+    L.push("");
+    L.push("SALES");
+    L.push(`Order Count,${sum.orders}`);
+    L.push(`Guest Count,${sum.guests}`);
+    L.push(`Base Price,${m2(sum.basePrice)}`);
+    L.push(`Discount,${m2(sum.discount)}`);
+    L.push(`Net Sales,${m2(sum.netSales)}`);
+    L.push(`Service Charge,${m2(sum.serviceCharge)}`);
+    L.push(`Tips,${m2(0)}`);
+    L.push(`Tax,${m2(sum.tax)}`);
+    L.push(`Round Off,${m2(sum.roundOff)}`);
+    L.push(`Total,${m2(sum.total)}`);
+    L.push(`Average Per Cover,${m2(sum.avgPerCover)}`);
+    L.push("");
+    L.push("TAXES");
+    L.push(`CGST,${m2(sum.cgst)}`);
+    L.push(`SGST,${m2(sum.sgst)}`);
+    L.push(`Total Tax,${m2(sum.tax)}`);
+    L.push("");
+    L.push("DISCOUNT SUMMARY");
+    L.push(`Item Discount,${m2(0)}`);
+    L.push(`Open Discount,${m2(sum.openDiscount)}`);
+    L.push(`Total Discount,${m2(sum.discount)}`);
+    L.push("");
+    L.push("PAYMENT SUMMARY");
+    L.push(`Cash,${m2(sum.pay.cash)}`);
+    L.push(`Card,${m2(sum.pay.card)}`);
+    L.push(`UPI,${m2(sum.pay.upi)}`);
+    L.push(`ZOMATO,${m2(sum.pay.zomato)}`);
+    L.push(`SWIGGY,${m2(sum.pay.swiggy)}`);
+    L.push(`Prepaid (Wallet),${m2(sum.pay.prepaid)}`);
+    L.push(`Due Payment,${m2(sum.pay.due)}`);
+    L.push(`Token,${m2(sum.pay.token)}`);
+    L.push(`Total,${m2(sum.total)}`);
+    L.push("");
+    L.push("SERVICE SUMMARY");
+    L.push(`Dine In (checks),${sum.orders}`);
+    L.push(`Dine In (total),${m2(sum.total)}`);
+    L.push("");
+    L.push("DEPARTMENT SUMMARY");
+    L.push("Department,Qty,Base Price,Net Sales");
+    for (const [key, label] of [["food", "FOOD"], ["liquor", "LIQUOR"], ["nab", "NAB"], ["smoke", "SMOKE"]] as const) {
+      const d = sum.departments[key];
+      L.push([label, d.qty, m2(d.base), m2(d.net)].map(esc).join(","));
+    }
+    const dTot = Object.values(sum.departments).reduce((a, d) => ({ qty: a.qty + d.qty, base: a.base + d.base, net: a.net + d.net }), { qty: 0, base: 0, net: 0 });
+    L.push(["Total", dTot.qty, m2(dTot.base), m2(dTot.net)].join(","));
+    const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `HOD_AccountSummary_${from}_to_${to}.csv`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
   // Settlement reconciliation: lazily populated when the accountant uploads
   // a Pine Labs (or Razorpay) settlement export. Lives in component state
   // because the file is local — never round-tripped to Firestore.
@@ -1386,6 +1487,13 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
             background: view === "wallets" ? "#FF90E8" : "#fff", color: "#000" }}>
             🎟 Wallets / Guestlist ({walletRows.length})
           </button>
+          <button onClick={() => { setView("sales"); if (!salesFrom) { setSalesFrom(selectedDate); setSalesTo(selectedDate); } }}
+            title="Digitory-style one-page ACCOUNT SUMMARY: sales, taxes, discounts, payment summary, department (FOOD/LIQUOR/NAB/SMOKE) breakdown. One-shot fetch — zero reads until you tap LOAD."
+            style={{ padding: "8px 14px", borderRadius: 8, fontSize: 12, fontWeight: 800, cursor: "pointer",
+              border: "2px solid #000", boxShadow: view === "sales" ? "3px 3px 0px #000" : "none", transform: view === "sales" ? "translate(-1px,-1px)" : "none",
+              background: view === "sales" ? "#FF90E8" : "#fff", color: "#000" }}>
+            📊 Sales Report
+          </button>
           <button onClick={() => setView("tally")}
             title="Compares every printed KOT against the final bill (subtracting manager-approved voids). Catches drinks served but never billed = cash-pocket leakage."
             style={{ padding: "8px 14px", borderRadius: 8, fontSize: 12, fontWeight: 800, cursor: "pointer",
@@ -1464,7 +1572,9 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
       {/* 🆕 2026-06-15 v3.301 (Khushi) — removed the standing "📡 DATA SOURCE"
           caption banner that sat above the filter bar (visual clutter). */}
 
-      {/* Filter bar — search + ⚙ filter toggle + export */}
+      {/* Filter bar — search + ⚙ filter toggle + export (hidden on the SALES
+          REPORT view, which has its own range picker + export) */}
+      {view !== "sales" && (
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12, alignItems: "center" }}>
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="🔍 Search name / phone / table / captain / event"
           style={{ flex: "1 1 240px", padding: "8px 12px", borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 12 }} />
@@ -1488,6 +1598,144 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
           </button>
         )}
       </div>
+      )}
+
+      {/* 🆕 2026-07-02 — SALES REPORT view (Digitory-style ACCOUNT SUMMARY).
+          One-shot on-demand fetch: zero reads until LOAD is tapped. All figures
+          derive from the SAME buildSalesTickets rows as the per-ticket Sales
+          Report CSV, so the two always reconcile. */}
+      {view === "sales" && (() => {
+        const money = (n: number) => `₹${n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        const Row = ({ label, value, bold, color }: { label: string; value: string; bold?: boolean; color?: string }) => (
+          <div style={{ display: "flex", justifyContent: "space-between", padding: "5px 0", borderBottom: "1px dashed #ddd", fontSize: 12 }}>
+            <span style={{ color: "#444", fontWeight: bold ? 900 : 600 }}>{label}</span>
+            <span style={{ color: color || "#000", fontWeight: bold ? 900 : 700, fontVariantNumeric: "tabular-nums" }}>{value}</span>
+          </div>
+        );
+        const Card = ({ title, children }: { title: string; children: ReactNode }) => (
+          <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 10, boxShadow: "3px 3px 0px #000", padding: 14 }}>
+            <div style={{ fontSize: 12, fontWeight: 900, color: "#000", marginBottom: 8, letterSpacing: .5 }}>{title}</div>
+            {children}
+          </div>
+        );
+        const s = salesData?.sum;
+        const dTot = s ? Object.values(s.departments).reduce((a, d) => ({ qty: a.qty + d.qty, base: a.base + d.base, net: a.net + d.net }), { qty: 0, base: 0, net: 0 }) : null;
+        return (
+          <div>
+            {/* range picker + load + export */}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 12,
+              background: "#fff", border: "2px solid #000", borderRadius: 10, boxShadow: "3px 3px 0px #000", padding: 12 }}>
+              <span style={{ fontSize: 12, fontWeight: 900, color: "#000" }}>📊 ACCOUNT SUMMARY</span>
+              <label style={{ fontSize: 11, fontWeight: 700, color: "#444" }}>From
+                <input type="date" value={salesFrom || selectedDate} onChange={(e) => setSalesFrom(e.target.value)}
+                  style={{ marginLeft: 6, padding: "6px 8px", borderRadius: 8, border: "2px solid #000", background: "#fff", color: "#000", fontSize: 12, fontWeight: 700 }} />
+              </label>
+              <label style={{ fontSize: 11, fontWeight: 700, color: "#444" }}>To
+                <input type="date" value={salesTo || selectedDate} onChange={(e) => setSalesTo(e.target.value)}
+                  style={{ marginLeft: 6, padding: "6px 8px", borderRadius: 8, border: "2px solid #000", background: "#fff", color: "#000", fontSize: 12, fontWeight: 700 }} />
+              </label>
+              <button onClick={loadSalesSummary} disabled={salesBusy}
+                style={{ padding: "8px 16px", borderRadius: 8, border: "2px solid #000", boxShadow: "2px 2px 0px #000",
+                  background: salesBusy ? "#eee" : "#23A094", color: salesBusy ? "#888" : "#fff", fontWeight: 900, fontSize: 12, cursor: salesBusy ? "default" : "pointer" }}>
+                {salesBusy ? "⏳ LOADING…" : "📥 LOAD REPORT"}
+              </button>
+              {salesData && (
+                <button onClick={exportAccountSummary}
+                  style={{ padding: "8px 16px", borderRadius: 8, border: "none", background: GOLD, color: "#030305", fontWeight: 900, fontSize: 12, cursor: "pointer" }}>
+                  ⬇ Export CSV
+                </button>
+              )}
+              <span style={{ fontSize: 10, color: "#888" }}>Nights run 7AM → 7AM · fully-settled bills only (comp + NC excluded — see NC dashboard)</span>
+            </div>
+            {salesErr && (
+              <div style={{ marginBottom: 12, padding: "10px 12px", borderRadius: 8, background: "#FEE2E2", border: "2px solid #000", color: "#991B1B", fontSize: 12, fontWeight: 800 }}>
+                ⚠️ {salesErr}
+              </div>
+            )}
+            {!salesData && !salesBusy && !salesErr && (
+              <div style={{ padding: "24px 12px", textAlign: "center", color: "#888", fontSize: 13, fontWeight: 700 }}>
+                Pick a date range and tap 📥 LOAD REPORT.
+              </div>
+            )}
+            {s && (
+              <>
+                <div style={{ fontSize: 11, color: "#888", fontWeight: 700, marginBottom: 8 }}>
+                  🏠 House of Dopamine · {salesData!.from === salesData!.to ? `Night of ${salesData!.from}` : `${salesData!.from} → ${salesData!.to}`}
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 12, alignItems: "start" }}>
+                  <Card title="💰 SALES">
+                    <Row label="Order Count" value={String(s.orders)} />
+                    <Row label="Guest Count" value={String(s.guests)} />
+                    <Row label="Base Price" value={money(s.basePrice)} />
+                    <Row label="Discount" value={money(s.discount)} color={s.discount > 0 ? RED : undefined} />
+                    <Row label="Net Sales" value={money(s.netSales)} />
+                    <Row label="Service Charge" value={money(s.serviceCharge)} />
+                    <Row label="Tips" value={money(0)} />
+                    <Row label="Tax" value={money(s.tax)} />
+                    <Row label="Round Off" value={money(s.roundOff)} />
+                    <Row label="Total" value={money(s.total)} bold color="#23A094" />
+                    <Row label="Average Per Cover" value={money(s.avgPerCover)} />
+                  </Card>
+                  <div style={{ display: "grid", gap: 12 }}>
+                    <Card title="🧾 TAXES">
+                      <Row label="CGST (2.5%)" value={money(s.cgst)} />
+                      <Row label="SGST (2.5%)" value={money(s.sgst)} />
+                      <Row label="Total Tax" value={money(s.tax)} bold />
+                    </Card>
+                    <Card title="🏷 DISCOUNT SUMMARY">
+                      <Row label="Item Discount" value={money(0)} />
+                      <Row label="Open Discount" value={money(s.openDiscount)} />
+                      <Row label="Total Discount" value={money(s.discount)} bold color={s.discount > 0 ? RED : undefined} />
+                    </Card>
+                    <Card title="🍽 SERVICE SUMMARY">
+                      <Row label="Dine In — checks" value={String(s.orders)} />
+                      <Row label="Dine In — total" value={money(s.total)} bold />
+                    </Card>
+                  </div>
+                  <Card title="💳 PAYMENT SUMMARY">
+                    <Row label="Cash" value={money(s.pay.cash)} />
+                    <Row label="Card" value={money(s.pay.card)} />
+                    <Row label="UPI" value={money(s.pay.upi)} />
+                    <Row label="ZOMATO (net)" value={money(s.pay.zomato)} />
+                    <Row label="SWIGGY (net)" value={money(s.pay.swiggy)} />
+                    <Row label="Prepaid (Wallet)" value={money(s.pay.prepaid)} />
+                    <Row label="Due Payment" value={money(s.pay.due)} />
+                    <Row label="Token" value={money(s.pay.token)} />
+                    <Row label="Total" value={money(s.total)} bold color="#23A094" />
+                  </Card>
+                  <Card title="🗂 DEPARTMENT SUMMARY">
+                    <div style={{ display: "grid", gridTemplateColumns: "1.2fr .6fr 1fr 1fr", gap: 4, fontSize: 11, fontWeight: 900, color: "#888", paddingBottom: 4, borderBottom: "2px solid #000" }}>
+                      <span>DEPT</span><span style={{ textAlign: "right" }}>QTY</span><span style={{ textAlign: "right" }}>BASE</span><span style={{ textAlign: "right" }}>NET</span>
+                    </div>
+                    {([["food", "🍔 FOOD"], ["liquor", "🥃 LIQUOR"], ["nab", "🥤 NAB"], ["smoke", "🚬 SMOKE"]] as const).map(([key, label]) => {
+                      const d = s.departments[key];
+                      return (
+                        <div key={key} style={{ display: "grid", gridTemplateColumns: "1.2fr .6fr 1fr 1fr", gap: 4, fontSize: 12, padding: "5px 0", borderBottom: "1px dashed #ddd" }}>
+                          <span style={{ fontWeight: 700, color: "#444" }}>{label}</span>
+                          <span style={{ textAlign: "right", fontWeight: 700 }}>{d.qty}</span>
+                          <span style={{ textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{money(d.base)}</span>
+                          <span style={{ textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{money(d.net)}</span>
+                        </div>
+                      );
+                    })}
+                    {dTot && (
+                      <div style={{ display: "grid", gridTemplateColumns: "1.2fr .6fr 1fr 1fr", gap: 4, fontSize: 12, padding: "6px 0", fontWeight: 900 }}>
+                        <span>Total</span>
+                        <span style={{ textAlign: "right" }}>{dTot.qty}</span>
+                        <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{money(Math.round(dTot.base * 100) / 100)}</span>
+                        <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{money(Math.round(dTot.net * 100) / 100)}</span>
+                      </div>
+                    )}
+                    <div style={{ fontSize: 10, color: "#888", marginTop: 6 }}>
+                      Dept NET = item value minus that bill's discount share (pro-rata). Base sums may differ a few ₹ from SALES Base Price on bar tabs (bill vs rounds timing).
+                    </div>
+                  </Card>
+                </div>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Summary tiles + per-captain summary — TALLY view */}
       {view === "tally" && (
@@ -1557,7 +1805,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
       )}
 
       {/* Filter drawer (collapsed by default) */}
-      {showFilters && (
+      {view !== "sales" && showFilters && (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12, padding: 10, borderRadius: 8, background: "#fff", border: "2px solid #000", boxShadow: "3px 3px 0px #000", alignItems: "center" }}>
           <span style={{ fontSize: 11, color: "#000", fontWeight: 700, marginRight: 4 }}>SOURCE:</span>
           <select value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}

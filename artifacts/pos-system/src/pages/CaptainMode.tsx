@@ -649,10 +649,35 @@ function tableOccupantAt(
 
 function useAudioAlert() {
   const ctxRef = useRef<AudioContext | null>(null);
+  // 🔴 2026-07-02 (Khushi LIVE — "guests self-order from wallets but the captain
+  // tablet never rings"): browsers create an AudioContext in the "suspended"
+  // state when it's first constructed OUTSIDE a user gesture (our first playAlert
+  // fires from a Firestore snapshot callback, not a tap). A suspended context
+  // schedules the oscillators without error — so every chime was SILENT forever
+  // (nothing ever called resume()). Fix: (1) unlock/resume on the first tap
+  // anywhere on the page, (2) also try resume() inside every playAlert so a
+  // tablet that has been tapped at least once always rings. Fail-open.
+  useEffect(() => {
+    const unlock = () => {
+      try {
+        if (!ctxRef.current) ctxRef.current = new AudioContext();
+        if (ctxRef.current.state === "suspended") void ctxRef.current.resume();
+      } catch { /* audio unsupported → silent, alerts stay visual */ }
+    };
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    window.addEventListener("touchstart", unlock, { passive: true });
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("touchstart", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
   return useCallback((urgent: boolean) => {
     try {
       if (!ctxRef.current) ctxRef.current = new AudioContext();
       const ctx = ctxRef.current;
+      if (ctx.state === "suspended") void ctx.resume();
       [urgent ? 880 : 660, urgent ? 1100 : 880].forEach((freq, i) => {
         const o = ctx.createOscillator();
         const g = ctx.createGain();
@@ -1640,9 +1665,12 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
   // above the linked-wallet block (2026-05-20) so showOneTap can read it.
   // 🆕 2026-07-01 (Khushi) — allow wallet redemption on an IN-HOUSE table even
   // when the balance is settled via an aggregator tender (wallet + Zomato mix).
-  // A true aggregator BOOKING (isAggregator) still blocks wallet — the platform
-  // already collected from the guest, so mixing would be separate accounting.
-  const walletAllowed = !isAggregator;
+  // 🆕 2026-07-02 (Khushi) — "we can scan wallets even on aggregators": true
+  // aggregator BOOKINGS may now redeem wallet too. The money math is already
+  // safe — aggBase = payable (post-wallet remainder), so the platform net is
+  // computed only on what the platform actually covers; the wallet ₹ stays
+  // counted at LOAD time and lands in the Prepaid column on reports.
+  const walletAllowed = true;
   // ── 2026-05-20 — COVER+TABLE LINKED WALLET 1-TAP REDEEM (Khushi spec) ──
   // Live-subscribe to the linked cover doc so the button shows the CURRENT
   // balance (auto-refreshes if customer also spent at the bar between
@@ -1945,15 +1973,11 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
       const nonZero = [splitCash, splitCard, splitUpi].filter((n) => n > 0).length;
       if (nonZero < 2) { setError("Split needs at least 2 non-zero amounts. Use single payment instead."); return; }
     }
-    // 2026-05-15 / 2026-07-01 — wallet + aggregator: only a true aggregator
-    // BOOKING blocks wallet (the platform already collected from the guest). An
-    // IN-HOUSE table may redeem wallet AND settle the balance via an aggregator
-    // tender — the platform then only covers the remaining `payable` (aggBase),
-    // so the wallet is never double-counted.
-    if (isAggregator && walletPaidSoFar > 0) {
-      setError("This is an aggregator booking — the platform already collected from the guest, so wallet redemption can't be combined. Undo the wallet redemption(s) first.");
-      return;
-    }
+    // 2026-05-15 / 2026-07-01 / 2026-07-02 — wallet + aggregator: ANY table
+    // (in-house OR a true aggregator booking) may redeem wallet and settle the
+    // balance via the platform — the platform then only covers the remaining
+    // `payable` (aggBase), so the wallet is never double-counted (Khushi
+    // 2026-07-02: "we can scan wallets even on aggregators").
     // 🔴 2026-06-26 (Khushi) — BLANK aggregator discount guard. If the captain
     // cleared the prefilled platform discount and left the field empty, don't
     // silently settle at full price. Remind them of the platform's preset % and
@@ -2059,7 +2083,7 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
       if (!alreadyApproved && !aggregatorRateMatch) {
         const ok = await requireManagerPin(
           `High effective discount: ${discountPct}% on ₹${tabTotal} tab\n` +
-          `(threshold ${HIGH_DISCOUNT_PIN_THRESHOLD}%, payment via ${payMethod === "aggregator" ? aggName : payMethod})\n` +
+          `(threshold ${HIGH_DISCOUNT_PIN_THRESHOLD}%, payment via ${payMethod === "aggregator" ? effAggName : payMethod})\n` +
           `Discount value: ₹${discountAmt}`
         );
         if (!ok) { setError("Manager PIN required for this discount."); return; }
@@ -2308,10 +2332,11 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
             <div style={{ marginTop: 4, padding: "6px 8px", borderRadius: 4,
               background: "#FFF0EC", border: "1px solid #FF5733",
               fontSize: 12, color: "#FF5733", lineHeight: 1.5 }}>
-              ℹ Full ₹{formatINR(finalAmount)} is PRINTED to the guest.
+              ℹ Full {formatINR(finalAmount)} is PRINTED to the guest.
+              {walletPaidSoFar > 0 && <> Wallet redeemed {formatINR(walletPaidSoFar)} — {effAggShort.toUpperCase()} covers the remaining {formatINR(payable)}.</>}
               {aggEditDiscount > 0
-                ? <> After {aggName.toUpperCase()} {aggEditDiscount}% — venue collects <b>{formatINR(aggregatorNetAmount || 0)}</b>.</>
-                : <> No platform discount — venue collects the full ₹{formatINR(finalAmount)}.</>}
+                ? <> After {effAggShort.toUpperCase()} {aggEditDiscount}% — venue collects <b>{formatINR(aggregatorNetAmount || 0)}</b>{walletPaidSoFar > 0 ? <> from the platform (+ {formatINR(walletPaidSoFar)} wallet)</> : null}.</>
+                : <> No platform discount — venue collects the full {formatINR(payable)}.</>}
             </div>
           )}
           {serviceCharge && (
@@ -2440,11 +2465,6 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
             </button>
           )}
 
-          {!walletAllowed && (
-            <div style={{ marginTop: 8, padding: 8, borderRadius: 6, background: "#FFF0EC", border: "1px dashed #FF5733", fontSize: 12, color: "#6B6B6B", textAlign: "center", fontWeight: 600 }}>
-              Wallet redemption blocked on aggregator bills (Q6 spec)
-            </div>
-          )}
         </div>
 
         {/* 🔴 2026-05-26 (Khushi spec) — Service Charge MUST stay ON. To toggle
