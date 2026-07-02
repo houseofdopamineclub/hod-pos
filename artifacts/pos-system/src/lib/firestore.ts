@@ -476,7 +476,32 @@ function _emRecompute() {
   } catch {
     _emItems = HOD_MENU_ITEMS; // fail-open
   }
+  _vegBySlug = null; // 🆕 2026-07-02 — veg lookup rebuilds lazily off the new menu
   for (const cb of _emSubs) { try { cb(_emItems); } catch { /* ignore */ } }
+}
+
+// 🆕 2026-07-02 (Khushi — kitchen chit printed [NV] for VEG items) — SYNCHRONOUS
+// name→isVeg lookup for KOT-time backfill. Some order sources (customer wallet
+// self-orders, bar cover activation, legacy rounds) historically stored round
+// items WITHOUT the `v` flag, so the print-server defaulted every food item to
+// [NV]. printKOT now backfills a missing flag from the SAME effective menu the
+// pickers render (module cache `_emItems` — live venueMenu when subscribed,
+// static HOD_MENU_ITEMS otherwise). ZERO extra reads; rebuilt lazily only when
+// the menu itself changes. Returns undefined when the item is unknown (custom /
+// off-menu names) — callers must then leave `v` absent, NEVER guess.
+let _vegBySlug: Map<string, boolean> | null = null;
+export function vegForMenuItem(itemName: string): boolean | undefined {
+  try {
+    if (!_vegBySlug) {
+      _vegBySlug = new Map();
+      for (const m of _emItems) {
+        if (typeof m.isVeg === "boolean") _vegBySlug.set(menuOverrideKey(m.name), m.isVeg);
+      }
+    }
+    return _vegBySlug.get(menuOverrideKey(itemName));
+  } catch {
+    return undefined; // fail-open — chit prints without a veg tag change
+  }
 }
 
 export function subscribeToEffectiveMenu(cb: (items: HodMenuItem[]) => void): Unsubscribe {
@@ -537,18 +562,38 @@ export function subscribeToAggregatorOrders(
   }, () => { cb([]); });
 }
 
+// 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — module-level cache of the
+// name-slugs whose KOTs route to the rooftop kitchen (MenuOverride.rtKitchen).
+// Kept warm as a SIDE EFFECT of subscribeToMenuOverrides (Captain + Bar tablets
+// — the only surfaces that punch food KOTs — already live-subscribe for
+// OOS/discounts, so there are ZERO extra reads). Consumed synchronously by
+// deriveItemDestination in firestore-hod.ts at KOT-tag time.
+// FAIL-OPEN: cache cold/unavailable → item routes to the MAIN kitchen exactly
+// as before this feature (paper is never lost, worst case a runner walks it up).
+const _rtKitchenSlugs = new Set<string>();
+export function isRtKitchenItem(itemName: string): boolean {
+  return _rtKitchenSlugs.has(menuOverrideKey(itemName));
+}
+
 export function subscribeToMenuOverrides(
   cb: (overrides: Record<string, MenuOverride>) => void
 ): Unsubscribe {
   return onSnapshot(collection(db, MENU_OVERRIDES_COL), (snap) => {
     const result: Record<string, MenuOverride> = {};
+    const rtSlugs: string[] = [];
     snap.docs.forEach((d) => {
       const data = d.data() as MenuOverride;
       // d.id IS the canonical name-slug (setMenuOverride writes the doc at that
       // id and mirrors it into menuItemId). Fall back to d.id so a legacy doc
       // missing menuItemId still indexes correctly instead of under `undefined`.
       result[data.menuItemId || d.id] = { id: d.id, ...data };
+      if (data.rtKitchen) rtSlugs.push(data.menuItemId || d.id);
     });
+    // Rebuild the rooftop-kitchen routing cache (clear+refill so un-toggling
+    // an item takes effect live). On listener ERROR we deliberately KEEP the
+    // last known set (fail-open; a blip shouldn't flip routing mid-service).
+    _rtKitchenSlugs.clear();
+    for (const s of rtSlugs) _rtKitchenSlugs.add(s);
     cb(result);
   }, () => { cb({}); });
 }

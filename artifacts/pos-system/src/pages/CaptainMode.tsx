@@ -4135,8 +4135,14 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // archived printed copy. Hard block; cannot be confirmed past.
     // Empty tables (no items) are still releasable so genuine no-shows
     // / accidental seatings don't get stuck.
+    // 🆕 2026-07-02 (Khushi, TVIP7 live) — a Manager-PIN VOIDED bill (customer
+    // refused / walked out) means there is nothing left to print, reprint or
+    // collect: the void itself is the audited terminal state (billVoidLog +
+    // Live Monitor leakage). Release must be allowed — that's the WHOLE point
+    // of the voided state ("only allow Release Table"). Skip the print /
+    // stale / unpaid gates when voided; the release confirm still applies.
     const printed = (r.billPrintCount || 0) > 0;
-    const hasItems = tabTotal > 0 || (r.tabRounds || []).length > 0;
+    const hasItems = !voided && (tabTotal > 0 || (r.tabRounds || []).length > 0);
     if (hasItems && !printed) {
       await centeredAlert("BILL NOT PRINTED YET", `Print the bill first, then release ${r.tableId}.\n\n(Tap "🖨 Print Bill" above.)`, "error", true);
       return;
@@ -4156,7 +4162,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // HARD BLOCK, no "Release unpaid" escape. Settle the bill first (any
     // tender / wallet / COMP / BILL DUE all mark it settled). Empty tables
     // (no items) are still releasable so no-shows don't get stuck.
-    const hasUnpaid = !billSettled && tabTotal > 0;
+    const hasUnpaid = !voided && !billSettled && tabTotal > 0;
     if (hasUnpaid) {
       await centeredAlert(
         "❌ UNPAID TAB: ₹" + tabTotal.toLocaleString("en-IN"),
@@ -7249,9 +7255,22 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       const _rComp = r as { complimentary?: boolean; complimentaryValue?: number };
       const isComp = !!_rComp.complimentary || _payMode === "complimentary" || (_rComp.complimentaryValue || 0) > 0;
       // 🆕 2026-07-01 (Khushi) — the CAPTAIN handling this table, so the panel logs
-      // "who is doing what". `captainName` is stamped when set; else fall back to
-      // `createdBy` (the staff who created/opened the table on the floor).
-      const _captain = ((r.captainName || (r as { createdBy?: string }).createdBy || "") as string).trim();
+      // "who is doing what".
+      // 🔴 2026-07-02 FIX (Khushi: "FD18/TVIP4 say RAGINI but PRITAM is handling"):
+      // `captainName` is stamped at RELEASE (who pressed release) and `createdBy`
+      // is who CREATED the booking — neither is who actually serves the table.
+      // The real handler is on each round's `placedBy` (the captain who punched
+      // it). Use the LATEST round with a real staff name (skip the legacy literal
+      // "Captain"/generic values and customer self-orders, which carry no
+      // placedBy); fall back to the old createdBy/captainName only when no round
+      // was captain-punched. Display/CSV only — no writes.
+      const _genericBy = /^(captain|staff|admin|customer|guest|bar)$/i;
+      let _handler = "";
+      for (let _ri = rounds.length - 1; _ri >= 0; _ri--) {
+        const _pb = ((rounds[_ri] as { placedBy?: string }).placedBy || "").trim();
+        if (_pb && !_genericBy.test(_pb)) { _handler = _pb; break; }
+      }
+      const _captain = _handler || ((r.captainName || (r as { createdBy?: string }).createdBy || "") as string).trim();
       return {
         r, rounds, allItems, billed, subtotal, discount, discountPct, serviceCharge, tax,
         isPaid, amountPaid, walletPaid, estimated, override, inhouseDiscOnAgg, released, cleared,

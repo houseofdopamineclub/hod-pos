@@ -18,6 +18,8 @@ import {
   bumpKDSItem,
   bumpKDSGroup,
   printRunnerKOT,
+  getRunnerKOTPrintStatus,
+  getTabletFloor,
   type HodKDSItem,
 } from "@/lib/firestore-hod";
 
@@ -112,6 +114,21 @@ export default function KitchenMode() {
   const [items, setItems] = useState<HodKDSItem[]>([]);
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [, setTick] = useState(0);
+  // 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — which kitchen's queue
+  // this screen shows. Defaults from the tablet's floor binding (rooftop
+  // tablet → ROOFTOP), but the chef can flip via the header switch (e.g. one
+  // shared screen, or a mis-set floor). Legacy rows without `station` = MAIN.
+  const [station, setStation] = useState<"main" | "rt">(() =>
+    getTabletFloor() === "rooftop" ? "rt" : "main",
+  );
+  // 🆕 2026-07-02 (Khushi — "runner chit worked for a few items then STOPPED")
+  // — on-screen diagnostic when a runner chit's paper never comes out. One-shot
+  // getDoc probe ~12s after each bump (fail-open: probe error = no banner).
+  // Shows the print-agent's own stamps (claimed-by PC, last error) so the floor
+  // can tell APART: (a) write failed, (b) no PC claimed it (agent down / dest
+  // missing from every config.json), (c) the WRONG PC claimed it (e.g. rooftop
+  // PC owning "kitchen"), (d) claimed but printer errored.
+  const [runnerAlert, setRunnerAlert] = useState<string | null>(null);
 
   // Re-render every 30s so age colors update without new Firestore writes.
   useEffect(() => {
@@ -128,6 +145,9 @@ export default function KitchenMode() {
     const map = new Map<string, GroupedCard>();
     for (const it of items) {
       if (!it.id) continue;
+      // 🆕 2026-07-02 — station filter: rooftop screen shows ONLY rooftop
+      // dishes; main screen shows everything else (incl. legacy rows).
+      if ((it.station || "main") !== station) continue;
       const key = it.itemKey || it.itemName;
       const mins = ageMinutes(it);
       let g = map.get(key);
@@ -158,16 +178,18 @@ export default function KitchenMode() {
     }
     // Sort cards by oldest first (FIFO fairness)
     return Array.from(map.values()).sort((a, b) => b.oldestMins - a.oldestMins);
-  }, [items]);
+  }, [items, station]);
 
   // 🆕 2026-07-02 (Khushi) — RUNNER KOT: after a bump succeeds, best-effort
   // print a runner chit at the kitchen pass (item + table + captain + chef +
   // time). Fail-open: paper failure never blocks the bump.
   const fireRunnerKOT = (rows: HodKDSItem[], chef: string) => {
     // One chit PER TABLE (BUMP ALL can span tables — a runner carries per table).
+    // 🆕 2026-07-02 — station in the key too, so a mixed bump never merges
+    // rooftop + main rows onto one chit (each kitchen prints its own).
     const byTable = new Map<string, HodKDSItem[]>();
     for (const r of rows) {
-      const key = `${r.tableLabel || "—"}|${r.floorLabel || ""}`;
+      const key = `${r.tableLabel || "—"}|${r.floorLabel || ""}|${r.station || "main"}`;
       const arr = byTable.get(key) || [];
       arr.push(r);
       byTable.set(key, arr);
@@ -177,8 +199,10 @@ export default function KitchenMode() {
       // Original punch time = KDS firedAt (Firestore Timestamp → ISO); best-effort.
       let punchedAt: string | undefined;
       try { punchedAt = first.firedAt?.toDate?.()?.toISOString?.() || undefined; } catch { /* skip */ }
+      const dest = (first.station || "main") === "rt" ? "rt_kitchen" : "kitchen";
+      const tableLabel = first.tableLabel || "—";
       printRunnerKOT({
-        tableLabel: first.tableLabel || "—",
+        tableLabel,
         floorLabel: first.floorLabel || "",
         customerName: first.customerName || "",
         captain: first.staff || "-",
@@ -186,6 +210,25 @@ export default function KitchenMode() {
         punchedAt,
         roundNum: first.roundNum,
         items: arr.map((r) => ({ n: r.itemName, qty: r.qty || 1, note: r.note || "" })),
+        // 🆕 2026-07-02 — runner chit prints at the kitchen that COOKED it.
+        dest,
+      }).then((docId) => {
+        // 🆕 2026-07-02 — verify the chit actually PRINTED. One probe per chit,
+        // 12s grace (print-agent poll + spooler headroom). No listener, 1 read.
+        if (!docId) {
+          setRunnerAlert(`⚠️ RUNNER CHIT for TABLE ${tableLabel} DID NOT QUEUE (write failed) — carry by hand. Bump is saved.`);
+          return;
+        }
+        setTimeout(async () => {
+          const st = await getRunnerKOTPrintStatus(docId, dest);
+          if (!st || st.printed) return; // printed or probe failed → stay quiet
+          const who = st.printedBy || st.claimedBy;
+          const detail =
+            st.status === "pending"
+              ? `NO print PC picked it up — check the "${dest}" printer PC's agent is running`
+              : `picked up by ${who || "a PC"} but not printed${st.lastError ? ` (${st.lastError})` : ""}`;
+          setRunnerAlert(`⚠️ RUNNER CHIT for TABLE ${tableLabel} has NOT printed after 12s — ${detail}. Carry by hand; bump is saved.`);
+        }, 12000);
       }).catch(() => {});
     }
   };
@@ -250,6 +293,19 @@ export default function KitchenMode() {
 
   return (
     <div style={{ minHeight: "100vh", background: "#F4F4F0", color: "#000", padding: 12 }}>
+      {/* 🆕 2026-07-02 — runner-chit-didn't-print diagnostic banner (dismissible) */}
+      {runnerAlert && (
+        <div style={{
+          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12,
+          background: "#FEF9E7", border: "2px solid #B8860B", borderRadius: 8,
+          padding: "12px 16px", marginBottom: 12, fontWeight: 800, fontSize: 15, color: "#000",
+        }}>
+          <div>{runnerAlert}</div>
+          <button onClick={() => setRunnerAlert(null)}
+            style={{ background: "#000", color: "#fff", border: "2px solid #000", borderRadius: 6, padding: "8px 14px", fontWeight: 900, fontSize: 13, cursor: "pointer", flexShrink: 0 }}
+          >OK</button>
+        </div>
+      )}
       {/* Header */}
       <div style={{
         display: "flex", justifyContent: "space-between", alignItems: "center",
@@ -268,18 +324,35 @@ export default function KitchenMode() {
           >← BACK</Link>
           <div>
             <div style={{ fontSize: 28, fontWeight: 900, color: "#000", letterSpacing: 2 }}>
-              🍳 HOD KITCHEN
+              {station === "rt" ? "🍕 ROOFTOP KITCHEN" : "🍳 HOD KITCHEN"}
             </div>
             <div style={{ fontSize: 12, color: "#6B6B6B" }}>
               {currentStaff?.name?.toUpperCase()} · {new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
             </div>
           </div>
         </div>
-        <div style={{ textAlign: "right" }}>
-          <div style={{ fontSize: 42, fontWeight: 900, color: grouped.length > 0 ? "#23A094" : "#6B6B6B" }}>
-            {grouped.length}
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          {/* 🆕 2026-07-02 — MAIN / ROOFTOP station switch. Big chunky chips
+              (kitchen tablet). Selection is view-only: bumping stays per-row. */}
+          <div style={{ display: "flex", border: "2px solid #000", borderRadius: 8, overflow: "hidden" }}>
+            {(["main", "rt"] as const).map((s) => (
+              <button key={s} onClick={() => setStation(s)}
+                style={{
+                  padding: "12px 16px", fontWeight: 900, fontSize: 14, letterSpacing: 1,
+                  border: "none", cursor: "pointer",
+                  background: station === s ? "#000" : "#fff",
+                  color: station === s ? "#fff" : "#000",
+                }}>
+                {s === "main" ? "🍳 MAIN" : "🍕 ROOFTOP"}
+              </button>
+            ))}
           </div>
-          <div style={{ fontSize: 10, color: "#6B6B6B", letterSpacing: 1 }}>ACTIVE DISHES</div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 42, fontWeight: 900, color: grouped.length > 0 ? "#23A094" : "#6B6B6B" }}>
+              {grouped.length}
+            </div>
+            <div style={{ fontSize: 10, color: "#6B6B6B", letterSpacing: 1 }}>ACTIVE DISHES</div>
+          </div>
         </div>
       </div>
 

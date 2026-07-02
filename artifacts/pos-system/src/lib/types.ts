@@ -381,6 +381,11 @@ export interface MenuOverride {
   discountPercent?: number;
   discountAmount?: number;
   discountReason?: string;
+  // 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — true = this item's KOT
+  // routes to the ROOFTOP kitchen printer/KDS (dest "rt_kitchen") instead of
+  // the main kitchen. Toggled in Boss → Menu. Only affects FOOD routing;
+  // drinks/bills/money untouched. Absent/false = main kitchen (fail-open).
+  rtKitchen?: boolean;
   updatedBy?: string;
   updatedAt?: Timestamp;
 }

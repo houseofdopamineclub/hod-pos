@@ -186,6 +186,10 @@ export default function AdminPage() {
     }
   };
 
+  // 🆕 2026-07-02 (Khushi) — the MAIN/ROOFTOP kitchen routing toggle MOVED to the
+  // MENU EDITOR page ("that's the right place") — see MenuEditor.tsx. Same
+  // posMenuOverrides.rtKitchen field, so nothing else changes.
+
   const setItemDiscount = async (itemName: string, basePrice: number) => {
     const key = menuOverrideKey(itemName);
     const current = menuOverrides[key];
@@ -470,6 +474,7 @@ export default function AdminPage() {
             <div className="text-xs mb-2 font-semibold" style={{ color: "#555" }}>
               💡 OOS + DISCOUNT CHANGES SYNC LIVE TO CAPTAIN, BAR &amp; CUSTOMER WALLET (HODCLUB.IN). MANAGER PIN REQUIRED.
               <br />💰 BULK DISCOUNT (happy-hour) HAS MOVED → MENU EDITOR PAGE.
+              <br />🍕 MAIN vs ROOFTOP KITCHEN ROUTING HAS MOVED → MENU EDITOR PAGE (FOOD TAB).
             </div>
             <div className="space-y-1.5 max-h-[70vh] overflow-y-auto">
               {filteredMenu.map((item) => {

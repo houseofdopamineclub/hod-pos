@@ -17,6 +17,10 @@ import { getFloorFromTableId, type FloorKey } from "./floor-plan";
 // while the picker is time-windowed + skips paid → a GREEN table got rejected as
 // "already occupied". Import is runtime-safe: door-tables only TYPE-imports back.
 import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTableReservationSettled } from "./door-tables";
+// 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — synchronous lookup against
+// the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
+// Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
+import { isRtKitchenItem, vegForMenuItem } from "./firestore";
 
 // 🆕 2026-05-27 v3.94 — SHARED SUBSCRIPTION CACHE (Khushi LIVE-NIGHT: 13M
 // reads / 305 listeners observed 2026-05-27 ~2PM). DoorMode alone mounts
@@ -649,7 +653,10 @@ function floorTag(f: TabletFloor | null, kind: "bar" | "bill"): string {
  *  Override-able by `it.dest`. */
 export function deriveItemDestination(it: HodOrderItem & { dest?: string }, tabletFloor: TabletFloor | null): string {
   if (it.dest) return it.dest;
-  if (it.t === "food") return "kitchen";
+  // 🆕 2026-07-02 — rooftop-kitchen items (pizza/continental, tagged in
+  // Boss → Menu) route to the ROOFTOP kitchen printer; everything else food
+  // → main kitchen, exactly as before.
+  if (it.t === "food") return isRtKitchenItem(it.n) ? "rt_kitchen" : "kitchen";
   // Rooftop has no bar → drinks made at FF bar
   if (tabletFloor === "rooftop") return "ff_bar";
   return floorTag(tabletFloor, "bar");
@@ -1932,7 +1939,7 @@ export async function activateCoverOrder(
       updRounds = freshRounds.map((r) =>
         r.status === "preparing"
           ? { ...r, status: "activated" as const, activatedBy: staffName, activatedAt: now,
-              items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true) })), roundTotal: total,
+              items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}) })), roundTotal: total,
               scOn: roundScOn, discountPct: roundDiscPct, ...(roundNoteClean ? { note: roundNoteClean } : {}) }
           : r
       );
@@ -1941,7 +1948,7 @@ export async function activateCoverOrder(
         ...freshRounds,
         {
           roundNum: freshRounds.length + 1,
-          items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true) })),
+          items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}) })),
           roundTotal: total, status: "activated" as const,
           placedAt: now, activatedBy: staffName, activatedAt: now, placedBy: staffName,
           // 🆕 2026-06-08 v3.253 (Khushi) — TAG bartender-created bar rounds with a
@@ -6219,10 +6226,20 @@ export async function printKOT(data: {
 }): Promise<boolean> {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
-    // Tag every item with a destination
-    const itemsTagged = (data.items || []).map((it) => ({
-      ...it, dest: deriveItemDestination(it, tabletFloor),
-    }));
+    // Tag every item with a destination.
+    // 🆕 2026-07-02 (Khushi — "kitchen chit says [NV] for VEG dishes") — BACKFILL
+    // a missing veg flag at print time from the effective menu (zero reads).
+    // Some sources (customer wallet self-orders, bar cover activation, legacy
+    // rounds) stored items WITHOUT `v`, so the print-server defaulted every food
+    // item to [NV]. A stored boolean ALWAYS wins; unknown/off-menu names stay
+    // untagged rather than guessed.
+    const itemsTagged = (data.items || []).map((it) => {
+      const vFix = typeof it.v === "boolean" ? it.v : (it.t === "food" ? vegForMenuItem(it.n) : undefined);
+      return {
+        ...it, ...(typeof vFix === "boolean" ? { v: vFix } : {}),
+        dest: deriveItemDestination(it, tabletFloor),
+      };
+    });
     if (data.includeBill) {
       itemsTagged.push({
         n: "Bill copy", p: 0, qty: 1, t: "food",
@@ -6286,15 +6303,26 @@ export async function printRunnerKOT(data: {
   punchedAt?: string;
   roundNum?: number;
   items: Array<{ n: string; qty: number; note?: string }>;
-}): Promise<boolean> {
+  /** 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — which kitchen's pass
+   *  printer gets the runner chit. Defaults to the MAIN kitchen ("kitchen");
+   *  the rooftop KDS passes "rt_kitchen" so its runner chit prints upstairs. */
+  dest?: string;
+}): Promise<string | null> {
   try {
-    if (!data.items || data.items.length === 0) return false;
-    const itemsTagged = data.items.map((it) => ({
-      n: it.n, qty: it.qty || 1, p: 0, t: "food",
-      note: (it.note || "").toString().trim().slice(0, 120) || null,
-      dest: "kitchen",
-    }));
-    await addDoc(collection(db, "posKOTs"), {
+    if (!data.items || data.items.length === 0) return null;
+    const dest = data.dest || "kitchen";
+    const itemsTagged = data.items.map((it) => {
+      // 🆕 2026-07-02 — veg tag from the effective menu so an OLD print-server
+      // falling through to the normal KOT formatter never stamps [NV] on veg.
+      const vFix = vegForMenuItem(it.n);
+      return {
+        n: it.n, qty: it.qty || 1, p: 0, t: "food",
+        note: (it.note || "").toString().trim().slice(0, 120) || null,
+        ...(typeof vFix === "boolean" ? { v: vFix } : {}),
+        dest,
+      };
+    });
+    const ref = await addDoc(collection(db, "posKOTs"), {
       kind: "runner",
       tableId: data.tableLabel || "-",
       floorLabel: data.floorLabel || null,
@@ -6307,15 +6335,47 @@ export async function printRunnerKOT(data: {
       items: itemsTagged,
       roundTotal: 0,
       time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
-      destinations: ["kitchen"],
-      prints: { kitchen: { status: "pending", claimedBy: null, printedAt: null, attempts: 0 } },
+      destinations: [dest],
+      prints: { [dest]: { status: "pending", claimedBy: null, printedAt: null, attempts: 0 } },
       status: "pending",
       createdAt: serverTimestamp(),
     });
-    return true;
+    // 🆕 2026-07-02 — return the doc id so KitchenMode can verify (one-shot
+    // getDoc after a grace period) that a floor PC actually CLAIMED + PRINTED
+    // the chit, and surface an on-screen diagnostic when it didn't.
+    return ref.id;
   } catch (e) {
     console.warn("[printRunnerKOT] failed (bump already recorded)", e);
-    return false;
+    return null;
+  }
+}
+
+/** 🆕 2026-07-02 (Khushi — "runner chit worked for a few items then STOPPED") —
+ *  one-shot diagnostic probe: did a floor PC actually claim + print this runner
+ *  KOT? KitchenMode calls this ONCE ~12s after a bump (single getDoc, no
+ *  listener) and shows an on-screen banner with the print-agent's own stamps
+ *  (claimedBy PC name, lastError) when the paper never came out — so Khushi
+ *  can see WHICH PC ate the job (e.g. the ROOFTOP PC owning "kitchen" in its
+ *  config.json) without us needing remote access. Fail-open: probe errors
+ *  return null and NO banner shows. */
+export async function getRunnerKOTPrintStatus(docId: string, dest: string): Promise<{
+  printed: boolean; status: string; claimedBy: string | null; printedBy: string | null; lastError: string | null;
+} | null> {
+  try {
+    const snap = await getDoc(doc(db, "posKOTs", docId));
+    if (!snap.exists()) return null;
+    const d = snap.data() as Record<string, unknown>;
+    const prints = (d.prints || {}) as Record<string, { status?: string; claimedBy?: string | null; printedBy?: string | null; lastError?: string | null }>;
+    const p = prints[dest] || {};
+    return {
+      printed: p.status === "printed",
+      status: p.status || "pending",
+      claimedBy: p.claimedBy || null,
+      printedBy: (p.printedBy as string) || null,
+      lastError: (p.lastError as string) || null,
+    };
+  } catch {
+    return null; // fail-open — no banner on probe failure
   }
 }
 
@@ -7209,6 +7269,10 @@ export interface HodKDSItem {
   /** 🆕 2026-06-29 (Khushi / kitchen team) — captain's per-item instruction
    *  ("make it spicy"). Empty string when none. Shown on the KDS card. */
   note?: string;
+  /** 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — which kitchen cooks
+   *  this row: "rt" = rooftop kitchen, "main" (or absent/legacy) = main
+   *  kitchen. KitchenMode filters its view by this. */
+  station?: "main" | "rt";
   /** Status lifecycle. */
   status: HodKDSStatus;
   firedAt?: any;
@@ -7270,6 +7334,9 @@ export async function writeKDSItemsFromKOT(input: {
           // 🆕 2026-07-02 — PER-ITEM note wins; fall back to the round-level
           // note (legacy rounds / other callers) so nothing regresses.
           note: ((it.note || input.roundNote || "") as string).toString().trim().slice(0, 120),
+          // 🆕 2026-07-02 — rooftop-kitchen split: same routing decision as the
+          // paper KOT (deriveItemDestination) so KDS and paper always agree.
+          station: isRtKitchenItem(it.n) ? "rt" : "main",
           tableLabel: input.tableLabel || input.tableId || "—",
           floorLabel: input.floorLabel || "",
           customerName: input.customerName || "",

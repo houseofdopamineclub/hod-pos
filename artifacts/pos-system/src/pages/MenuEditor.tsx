@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   subscribeToVenueMenuTab,
   saveVenueMenuTab,
@@ -23,13 +24,13 @@ import type { StaffMember, MenuOverride } from "@/lib/types";
 // Same MGR PIN gate used elsewhere in AdminPage. Duplicated here so the
 // MenuEditor page is self-contained and doesn't reach back into the parent.
 const MANAGER_HASH = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
-async function requireManagerPin(reason: string): Promise<boolean> {
-  const pin = window.prompt(`🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`);
-  if (!pin) return false;
-  const h = await sha256(pin.trim());
-  if (h !== MANAGER_HASH) { alert("❌ WRONG MANAGER PIN."); return false; }
-  return true;
-}
+// 🆕 2026-07-02 (Khushi: "pushing LOTS of items to rooftop — PIN per item is
+// painful, and kill the browser prompt") — the window.prompt PIN is replaced by
+// a Gumroad-styled in-app modal (see PinModal below), and a correct PIN now
+// UNLOCKS this page's PIN gates for 5 minutes so bulk toggling (rooftop
+// routing, OOS sweeps) asks ONCE. Every individual change still writes its own
+// audit log entry — the session only skips re-typing, never the audit trail.
+const PIN_UNLOCK_MS = 5 * 60_000;
 
 interface Props {
   currentStaff: StaffMember | null;
@@ -60,6 +61,124 @@ export default function MenuEditor({ currentStaff }: Props) {
   // showed an item back "IN STOCK" on re-entry even though the override (and
   // every other mode) still had it OUT. Keyed by name-slug (menuItemId).
   const [overrides, setOverrides] = useState<Record<string, MenuOverride>>({});
+
+  // 🆕 2026-07-02 — Gumroad-styled in-app Manager PIN modal (replaces the ugly
+  // browser prompt) + a 5-minute unlock session so bulk work asks PIN once.
+  const [pinReq, setPinReq] = useState<{ reason: string } | null>(null);
+  const [pinVal, setPinVal] = useState("");
+  const [pinErr, setPinErr] = useState("");
+  const [pinBusy, setPinBusy] = useState(false);
+  const pinResolveRef = useRef<((ok: boolean) => void) | null>(null);
+  const pinUnlockedUntilRef = useRef(0);
+
+  // 🆕 In-app Gumroad notice popup — replaces every raw browser alert() in
+  // this page ("An embedded page says…" looked broken/ugly to Khushi).
+  // Non-blocking (all former alerts were terminal or fire-and-forget).
+  const [notice, setNotice] = useState<{ title: string; body: string; tone: "ok" | "warn" | "err" } | null>(null);
+  const showNotice = (tone: "ok" | "warn" | "err", title: string, body: string) =>
+    setNotice({ tone, title, body });
+
+  // Unmount safety: resolve any pending PIN promise as "cancelled" so an
+  // awaiting caller never hangs if the user navigates away mid-prompt.
+  useEffect(() => () => {
+    if (pinResolveRef.current) { pinResolveRef.current(false); pinResolveRef.current = null; }
+  }, []);
+
+  // 🆕 2026-07-02 (Khushi: "how do I select MULTIPLE items and push to rooftop?")
+  // — SELECT mode on the FOOD tab: tick many dishes, then one tap (+ one PIN,
+  // covered by the 5-min session) routes them ALL to ROOFTOP or back to MAIN.
+  // Writes the same posMenuOverrides.rtKitchen per item + one audit row each.
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
+  const [bulkRtBusy, setBulkRtBusy] = useState(false);
+
+  const toggleSelected = (name: string) => {
+    setSelectedNames((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name); else next.add(name);
+      return next;
+    });
+  };
+
+  const exitSelectMode = () => { setSelectMode(false); setSelectedNames(new Set()); };
+
+  const bulkSetRooftop = async (goingRt: boolean) => {
+    if (bulkRtBusy) return;
+    const names = Array.from(selectedNames);
+    if (names.length === 0) { showNotice("warn", "NOTHING SELECTED", "Select at least one item first — tap the checkboxes."); return; }
+    if (!(await requireManagerPin(
+      `${goingRt ? "ROUTE TO ROOFTOP KITCHEN" : "ROUTE BACK TO MAIN KITCHEN"}: ${names.length} ITEM${names.length > 1 ? "S" : ""}`
+    ))) return;
+    setBulkRtBusy(true);
+    let ok = 0, fail = 0, skipped = 0;
+    const failedNames: string[] = [];
+    for (const name of names) {
+      const already = !!overrides[menuOverrideKey(name)]?.rtKitchen;
+      if (already === goingRt) { skipped++; continue; }
+      try {
+        await setMenuOverride(name, {
+          rtKitchen: goingRt,
+          updatedBy: currentStaff?.name || "menu-editor",
+        });
+        if (currentStaff) {
+          await logAudit({
+            action: goingRt ? "menu_route_rooftop_kitchen" : "menu_route_main_kitchen",
+            staffId: currentStaff.id || "",
+            staffName: currentStaff.name,
+            staffRole: currentStaff.role,
+            details: { itemName: name, source: "menu_editor_bulk" },
+          });
+        }
+        ok++;
+      } catch {
+        fail++; failedNames.push(name);
+      }
+    }
+    setBulkRtBusy(false);
+    const dest = goingRt ? "ROOFTOP" : "MAIN";
+    if (fail > 0) {
+      // Fail-open: keep only the failed ones selected so a retry is one tap.
+      setSelectedNames(new Set(failedNames));
+      showNotice("warn", `${fail} FAILED — TAP AGAIN TO RETRY`,
+        `${ok} moved to ${dest}, ${skipped} already there.\n\nFailed:\n${failedNames.join(", ")}\n\nThey stay selected — tap the button again to retry.`);
+    } else {
+      showNotice("ok", `${ok} ITEM${ok !== 1 ? "S" : ""} → ${dest} KITCHEN`,
+        `${skipped ? `${skipped} already there. ` : ""}Live on all tablets in under 2 seconds — no Publish needed.`);
+      exitSelectMode();
+    }
+  };
+
+  const requireManagerPin = (reason: string): Promise<boolean> => {
+    if (Date.now() < pinUnlockedUntilRef.current) return Promise.resolve(true);
+    // If a stale request is somehow still open, cancel it before starting anew.
+    if (pinResolveRef.current) { pinResolveRef.current(false); pinResolveRef.current = null; }
+    setPinVal(""); setPinErr(""); setPinBusy(false);
+    setPinReq({ reason });
+    return new Promise<boolean>((res) => { pinResolveRef.current = res; });
+  };
+
+  const closePinModal = (ok: boolean) => {
+    const res = pinResolveRef.current;
+    pinResolveRef.current = null;
+    setPinReq(null); setPinVal(""); setPinErr(""); setPinBusy(false);
+    if (res) res(ok);
+  };
+
+  const submitPin = async () => {
+    if (pinBusy) return;
+    const entered = pinVal.trim();
+    if (!entered) { setPinErr("ENTER THE 4-DIGIT PIN."); return; }
+    setPinBusy(true);
+    try {
+      const h = await sha256(entered);
+      if (h !== MANAGER_HASH) { setPinErr("❌ WRONG MANAGER PIN — TRY AGAIN."); setPinVal(""); setPinBusy(false); return; }
+      pinUnlockedUntilRef.current = Date.now() + PIN_UNLOCK_MS;
+      closePinModal(true);
+    } catch {
+      setPinErr("⚠ PIN CHECK FAILED — TRY AGAIN.");
+      setPinBusy(false);
+    }
+  };
 
   // Subscribe to current tab. Whenever the remote doc changes we reset the
   // draft to it — the editor explicitly does NOT try to merge concurrent
@@ -159,8 +278,8 @@ export default function MenuEditor({ currentStaff }: Props) {
     // Sanity: catch obviously bad prices BEFORE the manager-PIN prompt.
     for (const c of draft) {
       for (const it of c.items) {
-        if (!it.n.trim()) { alert(`❌ Item with empty name in "${c.cat}". Fix or delete it.`); return; }
-        if (!isFinite(it.p) || it.p < 0) { alert(`❌ "${it.n}" has invalid price (${it.p}).`); return; }
+        if (!it.n.trim()) { showNotice("err", "CAN'T PUBLISH", `Item with empty name in "${c.cat}". Fix or delete it.`); return; }
+        if (!isFinite(it.p) || it.p < 0) { showNotice("err", "CAN'T PUBLISH", `"${it.n}" has an invalid price (${it.p}).`); return; }
       }
     }
     if (!(await requireManagerPin(
@@ -209,8 +328,8 @@ export default function MenuEditor({ currentStaff }: Props) {
     } else {
       const raw = trimmed.endsWith("%") ? trimmed.slice(0, -1) : trimmed;
       const n = parseFloat(raw);
-      if (!isFinite(n) || n <= 0) { alert("❌ INVALID PERCENT."); return; }
-      if (n > 50) { alert("❌ DISCOUNT % CAPPED AT 50%."); return; }
+      if (!isFinite(n) || n <= 0) { showNotice("err", "INVALID PERCENT", "Enter a number like 20 or 20%."); return; }
+      if (n > 50) { showNotice("err", "CAPPED AT 50%", "Bulk discount can't exceed 50%."); return; }
       discountPercent = Math.round(n * 100) / 100;
     }
     const reason = window.prompt(
@@ -252,13 +371,12 @@ export default function MenuEditor({ currentStaff }: Props) {
         },
       });
     }
-    alert(
-      `✅ BULK ${clearing ? "CLEAR" : "DISCOUNT"} DONE\n\n` +
-      `• APPLIED: ${ok} items\n` +
-      `• SKIPPED (OUT OF STOCK): ${skipped}\n` +
-      (fail > 0 ? `• ⚠ FAILED: ${fail} (CHECK CONSOLE / RETRY)\n` : "") +
-      `\nLIVE-SYNCING TO CAPTAIN, BAR & HODCLUB.IN NOW.`
-    );
+    showNotice(fail > 0 ? "warn" : "ok",
+      `BULK ${clearing ? "CLEAR" : "DISCOUNT"} DONE`,
+      `• Applied: ${ok} items\n` +
+      `• Skipped (out of stock): ${skipped}\n` +
+      (fail > 0 ? `• ⚠ Failed: ${fail} — run it again to retry\n` : "") +
+      `\nLive-syncing to Captain, Bar & hodclub.in now.`);
   };
 
   // ── Filter for the search box ────────────────────────────────────────
@@ -291,6 +409,10 @@ export default function MenuEditor({ currentStaff }: Props) {
             key={t}
             onClick={() => {
               if (dirty && !window.confirm("You have unsaved changes. Discard them and switch tabs?")) return;
+              // Leaving the tab exits rooftop select mode — otherwise the
+              // select-mode name-edit lock would bleed into drink tabs
+              // (which have no Exit Select button). Architect-review fix.
+              exitSelectMode();
               setTabId(t);
             }}
             className="px-4 py-2 rounded-lg text-sm"
@@ -335,6 +457,19 @@ export default function MenuEditor({ currentStaff }: Props) {
           style={{ background: "#F2C744", color: INK, border: `2px solid ${INK}`, fontWeight: 900, letterSpacing: 0.3, textTransform: "uppercase" }}>
           💰 Bulk Discount — All {HOD_MENU_ITEMS.length} Items
         </button>
+        {tabId === "food" && (
+          <button
+            onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+            className="px-3 py-2 rounded text-xs"
+            style={{
+              background: selectMode ? INK : PINK,
+              color: selectMode ? "#fff" : INK,
+              border: `2px solid ${INK}`,
+              fontWeight: 900, letterSpacing: 0.3, textTransform: "uppercase",
+            }}>
+            {selectMode ? "✕ Exit Select" : "☑ Select Items → Rooftop"}
+          </button>
+        )}
         <button
           onClick={publish}
           disabled={!dirty || saving}
@@ -362,6 +497,43 @@ export default function MenuEditor({ currentStaff }: Props) {
           <span style={{ color: ORANGE, fontWeight: 800 }}> · This tab has never been published — current view is the seeded default.</span>
         )}
       </div>
+
+      {/* 🆕 Bulk rooftop action bar — sticky while selecting */}
+      {selectMode && tabId === "food" && (
+        <div className="sticky top-0 z-10 flex items-center gap-2 mb-3 p-3 rounded-lg flex-wrap"
+          style={{ background: "#FFFDF5", border: `3px solid ${INK}`, boxShadow: `4px 4px 0 ${INK}` }}>
+          <span style={{ fontWeight: 900, color: INK, fontSize: 14, textTransform: "uppercase" }}>
+            ☑ {selectedNames.size} selected
+          </span>
+          <button
+            onClick={() => void bulkSetRooftop(true)}
+            disabled={bulkRtBusy || selectedNames.size === 0}
+            className="px-4 py-2 rounded text-xs"
+            style={{
+              background: selectedNames.size === 0 || bulkRtBusy ? "#E8E8E2" : PINK,
+              color: selectedNames.size === 0 || bulkRtBusy ? "#9A9A93" : INK,
+              border: `2px solid ${selectedNames.size === 0 || bulkRtBusy ? "#CFCFC8" : INK}`,
+              fontWeight: 900, textTransform: "uppercase",
+            }}>
+            {bulkRtBusy ? "Saving…" : `🍕 Push ${selectedNames.size} to Rooftop`}
+          </button>
+          <button
+            onClick={() => void bulkSetRooftop(false)}
+            disabled={bulkRtBusy || selectedNames.size === 0}
+            className="px-4 py-2 rounded text-xs"
+            style={{
+              background: "#fff",
+              color: selectedNames.size === 0 || bulkRtBusy ? "#9A9A93" : INK,
+              border: `2px solid ${selectedNames.size === 0 || bulkRtBusy ? "#CFCFC8" : INK}`,
+              fontWeight: 900, textTransform: "uppercase",
+            }}>
+            🍳 Back to Main
+          </button>
+          <span className="text-xs" style={{ color: "#3D3D3D", fontWeight: 700 }}>
+            Tap the checkboxes below, then one tap moves them all. One PIN covers 5 min.
+          </span>
+        </div>
+      )}
 
       {/* Categories + items */}
       {!loaded && <div style={{ color: "#3D3D3D", fontWeight: 700 }}>Loading…</div>}
@@ -405,12 +577,36 @@ export default function MenuEditor({ currentStaff }: Props) {
                     // after each character (Khushi's "type one letter then click" bug).
                     // Key by position only (category + draft index) — stable per render.
                     <div key={`${realCi}-${ii}`} className="flex items-center gap-2 px-2 py-1 rounded"
-                      style={{ background: "#FBFBF9", border: `1px solid ${INK}`, opacity: effOos ? 0.5 : 1 }}>
+                      style={{
+                        background: selectMode && selectedNames.has(item.n) ? "#FFE9FA" : "#FBFBF9",
+                        border: selectMode && selectedNames.has(item.n) ? `2px solid ${INK}` : `1px solid ${INK}`,
+                        opacity: effOos ? 0.5 : 1,
+                      }}>
+                      {selectMode && tabId === "food" && (
+                        <input
+                          type="checkbox"
+                          checked={selectedNames.has(item.n)}
+                          onChange={() => toggleSelected(item.n)}
+                          disabled={bulkRtBusy}
+                          style={{ width: 22, height: 22, accentColor: PINK, cursor: "pointer", flexShrink: 0 }}
+                          title="Select for bulk rooftop routing"
+                        />
+                      )}
                       <input
                         value={item.n}
-                        onChange={(e) => updateItem(realCi, ii, { n: e.target.value })}
+                        // 🔒 Name editing is LOCKED while select mode is on — the bulk
+                        // rooftop selection is keyed by item name, so a rename mid-
+                        // selection would silently target the OLD name's override doc
+                        // (wrong routing). Tap ✕ Exit Select to edit names again.
+                        readOnly={selectMode}
+                        onChange={(e) => { if (!selectMode) updateItem(realCi, ii, { n: e.target.value }); }}
                         className="flex-1 px-2 py-1 rounded text-sm"
-                        style={{ background: "#fff", border: `1px solid ${INK}`, color: INK, fontWeight: 600 }}
+                        style={{
+                          background: selectMode ? "#F1F1EC" : "#fff",
+                          border: `1px solid ${INK}`, color: INK, fontWeight: 600,
+                          cursor: selectMode ? "default" : undefined,
+                        }}
+                        title={selectMode ? "Name editing locked while selecting — exit select mode to rename" : undefined}
                       />
                       <input
                         type="text"
@@ -445,6 +641,53 @@ export default function MenuEditor({ currentStaff }: Props) {
                           {item.v ? "● VEG" : "● NV"}
                         </button>
                       )}
+                      {tabId === "food" && (() => {
+                        // 🆕 2026-07-02 (Khushi: "move the toggle to the MENU APP —
+                        // that's the right place") — per-item MAIN vs ROOFTOP kitchen
+                        // routing button, moved here from Boss → OOS/Discount. Reads/
+                        // writes the SAME posMenuOverrides.rtKitchen the KOT router
+                        // uses → syncs live to Captain/Bar/KDS in <2s, no Publish
+                        // needed. Manager PIN + audit, same pattern as OOS. FOOD only —
+                        // drinks always go to the bar. Display/routing-only, no money.
+                        const isRt = !!overrides[menuOverrideKey(item.n)]?.rtKitchen;
+                        return (
+                          <button
+                            onClick={async () => {
+                              const goingRt = !isRt;
+                              if (!(await requireManagerPin(
+                                `${goingRt ? "ROUTE TO ROOFTOP KITCHEN" : "ROUTE BACK TO MAIN KITCHEN"}: ${item.n}`
+                              ))) return;
+                              try {
+                                await setMenuOverride(item.n, {
+                                  rtKitchen: goingRt,
+                                  updatedBy: currentStaff?.name || "menu-editor",
+                                });
+                                if (currentStaff) {
+                                  await logAudit({
+                                    action: goingRt ? "menu_route_rooftop_kitchen" : "menu_route_main_kitchen",
+                                    staffId: currentStaff.id || "",
+                                    staffName: currentStaff.name,
+                                    staffRole: currentStaff.role,
+                                    details: { itemName: item.n, source: "menu_editor" },
+                                  });
+                                }
+                              } catch (e: any) {
+                                showNotice("err", "KITCHEN ROUTING NOT SAVED", `${e?.message || e}\n\nTry again.`);
+                              }
+                            }}
+                            className="text-xs px-2 py-1 rounded"
+                            style={{
+                              background: isRt ? "#FF90E8" : "#fff",
+                              color: INK,
+                              border: `2px solid ${INK}`,
+                              fontWeight: 900,
+                              whiteSpace: "nowrap",
+                            }}
+                            title="Which kitchen this dish's KOT prints at (MAIN vs ROOFTOP)">
+                            {isRt ? "🍕 ROOFTOP" : "🍳 MAIN"}
+                          </button>
+                        );
+                      })()}
                       <button
                         onClick={async () => {
                           // 🔴 2026-05-25 (Khushi GO-LIVE fix) — the OOS button used
@@ -480,7 +723,7 @@ export default function MenuEditor({ currentStaff }: Props) {
                           } catch (e: any) {
                             // 🛟 FALLBACK — local draft flip already applied, so
                             // Publish would still eventually push it. Surface error.
-                            alert(`⚠ OOS saved LOCALLY only — sync to Bar/Captain failed: ${e?.message || e}\nClick PUBLISH to retry, or use OOS/Discount tab.`);
+                            showNotice("warn", "OOS SAVED LOCALLY ONLY", `Sync to Bar/Captain failed: ${e?.message || e}\n\nTap PUBLISH to retry, or use the OOS/Discount tab.`);
                           }
                         }}
                         className="text-xs px-2 py-1 rounded"
@@ -521,6 +764,142 @@ export default function MenuEditor({ currentStaff }: Props) {
           }}>
           {message}
         </div>
+      )}
+
+      {pinReq && createPortal(
+        <div
+          onClick={(e) => { if (e.target === e.currentTarget && !pinBusy) closePinModal(false); }}
+          style={{
+            position: "fixed", inset: 0, zIndex: 9999,
+            background: "rgba(0,0,0,0.55)",
+            display: "flex", alignItems: "center", justifyContent: "center",
+            padding: 16,
+          }}>
+          <div style={{
+            background: "#FFFDF5",
+            border: `3px solid ${INK}`,
+            borderRadius: 12,
+            boxShadow: `6px 6px 0 ${INK}`,
+            width: "100%", maxWidth: 380,
+            padding: 20,
+          }}>
+            <div style={{ fontWeight: 900, fontSize: 18, textTransform: "uppercase", color: INK }}>
+              🔒 Manager PIN required
+            </div>
+            <div className="mt-2 px-3 py-2 rounded" style={{
+              background: PINK, border: `2px solid ${INK}`,
+              fontWeight: 800, fontSize: 13, color: INK, textTransform: "uppercase",
+            }}>
+              {pinReq.reason}
+            </div>
+            <input
+              autoFocus
+              type="password"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={8}
+              value={pinVal}
+              disabled={pinBusy}
+              onChange={(e) => { setPinVal(e.target.value.replace(/[^0-9]/g, "")); setPinErr(""); }}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitPin(); }}
+              placeholder="••••"
+              className="mt-3 w-full rounded"
+              style={{
+                border: `2px solid ${INK}`,
+                padding: "12px 14px",
+                fontSize: 26, fontWeight: 900, letterSpacing: 10,
+                textAlign: "center", background: "#fff", color: INK,
+              }}
+            />
+            {pinErr && (
+              <div className="mt-2 px-3 py-2 rounded" style={{
+                background: RED, color: "#fff", border: `2px solid ${INK}`,
+                fontWeight: 800, fontSize: 12,
+              }}>
+                {pinErr}
+              </div>
+            )}
+            <div className="mt-3 flex gap-2">
+              <button
+                onClick={() => closePinModal(false)}
+                disabled={pinBusy}
+                className="flex-1 py-3 rounded"
+                style={{
+                  background: "#fff", color: INK, border: `2px solid ${INK}`,
+                  fontWeight: 900, textTransform: "uppercase",
+                  opacity: pinBusy ? 0.5 : 1,
+                }}>
+                Cancel
+              </button>
+              <button
+                onClick={() => void submitPin()}
+                disabled={pinBusy}
+                className="flex-1 py-3 rounded"
+                style={{
+                  background: TEAL, color: "#fff", border: `2px solid ${INK}`,
+                  fontWeight: 900, textTransform: "uppercase",
+                  boxShadow: `3px 3px 0 ${INK}`,
+                  opacity: pinBusy ? 0.6 : 1,
+                }}>
+                {pinBusy ? "Checking…" : "Unlock"}
+              </button>
+            </div>
+            <div className="mt-2 text-center" style={{ fontSize: 11, fontWeight: 700, color: "#555" }}>
+              ✅ Correct PIN unlocks Menu Editor changes for 5 minutes — no re-typing per item.
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* 🆕 In-app notice popup — replaces raw browser alert() ("An embedded
+          page says…" chrome header looked broken/ugly on the tablet). */}
+      {notice && createPortal(
+        <div
+          onClick={(e) => { if (e.target === e.currentTarget) setNotice(null); }}
+          style={{
+            position: "fixed", inset: 0, zIndex: 9999,
+            background: "rgba(0,0,0,0.55)",
+            display: "flex", alignItems: "center", justifyContent: "center",
+            padding: 16,
+          }}>
+          <div style={{
+            background: "#FFFDF5",
+            border: `3px solid ${INK}`,
+            borderRadius: 12,
+            boxShadow: `6px 6px 0 ${INK}`,
+            width: "100%", maxWidth: 420,
+            padding: 20,
+          }}>
+            <div className="px-3 py-2 rounded" style={{
+              background: notice.tone === "ok" ? TEAL : notice.tone === "warn" ? "#F2C744" : ORANGE,
+              color: notice.tone === "ok" ? "#fff" : INK,
+              border: `2px solid ${INK}`,
+              fontWeight: 900, fontSize: 15, textTransform: "uppercase",
+            }}>
+              {notice.tone === "ok" ? "✅ " : notice.tone === "warn" ? "⚠️ " : "❌ "}{notice.title}
+            </div>
+            <div className="mt-3" style={{
+              color: INK, fontWeight: 600, fontSize: 14,
+              whiteSpace: "pre-wrap", lineHeight: 1.45,
+              maxHeight: "45vh", overflowY: "auto",
+            }}>
+              {notice.body}
+            </div>
+            <button
+              autoFocus
+              onClick={() => setNotice(null)}
+              className="mt-4 w-full py-3 rounded"
+              style={{
+                background: INK, color: "#fff", border: `2px solid ${INK}`,
+                fontWeight: 900, textTransform: "uppercase",
+                boxShadow: `3px 3px 0 ${INK}`, letterSpacing: 0.5,
+              }}>
+              OK
+            </button>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );
