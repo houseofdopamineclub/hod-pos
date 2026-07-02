@@ -160,10 +160,13 @@ function bucketAdd(
 }
 
 /** Should a posKOTs doc be counted as a real food/drink KOT?
- *  Excludes void slips and bill prints. */
+ *  Excludes void slips, bill prints, and runner chits (2026-07-02: a runner
+ *  chit re-lists items already counted on the original KOT — counting it
+ *  would double every bumped item in the tally). */
 export function isRealKot(k: PosKotDoc): boolean {
   if (k.voidNotice) return false;
   if (k.kind === "bill") return false;
+  if (k.kind === "runner") return false;
   if (k.billNumber) return false;
   return Array.isArray(k.items) && k.items.length > 0;
 }

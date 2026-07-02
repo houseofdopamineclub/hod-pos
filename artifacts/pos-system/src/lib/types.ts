@@ -208,6 +208,14 @@ export interface StaffMember {
    * only "NOTIFY SUPERVISOR TO SETTLE BILL" and cannot collect/settle.
    */
   canSettle?: boolean;
+  /**
+   * 🆕 2026-07-02 (Khushi) — per-staff "Wallet scan only" settle tier. When TRUE
+   * (and canSettle is false), a captain may open Settle Bill and REDEEM FROM
+   * WALLET (scanner) only — every other tender (cash/card/UPI/split/aggregator/
+   * bill due/comp/discount) is hidden; a remaining balance goes to NOTIFY
+   * SUPERVISOR. Implied ON when canSettle/admin/manager.
+   */
+  canWalletScan?: boolean;
   phone?: string;
   active: boolean;
   createdAt?: Timestamp;

@@ -146,6 +146,11 @@ export interface HodOrderItem {
   v?: boolean;
   /** Alcoholic flag (drinks only) — alcoholic drinks are exempt from GST but still pay SC. */
   alc?: boolean;
+  /** 🆕 2026-07-02 (Khushi) — PER-ITEM kitchen note ("make it spicy"). Prints
+   *  under its own item line on the paper KOT + shows on the KDS row. Replaces
+   *  the round-level note in the Captain add-order UI (round note still
+   *  supported for legacy rounds/other callers). */
+  note?: string;
 }
 
 /** HOD wallet tax — matches printed restaurant bills.
@@ -5493,6 +5498,8 @@ export async function addRoundToTable(
       t: it.t || "drink",
       alc: it.alc === false ? false : (it.t === "food" ? false : true),
       ...(typeof it.v === "boolean" ? { v: it.v } : {}),
+      // 🆕 2026-07-02 — PER-ITEM note survives normalisation (blank = stripped).
+      ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}),
     }));
     // 🆕 MERGE-INTO-PENDING: if the last round is still "preparing" (KOT not
     // yet printed to kitchen), append these items into THAT round instead of
@@ -5504,10 +5511,13 @@ export async function addRoundToTable(
     const canMerge = lastIdx >= 0 && rounds[lastIdx].status === "preparing";
     if (canMerge) {
       const merged: any[] = [...(rounds[lastIdx].items || [])];
-      // Dedupe by name + price + veg flag — same item tapped again → bump qty.
+      // Dedupe by name + price + veg flag + per-item note — same item tapped
+      // again → bump qty; a DIFFERENT note keeps it on its own line so the
+      // kitchen sees each instruction against its own item.
       for (const ni of normItems) {
         const matchIdx = merged.findIndex((mi) =>
           mi.n === ni.n && Number(mi.p) === Number(ni.p) && (mi.v ?? null) === (ni.v ?? null)
+          && ((mi.note || "") === ((ni as { note?: string }).note || ""))
         );
         if (matchIdx >= 0) merged[matchIdx] = { ...merged[matchIdx], qty: Number(merged[matchIdx].qty || 0) + Number(ni.qty || 0) };
         else merged.push(ni);
@@ -6200,6 +6210,12 @@ export async function printKOT(data: {
    *  round. Stored top-level on the posKOTs doc; the print-server renders it
    *  ONCE near the top of each chit (NOT per item). Blank/absent = no note. */
   roundNote?: string;
+  /** 🆕 2026-07-02 (Khushi) — who PUNCHED (placed) the round + when (ISO).
+   *  Printed on the KOT header alongside "Sent by {staff} at {time}" so the
+   *  kitchen always sees both the puncher and the sender. Falls back to
+   *  `staff` when absent (same person in the common flow). */
+  punchedBy?: string;
+  punchedAt?: string;
 }): Promise<boolean> {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
@@ -6238,11 +6254,67 @@ export async function printKOT(data: {
       status: "pending",
       token: data.token || null,
       roundNote: (data.roundNote || "").toString().trim().slice(0, 120) || null,
+      punchedBy: (data.punchedBy || "").toString().trim().slice(0, 60) || null,
+      punchedAt: data.punchedAt || null,
       createdAt: serverTimestamp(),
     });
     return true; // Firestore SDK queues offline writes — always succeeds locally
   } catch (e) {
     console.error("[printKOT] failed", e);
+    return false;
+  }
+}
+
+/** 🆕 2026-07-02 (Khushi) — RUNNER KOT.
+ *  When the chef taps BUMP on the KDS, print a small chit at the KITCHEN pass
+ *  so the runner knows exactly WHAT to carry and WHERE: item + qty, TABLE
+ *  number, captain (who punched), chef (who bumped) + time. Fail-open: a
+ *  failed write only means no paper — the KDS green banner on the captain
+ *  tablet still fires (bump already succeeded). Written to the SAME posKOTs
+ *  pipeline (`kind: "runner"`, dest "kitchen"): a NEW print-server renders a
+ *  dedicated RUNNER chit; an OLD print-server falls through to the normal KOT
+ *  formatter and still prints a usable kitchen chit (never lost). */
+export async function printRunnerKOT(data: {
+  tableLabel: string;
+  floorLabel?: string;
+  customerName?: string;
+  /** Captain / staff who punched the order (from the KDS row). */
+  captain: string;
+  /** Chef who tapped BUMP. */
+  chef: string;
+  /** ISO time the round was originally punched/fired (KDS firedAt). */
+  punchedAt?: string;
+  roundNum?: number;
+  items: Array<{ n: string; qty: number; note?: string }>;
+}): Promise<boolean> {
+  try {
+    if (!data.items || data.items.length === 0) return false;
+    const itemsTagged = data.items.map((it) => ({
+      n: it.n, qty: it.qty || 1, p: 0, t: "food",
+      note: (it.note || "").toString().trim().slice(0, 120) || null,
+      dest: "kitchen",
+    }));
+    await addDoc(collection(db, "posKOTs"), {
+      kind: "runner",
+      tableId: data.tableLabel || "-",
+      floorLabel: data.floorLabel || null,
+      customerName: data.customerName || null,
+      staff: data.captain || "-",          // old print-server: "Sent by" = captain
+      punchedBy: data.captain || null,      // old print-server: "Punched" = captain
+      punchedAt: data.punchedAt || null,    // when the round was originally fired
+      readyBy: data.chef || null,           // new print-server: "Bumped by"
+      roundNum: data.roundNum ?? null,
+      items: itemsTagged,
+      roundTotal: 0,
+      time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+      destinations: ["kitchen"],
+      prints: { kitchen: { status: "pending", claimedBy: null, printedAt: null, attempts: 0 } },
+      status: "pending",
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch (e) {
+    console.warn("[printRunnerKOT] failed (bump already recorded)", e);
     return false;
   }
 }
@@ -7195,9 +7267,9 @@ export async function writeKDSItemsFromKOT(input: {
           itemKey: normalizeItemKey(it.n),
           qty: it.qty || 1,
           itemType: "food",
-          // 🆕 2026-06-29 — surface the round's kitchen note on the KDS screen
-          // (same note on every food row of the round).
-          note: (input.roundNote || "").toString().trim().slice(0, 120),
+          // 🆕 2026-07-02 — PER-ITEM note wins; fall back to the round-level
+          // note (legacy rounds / other callers) so nothing regresses.
+          note: ((it.note || input.roundNote || "") as string).toString().trim().slice(0, 120),
           tableLabel: input.tableLabel || input.tableId || "—",
           floorLabel: input.floorLabel || "",
           customerName: input.customerName || "",
@@ -7295,13 +7367,16 @@ export async function bumpKDSItem(id: string, chef: string): Promise<void> {
   });
 }
 
-/** Chef taps BUMP ALL on a grouped card → bump every item with that itemKey. */
-export async function bumpKDSGroup(ids: string[], chef: string): Promise<{ ok: number; fail: number }> {
+/** Chef taps BUMP ALL on a grouped card → bump every item with that itemKey.
+ *  2026-07-02: returns okIds so the caller prints RUNNER chits ONLY for rows
+ *  that actually bumped (a failed bump must never print "ready to serve"). */
+export async function bumpKDSGroup(ids: string[], chef: string): Promise<{ ok: number; fail: number; okIds: string[] }> {
   let ok = 0, fail = 0;
+  const okIds: string[] = [];
   for (const id of ids) {
-    try { await bumpKDSItem(id, chef); ok++; } catch { fail++; }
+    try { await bumpKDSItem(id, chef); ok++; okIds.push(id); } catch { fail++; }
   }
-  return { ok, fail };
+  return { ok, fail, okIds };
 }
 
 /** Captain/Bar taps ✓ PICKED UP — clears the green banner. */

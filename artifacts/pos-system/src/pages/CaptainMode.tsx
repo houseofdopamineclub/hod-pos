@@ -923,6 +923,9 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
             roundNum: round.roundNum, items: added,
             roundTotal: computeHodBreakdown(added).grandTotal,
             bookingRef, reservationId: docId, roundNote,
+            // 🆕 2026-07-02 — edit-delta chit: the editing captain IS the puncher
+            // of the added items, punched right now.
+            punchedBy: captainName, punchedAt: new Date().toISOString(),
           }).catch(() => {});
           if (added.some((a) => a.t === "food")) {
             writeKDSItemsFromKOT({
@@ -1490,8 +1493,14 @@ function WalletScanModal({ reservation, remaining, captainName, onClose }: {
   );
 }
 
-function MarkPaidModal({ reservation, captainName, onClose }: {
-  reservation: HodTableReservation; captainName: string; onClose: () => void;
+function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }: {
+  reservation: HodTableReservation; captainName: string;
+  /** 🆕 2026-07-02 (Khushi) — FALSE = WALLET-SCAN-ONLY tier: only wallet
+   *  redemption (scanner + linked one-tap) is shown; cash/card/UPI/split/
+   *  aggregator/bill-due/comp/discount/SC controls are hidden and confirm is
+   *  allowed only when the wallet covers the WHOLE bill (else NOTIFY SUPERVISOR).
+   *  Defaults TRUE so old call sites keep full behavior. */
+  fullSettle?: boolean; onClose: () => void;
 }) {
   // 🔴 BUG FIX 2026-05-07: tabTotal stored in Firestore is already grandTotal
   // (subtotal + SC + GST from computeHodBreakdown). The old code re-applied
@@ -1770,6 +1779,13 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
 
   const confirm = async () => {
     if (finalAmount <= 0) { setError("Invalid amount"); return; }
+    // 🆕 2026-07-02 (Khushi) — defense-in-depth for the WALLET-SCAN-ONLY tier:
+    // even if the UI is bypassed, a non-full-settle captain can only close a
+    // bill the wallet FULLY covered. Any other tender is refused here.
+    if (!fullSettle && payable > 0) {
+      setError("Wallet redemption only — notify a supervisor to settle the balance.");
+      return;
+    }
     // 🆕 2026-06-25 (Khushi) — COMPLIMENTARY: comp the WHOLE bill to ₹0. Needs a
     // reason, who approved it, and a Manager OTP/PIN (same gate as discounts).
     // Self-contained money path: records amountPaid 0 + the comped gross value.
@@ -2467,9 +2483,19 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
 
         </div>
 
+        {/* 🆕 2026-07-02 (Khushi) — WALLET-SCAN-ONLY notice: this captain can only
+            redeem wallets here; every other tender is locked. */}
+        {!fullSettle && (
+          <div style={{ marginBottom: 16, padding: "10px 12px", borderRadius: 10, background: "#FBF3D6", border: "2px solid #000", fontSize: 12, fontWeight: 800, color: "#000", lineHeight: 1.4 }}>
+            🎫 WALLET REDEMPTION ONLY — cash/card/UPI &amp; other modes need an authorized captain.
+            {payable > 0 && <span style={{ color: "#6B6B6B", fontWeight: 700 }}> Any balance left → NOTIFY SUPERVISOR below.</span>}
+          </div>
+        )}
+
         {/* 🔴 2026-05-26 (Khushi spec) — Service Charge MUST stay ON. To toggle
             OFF, the captain has to enter the Manager PIN via the centered modal
             (no browser popup). Turning back ON is free (1 tap). */}
+        {fullSettle && (
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
           <button onClick={async () => {
             if (serviceCharge) {
@@ -2489,8 +2515,9 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
             Service Charge (10%) {!serviceCharge && <span style={{ color: "#FF5733", fontWeight: 800, fontSize: 11, marginLeft: 6 }}>· WAIVED</span>}
           </span>
         </div>
+        )}
 
-        {(isAggregator || payMethod === "aggregator") && (
+        {fullSettle && (isAggregator || payMethod === "aggregator") && (
           <div style={{ marginBottom: 16 }}>
             {isAggregator ? (
               <>
@@ -2574,7 +2601,7 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
           </div>
         )}
 
-        {payMethod !== "aggregator" && payMethod !== "complimentary" && payMethod !== "billdue" && payable > 0 && (
+        {fullSettle && payMethod !== "aggregator" && payMethod !== "complimentary" && payMethod !== "billdue" && payable > 0 && (
           <>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
               <span style={{ fontSize: 13, color: "#6B6B6B" }}>Payment Method · ₹{payable} owed</span>
@@ -2688,7 +2715,7 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
         {/* 🆕 2026-06-25 (Khushi) — COMPLIMENTARY: comp the whole bill to ₹0.
             Needs a reason + who approved + Manager OTP/PIN. Hidden once a wallet
             redemption is on the bill (undo it first). */}
-        {walletPaidSoFar === 0 && (
+        {fullSettle && walletPaidSoFar === 0 && (
           <div style={{ marginBottom: 16 }}>
             <button onClick={() => {
                 if (payMethod === "complimentary") { setPayMethod(isAggregator ? "aggregator" : "cash"); setError(""); return; }
@@ -2729,7 +2756,7 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
             moves the WHOLE bill onto a cross-day running tab under the logged-in
             captain, settled later via SALARY deduction. Hidden once a wallet
             redemption is on the bill (undo it first). */}
-        {walletPaidSoFar === 0 && (
+        {fullSettle && walletPaidSoFar === 0 && (
           <div style={{ marginBottom: 16 }}>
             <button onClick={() => {
                 if (payMethod === "billdue") { setPayMethod(isAggregator ? "aggregator" : "cash"); setError(""); return; }
@@ -2763,6 +2790,18 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
 
         {error && <div style={{ fontSize: 14, color: "#FF5733", marginBottom: 10 }}>{error}</div>}
 
+        {/* 🆕 2026-07-02 (Khushi) — WALLET-SCAN-ONLY: confirm is allowed ONLY when
+            the wallet covered the whole bill; any balance → NOTIFY SUPERVISOR
+            (same setSettleRequest flag the blocked-captain path uses). */}
+        {!fullSettle && payable > 0 ? (
+          <button onClick={() => {
+              setSettleRequest(reservation._docId, { by: captainName, floor: reservation.floorLabel || reservation.floor || "" });
+              onClose();
+            }} disabled={saving}
+            style={{ width: "100%", padding: 14, borderRadius: 12, background: "#F2C744", border: "2px solid #000", color: "#000", fontSize: 17, fontWeight: 900, cursor: "pointer", marginBottom: 10 }}>
+            🔔 Notify Supervisor {walletPaidSoFar > 0 ? `(₹${payable} left)` : "To Settle Bill"}
+          </button>
+        ) : (
         <button onClick={() => {
             // 🔴 2026-05-15 (Khushi spec) — when wallet only partially covers
             // a bill, force the captain to acknowledge that the leftover
@@ -2775,6 +2814,7 @@ function MarkPaidModal({ reservation, captainName, onClose }: {
           style={{ width: "100%", padding: 14, borderRadius: 12, background: "#23A094", border: "2px solid #000", color: "#fff", fontSize: 18, fontWeight: 900, cursor: "pointer", marginBottom: 10 }}>
           {saving ? "Saving..." : (payable === 0 && walletPaidSoFar > 0 ? "✅ Close Bill (Wallet Paid)" : "✅ Confirm Payment")}
         </button>
+        )}
         <button onClick={onClose} style={{ width: "100%", padding: 12, borderRadius: 12, background: "transparent", border: "none", color: "#6B6B6B", fontSize: 16, cursor: "pointer" }}>Cancel</button>
       </div>
 
@@ -3362,8 +3402,6 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
   const [tab, setTab] = useState<WalletTab>("food");
   const [cart, setCart] = useState<HodOrderItem[]>([]);
   const [saving, setSaving] = useState(false);
-  // 🆕 2026-06-29 (Khushi / kitchen team) — ONE kitchen note for the whole round.
-  const [roundNote, setRoundNote] = useState("");
 
   // 🔴 2026-05-09 — Live OOS + discount overrides from Admin → Menu.
   // Keyed by slug(name) so it bridges menu-data.ts ↔ hod-menu.ts ↔ wallet.
@@ -3511,7 +3549,8 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
     if (isPastDate) { alert("⏪ Can't add an order on a past night. Switch the date to tonight first."); return; }
     setSaving(true);
     try {
-      await addRoundToTable(docId, cart, captainName, roundNote);
+      // 🆕 2026-07-02 (Khushi) — notes travel PER ITEM (item.note) now; no round note.
+      await addRoundToTable(docId, cart, captainName);
       onClose();
     } catch (e: any) { alert(e.message); }
     setSaving(false);
@@ -3670,21 +3709,19 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
                     <span style={{ fontSize: 14, color: "#000", minWidth: 50, textAlign: "right" }}>₹{computeHodBreakdown([c]).grandTotal}</span>
                   </div>
                 </div>
+                {/* 🆕 2026-07-02 (Khushi) — PER-ITEM kitchen note (was one note per
+                    round). Prints under THIS item's line on the KOT + shows on KDS. */}
+                <input
+                  value={c.note || ""}
+                  onChange={(e) => { const v = e.target.value; setCart((prev) => prev.map((it, j) => (j === i ? { ...it, note: v } : it))); }}
+                  onClick={(e) => e.stopPropagation()}
+                  placeholder="📝 note for this item (e.g. make it spicy)"
+                  maxLength={80}
+                  style={{ width: "100%", marginTop: 5, padding: "6px 9px", fontSize: 13, color: "#000", background: "#FFFDF5", border: "1px solid #6B6B6B", borderRadius: 6, boxSizing: "border-box", outline: "none" }}
+                />
               </div>
             ))}
           </div>
-          {/* 🆕 2026-06-29 (Khushi / kitchen team) — ONE kitchen note for the whole
-              round (e.g. "make it spicy", "no onions"). Prints once on the KOT. */}
-          {cart.length > 0 && (
-            <input
-              value={roundNote}
-              onChange={(e) => setRoundNote(e.target.value)}
-              onClick={(e) => e.stopPropagation()}
-              placeholder="📝 Kitchen note for this round (e.g. make it spicy)"
-              maxLength={120}
-              style={{ width: "100%", marginBottom: 8, padding: "9px 11px", fontSize: 14, color: "#000", background: "#FFFDF5", border: "1px solid #6B6B6B", borderRadius: 6, boxSizing: "border-box", outline: "none" }}
-            />
-          )}
           <details style={{ borderTop: "1px solid #6B6B6B", paddingTop: 6, marginBottom: 10 }}>
             <summary style={{ display: "flex", justifyContent: "space-between", alignItems: "center", listStyle: "none", cursor: "pointer" }}>
               <span style={{ fontSize: 13, color: "#6B6B6B", fontStyle: "italic" }}>
@@ -3720,12 +3757,15 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
   );
 }
 
-function TableCard({ r, captainName, playAlert, existingTables, allReservations, isPastDate, canSettle = true, onSeatAnother }: {
+function TableCard({ r, captainName, playAlert, existingTables, allReservations, isPastDate, canSettle = true, canWalletScan, onSeatAnother }: {
   r: HodTableReservation; captainName: string; playAlert: (u: boolean) => void; existingTables: string[]; allReservations: HodTableReservation[]; isPastDate?: boolean;
   /** 🆕 2026-06-25 (Khushi) — when FALSE, this captain may only NOTIFY a
    *  supervisor to settle; the Settle Bill button + mark-paid flow are blocked.
    *  Defaults TRUE so any caller that hasn't threaded the prop keeps old behavior. */
   canSettle?: boolean;
+  /** 🆕 2026-07-02 (Khushi) — WALLET-SCAN-ONLY tier: TRUE opens Settle Bill in
+   *  wallet-redemption-only mode when canSettle is FALSE. Defaults to canSettle. */
+  canWalletScan?: boolean;
   /** 🆕 2026-06-25 (Khushi) — opens the Seat Walk-In / Create Table modal
    *  pre-filled with THIS table id, so the captain can create a fresh booking
    *  for the same table's next time slot straight from the detail view. */
@@ -3982,6 +4022,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       bookingRef: r.bookingRef, reservationId: r._docId,
       staff: captainName, roundNum: round.roundNum, items: round.items, roundTotal: round.roundTotal,
       tabletFloor: tableFloor, roundNote: round.note,
+      punchedBy: round.placedBy || captainName, punchedAt: round.placedAt,
     }).then((ok) => {
       if (!ok) setKotNotice({ kind: "warn", title: "⚠ KOT may not have printed", lines: ["Check the printer or tap PRINT KOT again.", `Table floor: ${floorName}`] });
     }).catch(() => {
@@ -4049,6 +4090,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         bookingRef: r.bookingRef, reservationId: r._docId,
         staff: captainName, roundNum: round.roundNum, items: round.items, roundTotal: round.roundTotal,
         tabletFloor: tableFloor, roundNote: round.note,
+        punchedBy: round.placedBy || captainName, punchedAt: round.placedAt,
       }).then((ok) => {
         if (!ok) setKotNotice({ kind: "warn", title: "⚠ KOT may not have printed", lines: [`Round ${round.roundNum} — retry that round if needed.`, `Table floor: ${floorName}`] });
       }).catch(() => {
@@ -4109,10 +4151,21 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     if (preparingRounds > 0) {
       if (!(await centeredConfirm(`${preparingRounds} ROUND(S) STILL PREPARING`, "These kitchen orders will be lost if you release now.\n\nRelease anyway?", "Release anyway", "Cancel", true))) return;
     }
+    // 🔴 2026-07-02 (Khushi, live incident — Pranav released FD16 with ₹630
+    // still to collect after a ₹100 wallet redemption): an UNPAID tab is a
+    // HARD BLOCK, no "Release unpaid" escape. Settle the bill first (any
+    // tender / wallet / COMP / BILL DUE all mark it settled). Empty tables
+    // (no items) are still releasable so no-shows don't get stuck.
     const hasUnpaid = !billSettled && tabTotal > 0;
-    const ok = hasUnpaid
-      ? await centeredConfirm(`UNPAID TAB: ₹${tabTotal}`, "Release this table without taking payment?", "Release unpaid", "Cancel", true)
-      : await centeredConfirm("RELEASE TABLE", `Release ${r.tableId} for new guests?`, "Release", "Cancel", true);
+    if (hasUnpaid) {
+      await centeredAlert(
+        "❌ UNPAID TAB: ₹" + tabTotal.toLocaleString("en-IN"),
+        `This table CANNOT be released until the bill is settled.\n\nCollect payment via Settle Bill (cash / card / UPI / wallet), or use COMP / BILL DUE with manager approval — then release.`,
+        "error", true,
+      );
+      return;
+    }
+    const ok = await centeredConfirm("RELEASE TABLE", `Release ${r.tableId} for new guests?`, "Release", "Cancel", true);
     if (!ok) return;
     setBusy("release");
     // 🔴 2026-05-13 v3 (Khushi clarification) — the thank-you message is
@@ -4353,7 +4406,8 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   const handleOpenMarkPaid = async () => {
     // 🆕 2026-06-25 (Khushi) — defense-in-depth: a captain without settle
     // permission can never open the mark-paid flow; they NOTIFY instead.
-    if (!canSettle) {
+    // 🆕 2026-07-02 — wallet-scan-only captains MAY open it (redeem-only UI).
+    if (!canSettle && !canWalletScan) {
       setSettleRequest(r._docId, { by: captainName, floor: r.floorLabel || r.floor || "" });
       setNotified(true);
       return;
@@ -5170,10 +5224,10 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             );
           })()}
           {!billSettled && !voided && (tabTotal > 0 || billReq) && (
-            canSettle ? (
+            (canSettle || canWalletScan) ? (
               <button onClick={handleOpenMarkPaid}
                 style={{ flex: 1, minWidth: 100, padding: "9px 12px", borderRadius: 9, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, cursor: "pointer", letterSpacing: ".5px", fontFamily: "inherit", textTransform: "uppercase" }}>
-                💰 Settle Bill
+                {canSettle ? "💰 Settle Bill" : "🎫 Redeem Wallet"}
               </button>
             ) : (r.settleRequested || notified) ? (
               <div
@@ -5210,7 +5264,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       </div>
 
       {editRound && <EditOrderModal round={editRound.round} roundIndex={editRound.index} docId={r._docId} captainName={captainName} bookingRef={r.bookingRef} tableId={r.tableId} floorLabel={r.floorLabel} customerName={r.customerName} voidApproved={editRound.voidApproved} onClose={() => setEditRound(null)} />}
-      {showPaid && <MarkPaidModal reservation={r} captainName={captainName} onClose={() => setShowPaid(false)} />}
+      {showPaid && <MarkPaidModal reservation={r} captainName={captainName} fullSettle={canSettle} onClose={() => setShowPaid(false)} />}
       {showAddOrder && <AddOrderModal docId={r._docId} tableId={r.tableId} captainName={captainName} isPastDate={isPastDate} onClose={() => setShowAddOrder(false)} />}
       {previewBill && (
         <BillPreviewModal
@@ -5750,9 +5804,9 @@ function BookingRow({ r, captainName, existingTables, allReservations, onClick }
   );
 }
 
-function BookingDetailModal({ r, captainName, playAlert, existingTables, allReservations, isPastDate, canSettle = true, onClose, onSeatAnother }: {
+function BookingDetailModal({ r, captainName, playAlert, existingTables, allReservations, isPastDate, canSettle = true, canWalletScan, onClose, onSeatAnother }: {
   r: HodTableReservation; captainName: string; playAlert: (u: boolean) => void;
-  existingTables: string[]; allReservations: HodTableReservation[]; isPastDate?: boolean; canSettle?: boolean; onClose: () => void;
+  existingTables: string[]; allReservations: HodTableReservation[]; isPastDate?: boolean; canSettle?: boolean; canWalletScan?: boolean; onClose: () => void;
   onSeatAnother?: (tableId: string) => void;
 }) {
   return (
@@ -5800,7 +5854,7 @@ function BookingDetailModal({ r, captainName, playAlert, existingTables, allRese
             another here caused the dual-outline Khushi flagged. */}
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
           <div style={{ boxShadow: "none", borderRadius: 16 }}>
-            <TableCard r={r} captainName={captainName} playAlert={playAlert} existingTables={existingTables} allReservations={allReservations} isPastDate={isPastDate} canSettle={canSettle} onSeatAnother={onSeatAnother} />
+            <TableCard r={r} captainName={captainName} playAlert={playAlert} existingTables={existingTables} allReservations={allReservations} isPastDate={isPastDate} canSettle={canSettle} canWalletScan={canWalletScan} onSeatAnother={onSeatAnother} />
           </div>
         </div>
       </div>
@@ -6632,6 +6686,11 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   // SETTLE BILL tab + the live "Settle Bill" button on a table card.
   const { currentStaff, hasRole } = useStaff();
   const canSettle = hasRole("admin", "manager") || !!currentStaff?.canSettle;
+  // 🆕 2026-07-02 (Khushi) — WALLET-SCAN-ONLY settle tier: this captain may open
+  // Settle Bill and redeem customer wallets (scanner) but sees NO cash/card/UPI/
+  // split/aggregator/bill-due/comp/discount controls; any remaining balance goes
+  // to NOTIFY SUPERVISOR. Full-settle captains include this implicitly.
+  const canWalletScan = canSettle || !!currentStaff?.canWalletScan;
   const [settleTabOpen, setSettleTabOpen] = useState(false);
   // Waiting list rides the EXISTING all-floors reservation feed (zero new
   // listeners): any table a normal captain flagged via "NOTIFY SUPERVISOR".
@@ -8292,6 +8351,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
             allReservations={allReservations}
             isPastDate={isPastDate}
             canSettle={canSettle}
+            canWalletScan={canWalletScan}
             onClose={() => setSelectedDocId(null)}
             onSeatAnother={(tableId) => { setSelectedDocId(null); setPendingOpenDocId(null); setWalkInPrefill(tableId); setShowWalkIn(true); }}
           />
@@ -8305,13 +8365,21 @@ export default function CaptainMode() {
   const { isLoggedIn, currentStaff, hasRole, activeMode } = useStaff();
   const [captainName, setCaptainName] = useState<string | null>(() => {
     const token = `hod_cap_${CAPTAIN_HASH.slice(0, 16)}_${new Date().toISOString().split("T")[0]}`;
-    if (sessionStorage.getItem("hod_captain_auth") === token) return sessionStorage.getItem("hod_captain_name") || "Captain";
+    // 🔴 2026-07-02 (Khushi) — the name fallback here was the literal string
+    // "Captain": handleLogin never persisted hod_captain_name, so after ANY
+    // page reload the auth token matched but the name was gone → every KOT
+    // "Punched:" line read "Captain" instead of the real staff name. Fix:
+    // persist the name at login (below) and NEVER fall back to "Captain" —
+    // a missing name returns null so the CaptainLogin bridge re-fires and
+    // re-supplies currentStaff.name (no extra login for the user).
+    if (sessionStorage.getItem("hod_captain_auth") === token) return sessionStorage.getItem("hod_captain_name") || null;
     return null;
   });
 
   const handleLogin = (name: string) => {
     const token = `hod_cap_${CAPTAIN_HASH.slice(0, 16)}_${new Date().toISOString().split("T")[0]}`;
     sessionStorage.setItem("hod_captain_auth", token);
+    sessionStorage.setItem("hod_captain_name", name);
     setCaptainName(name);
   };
 

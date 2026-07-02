@@ -17,6 +17,7 @@ import {
   subscribeToActiveKDSItems,
   bumpKDSItem,
   bumpKDSGroup,
+  printRunnerKOT,
   type HodKDSItem,
 } from "@/lib/firestore-hod";
 
@@ -159,11 +160,43 @@ export default function KitchenMode() {
     return Array.from(map.values()).sort((a, b) => b.oldestMins - a.oldestMins);
   }, [items]);
 
+  // 🆕 2026-07-02 (Khushi) — RUNNER KOT: after a bump succeeds, best-effort
+  // print a runner chit at the kitchen pass (item + table + captain + chef +
+  // time). Fail-open: paper failure never blocks the bump.
+  const fireRunnerKOT = (rows: HodKDSItem[], chef: string) => {
+    // One chit PER TABLE (BUMP ALL can span tables — a runner carries per table).
+    const byTable = new Map<string, HodKDSItem[]>();
+    for (const r of rows) {
+      const key = `${r.tableLabel || "—"}|${r.floorLabel || ""}`;
+      const arr = byTable.get(key) || [];
+      arr.push(r);
+      byTable.set(key, arr);
+    }
+    for (const arr of byTable.values()) {
+      const first = arr[0];
+      // Original punch time = KDS firedAt (Firestore Timestamp → ISO); best-effort.
+      let punchedAt: string | undefined;
+      try { punchedAt = first.firedAt?.toDate?.()?.toISOString?.() || undefined; } catch { /* skip */ }
+      printRunnerKOT({
+        tableLabel: first.tableLabel || "—",
+        floorLabel: first.floorLabel || "",
+        customerName: first.customerName || "",
+        captain: first.staff || "-",
+        chef,
+        punchedAt,
+        roundNum: first.roundNum,
+        items: arr.map((r) => ({ n: r.itemName, qty: r.qty || 1, note: r.note || "" })),
+      }).catch(() => {});
+    }
+  };
+
   const handleBump = async (id: string) => {
     if (!currentStaff) return;
     setBusyIds((p) => new Set(p).add(id));
     try {
       await bumpKDSItem(id, currentStaff.name);
+      const row = items.find((it) => it.id === id);
+      if (row) fireRunnerKOT([row], currentStaff.name);
     } catch (e) {
       console.error("[KDS] bump failed", e);
       alert("❌ BUMP FAILED — TRY AGAIN. (Paper KOT still works.)");
@@ -188,6 +221,10 @@ export default function KitchenMode() {
       if (res.fail > 0) {
         alert(`⚠ BUMPED ${res.ok}, FAILED ${res.fail}. RETRY FAILED ONES INDIVIDUALLY.`);
       }
+      // Runner chit(s) ONLY for rows that actually bumped; grouped one-per-table.
+      const okSet = new Set(res.okIds);
+      const rows = items.filter((it) => it.id && okSet.has(it.id));
+      if (rows.length > 0) fireRunnerKOT(rows, currentStaff.name);
     } finally {
       setBusyIds((p) => {
         const n = new Set(p);

@@ -361,7 +361,7 @@ export default function AdminPage() {
     if (!hasRole("admin") && (isElevatedRole(role) || roles.some(isElevatedRole))) {
       setStaffMsg("❌ ONLY OWNERS CAN ASSIGN MANAGER / OWNER ACCESS"); return;
     }
-    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle };
+    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan };
     if (newPin) patch.pin = newPin;
     try {
       await updateStaffMember(editStaff.id, patch);
@@ -747,6 +747,26 @@ export default function AdminPage() {
                           style={{ background: on ? "#23A094" : "#F4F4F0", color: on ? "#fff" : "#000", border: "2px solid #000", boxShadow: SHADOW_SM, cursor: alwaysCan ? "not-allowed" : "pointer", opacity: alwaysCan ? 0.85 : 1 }}>
                           <span>💰 Can settle bills</span>
                           <span>{on ? "✅ ON" : "OFF"}</span>
+                        </button>
+                      );
+                    })()}
+                    {/* 🆕 2026-07-02 (Khushi) — "Wallet scan only" tier. Meaningful
+                        only when full settle is OFF: the captain can scan + redeem
+                        customer wallets in Settle Bill, but cash/card/UPI/aggregator/
+                        bill-due/comp stay locked (NOTIFY SUPERVISOR for the balance). */}
+                    {(() => {
+                      const fullOn = editStaff.role === "admin" || editStaff.role === "manager"
+                        || (editStaff.roles || []).some(r => r === "admin" || r === "manager")
+                        || !!editStaff.canSettle;
+                      const on = fullOn || !!editStaff.canWalletScan;
+                      return (
+                        <button type="button"
+                          disabled={fullOn}
+                          onClick={() => setEditStaff(p => p && ({ ...p, canWalletScan: !p.canWalletScan }))}
+                          className="w-full px-3 py-2 text-xs font-black uppercase flex items-center justify-between"
+                          style={{ background: on ? "#23A094" : "#F4F4F0", color: on ? "#fff" : "#000", border: "2px solid #000", boxShadow: SHADOW_SM, cursor: fullOn ? "not-allowed" : "pointer", opacity: fullOn ? 0.85 : 1 }}>
+                          <span>🎫 Wallet scan only (redeem)</span>
+                          <span>{on ? (fullOn ? "✅ INCLUDED" : "✅ ON") : "OFF"}</span>
                         </button>
                       );
                     })()}

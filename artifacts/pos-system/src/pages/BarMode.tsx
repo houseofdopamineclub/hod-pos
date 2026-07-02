@@ -4540,7 +4540,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
   const [ncNote, setNcNote] = useState("");
   const [roleDdOpen, setRoleDdOpen] = useState(false);
   // success panel (stays on the modal after a log; carries a label per kind).
-  const [loggedInfo, setLoggedInfo] = useState<{ due: number; name: string; label: string } | null>(null);
+  const [loggedInfo, setLoggedInfo] = useState<{ due: number; name: string; label: string; billWarn?: boolean } | null>(null);
   // search box (BILL DUE only) to find a person's OPEN cross-day running tab.
   const [tabSearch, setTabSearch] = useState("");
   // 🆕 BILL DUE — the OPEN tab this round appends to (explicit pick wins; null = new / auto-match).
@@ -4695,6 +4695,26 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
         roundNote: ncNote.trim(),
       }).catch(() => {});
 
+      // 🆕 2026-07-02 (Khushi LIVE) — NC BILL PRINT. Bill items carry t + alc
+      // (drinks default alcohol → GST-exempt, mirrors computeNcBill) so the GST
+      // report tags lines correctly. Fired best-effort AFTER the ledger write
+      // succeeds — a bill must never print for a row that failed to log.
+      const billItems = lines.map((it) => ({
+        n: it.n, p: it.p, qty: it.qty, t: it.t,
+        alc: it.t === "food" ? false : true,
+      }));
+      // 🔴 2026-07-02 (Khushi LIVE) — printBill NEVER throws (it catches
+      // internally and returns FALSE), so a bare .catch(()=>{}) hid every
+      // failure. Surface a warning on the success panel instead so the
+      // bartender KNOWS the paper bill didn't queue (KOT is separate).
+      const billBestEffort = (p: Promise<boolean>) => {
+        p.then((ok) => {
+          if (!ok) setLoggedInfo((prev) => (prev ? { ...prev, billWarn: true } : prev));
+        }).catch(() => {
+          setLoggedInfo((prev) => (prev ? { ...prev, billWarn: true } : prev));
+        });
+      };
+
       // 2) Ledger — branch by kind.
       let due = 0;
       let label = "";
@@ -4712,6 +4732,17 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           paymentMethod: "complimentary",
           staff: staffName, token,
         });
+        // 🆕 COMP bill — SUBTOTAL ONLY, NO SC/GST (comp is tax-free). Best-effort.
+        billBestEffort(printBill({
+          tableId: "NC", floorLabel: `NC · ${role}`,
+          customerName: name.trim(), staff: staffName,
+          items: billItems,
+          amounts: { subtotal: compChk.subtotal, serviceCharge: 0, cgst: 0, sgst: 0, discount: 0, roundOff: 0, total: compChk.subtotal },
+          paymentMethod: "COMPLIMENTARY",
+          approvedBy: approvedBy.trim() || undefined,
+          notes: ncNote.trim() || undefined,
+          token,
+        }));
         due = 0; label = "COMP (FREE)";
       } else if (kind === "owner") {
         // Owner consumption owed at ITEM PRICE, NO tax; waive-off in settle.
@@ -4721,6 +4752,19 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           { name: name.trim(), phone: phone.replace(/\D/g, ""), approvedBy: approvedBy.trim(), staff: staffName },
           docItems, ncNote.trim(), ownerMatch?.id,
         );
+        // 🆕 2026-07-02 (Khushi LIVE) — OWNER bill was NEVER printed (only the
+        // KOT). Print THIS round at ITEM PRICE, NO SC/GST (owner owes item
+        // value only; waive-off happens in settle). Best-effort, fail-open.
+        billBestEffort(printBill({
+          tableId: "NC", floorLabel: "NC · OWNER",
+          customerName: name.trim(), staff: staffName,
+          items: billItems,
+          amounts: { subtotal: subtotalRaw, serviceCharge: 0, cgst: 0, sgst: 0, discount: 0, roundOff: 0, total: subtotalRaw },
+          paymentMethod: "OWNER — OWED",
+          approvedBy: approvedBy.trim() || undefined,
+          notes: ncNote.trim() || undefined,
+          token,
+        }));
         due = res.amountDue; label = "OWNER — OWED";
       } else {
         // BILL DUE — full SC + GST; append to the matched open running tab or
@@ -4731,6 +4775,18 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
         );
         due = res.balanceDue;
         label = "BILL DUE — BALANCE";
+        // 🆕 BILL DUE bill — NORMAL full bill (10% SC + GST, alcohol exempt) for
+        // THIS round's items, same math as a regular bar bill. Best-effort.
+        billBestEffort(printBill({
+          tableId: "NC", floorLabel: `NC · ${role}`,
+          customerName: name.trim(), staff: staffName,
+          items: billItems,
+          amounts: { subtotal: chargeBill.subtotal, serviceCharge: chargeBill.serviceCharge, cgst: chargeBill.cgst, sgst: chargeBill.sgst, discount: 0, roundOff: chargeBill.roundOff, total: chargeBill.total },
+          paymentMethod: "BILL DUE",
+          approvedBy: approvedBy.trim() || undefined,
+          notes: ncNote.trim() || undefined,
+          token,
+        }));
         if (due > 0 && phone.replace(/\D/g, "").length >= 10) {
           sendBillDueWhatsApp(phone, name.trim(), due, docItems, token).catch(() => {});
         }
@@ -4763,6 +4819,11 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           <div style={{ display: "inline-block", background: loggedInfo.due > 0 ? "#FFE9C2" : "#D6F5EF", border: "2px solid #000", borderRadius: 10, padding: "12px 20px", fontSize: 22, fontWeight: 900, fontFamily: "'Space Grotesk', monospace", marginBottom: 22 }}>
             {loggedInfo.due > 0 ? `₹${loggedInfo.due.toLocaleString("en-IN")}` : "FREE"} · {loggedInfo.label || "NC"}
           </div>
+          {loggedInfo.billWarn && (
+            <div style={{ background: "#FFE9C2", border: "2px solid #000", borderRadius: 10, padding: "10px 14px", fontSize: 13, fontWeight: 900, color: "#000", marginBottom: 18, letterSpacing: 0.3, textTransform: "uppercase" }}>
+              ⚠️ BILL DID NOT QUEUE — check tablet internet, KOT is separate. NC is LOGGED.
+            </div>
+          )}
           <div style={{ display: "flex", gap: 10 }}>
             <button type="button"
               onClick={() => { setName(""); setPhone(""); setApprovedBy(""); setRole("DJ"); setLines([]); setErr(""); setRoleDdOpen(false); setPickSearch(""); setPickGroup(GROUP_ORDER[0] || "spirits"); setTabSearch(""); setLoggedInfo(null); setNcNote(""); setKind("comp"); setKindDdOpen(false); setPickedOpenId(null); }}
