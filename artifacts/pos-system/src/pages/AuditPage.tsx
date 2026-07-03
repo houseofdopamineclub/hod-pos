@@ -35,7 +35,7 @@ type AuditEvent =
   | { kind: "bill"; at: string; row: BillAuditRow }
   | { kind: "kot"; at: string; id: string; tableId: string; staff: string;
       roundNum: number; itemCount: number; roundTotal: number; destinations: string[];
-      isDuplicate: boolean; customerName?: string; items: HodOrderItem[] }
+      isDuplicate: boolean; customerName?: string; items: HodOrderItem[]; punchedBy?: string }
   | { kind: "void"; at: string; tableId: string; by: string; roundNum: number;
       voided: Array<{ n: string; qty: number; p: number }>; valueLost: number; reason?: string;
       voidKind?: "bill-void" | "items-void"; customerName?: string; customerPhone?: string;
@@ -78,7 +78,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           id: k.id, tableId: k.tableId, staff: k.staff, roundNum: k.roundNum,
           itemCount: k.itemCount, roundTotal: k.roundTotal,
           destinations: k.destinations, isDuplicate: k.isDuplicate,
-          customerName: k.customerName, items: k.items,
+          customerName: k.customerName, items: k.items, punchedBy: k.punchedBy,
         });
       }
       out.push(...reservationEvents);
@@ -269,13 +269,34 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push("");
 
       // ── SECTION 1: TAX INVOICE REGISTER ──
+      // 🆕 2026-07-03 (Khushi — "Cashier says Captain but we have no staff named
+      // Captain"): bills printed before the login-name fix were stamped with the
+      // generic placeholder literal. DISPLAY-only healing: when the bill's staff
+      // is a generic literal, substitute the latest NON-generic KOT puncher for
+      // the SAME table at-or-before the bill time (same range fetch — zero new
+      // reads). Falls back to the stored value if no real name is found.
+      const GENERIC_STAFF = /^(captain|staff|admin|customer|guest|bar|bartender|cashier)$/i;
+      const cashierOf = (b: (typeof invoices)[number]): string => {
+        const s = (b.staff || "").trim();
+        if (s && !GENERIC_STAFF.test(s)) return s;
+        let best = ""; let bestAt = "";
+        for (const k of kots) {
+          if (k.tableId !== b.tableId || k.at > b.at) continue;
+          const who =
+            k.punchedBy && !GENERIC_STAFF.test(k.punchedBy.trim()) ? k.punchedBy :
+            k.staff && !GENERIC_STAFF.test(k.staff.trim()) ? k.staff : "";
+          if (!who) continue;
+          if (!bestAt || k.at >= bestAt) { best = who; bestAt = k.at; }
+        }
+        return best || s;
+      };
       L.push("=== 1) TAX INVOICE REGISTER (GST bills — reprints removed) ===");
       L.push("Each row reconciles: Taxable@5% + Exempt + CGST + SGST + Round Off = INVOICE TOTAL. Taxable@5% already includes service charge (GST is charged on it). Alcohol is exempt.");
       L.push(row(["Date", "Time", "Invoice No", "Table", "Customer", "Cashier", "Payment",
         "Item Value", "Discount", "Service Charge", "Taxable @5%", "CGST", "SGST", "Exempt (alcohol)", "Round Off", "INVOICE TOTAL"]));
       for (const b of invoices) {
         const [date, time] = dt(b.at); const g = gstBreakup(b);
-        L.push(row([date, time, b.billNumber, b.tableId, b.customerName, b.staff, prettyPayMode(b.paymentMethod),
+        L.push(row([date, time, b.billNumber, b.tableId, b.customerName, cashierOf(b), prettyPayMode(b.paymentMethod),
           r2(b.subtotal), r2(b.discount), r2(b.serviceCharge), g.taxableValue, r2(b.cgst), r2(b.sgst), g.exempt, r2(b.roundOff), r2(b.total)]));
       }
       if (invoices.length === 0) L.push("(no bills in this range)");
@@ -305,14 +326,14 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
       // ── SECTION 3: KOT REGISTER (operational, itemised) ──
       L.push("=== 3) KOT REGISTER (kitchen / bar order tickets — NOT tax bills) ===");
-      L.push(row(["Date", "Time", "Table", "Customer", "Round", "Sent to", "Item", "Qty", "Rate", "Amount", "Staff", "Reprint"]));
+      L.push(row(["Date", "Time", "Table", "Customer", "Round", "Sent to", "Item", "Qty", "Rate", "Amount", "Staff", "Punched By", "Reprint"]));
       let kotItemRows = 0;
       for (const k of kots) {
         const [date, time] = dt(k.at); const sentTo = k.destinations.join(" ");
         if (k.items.length === 0) continue; // skip empty husk rounds
         for (const it of k.items) {
           kotItemRows++;
-          L.push(row([date, time, k.tableId, k.customerName, k.roundNum, sentTo, it.n, it.qty, r2(it.p), r2(it.p * it.qty), k.staff, k.isDuplicate ? "YES" : ""]));
+          L.push(row([date, time, k.tableId, k.customerName, k.roundNum, sentTo, it.n, it.qty, r2(it.p), r2(it.p * it.qty), k.staff, k.punchedBy, k.isDuplicate ? "YES" : ""]));
         }
       }
       if (kotItemRows === 0) L.push("(no KOTs in this range)");
@@ -504,8 +525,8 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
 
           <div style={{ marginTop: 12, fontSize: 11, color: "#555" }}>
             {isBill
-              ? `${fmt(ev.row.at)} · by ${ev.row.by || "unknown"}${ev.row.printIndex > 1 ? ` · reprint #${ev.row.printIndex}` : ""}`
-              : ev.kind === "kot" ? `${fmt(ev.at)} · by ${ev.staff || "unknown"} · ${ev.destinations.join(", ")}` : ""}
+              ? `${fmt(ev.row.at)} · printed by ${ev.row.by || "unknown"}${ev.row.captain && ev.row.captain !== ev.row.by ? ` · punched by ${ev.row.captain}` : ""}${ev.row.printIndex > 1 ? ` · reprint #${ev.row.printIndex}` : ""}`
+              : ev.kind === "kot" ? `${fmt(ev.at)} · punched by ${ev.punchedBy || ev.staff || "unknown"}${ev.punchedBy && ev.punchedBy !== ev.staff ? ` · sent by ${ev.staff}` : ""} · ${ev.destinations.join(", ")}` : ""}
           </div>
         </div>
       </div>
@@ -546,6 +567,7 @@ function AuditRow({ ev, fmt, onSelect }: { ev: AuditEvent; fmt: (iso: string) =>
           </div>
           <div style={{ fontSize: 12, color: "#444" }}>
             {fmt(r.at)} · by <strong style={{ color: "#000" }}>{r.by || "unknown"}</strong>
+            {r.captain && r.captain !== r.by && <> · 👤 punched by <strong style={{ color: "#000" }}>{r.captain}</strong></>}
             {r.itemCount > 0 && ` · ${r.itemCount} items`}
           </div>
         </div>
@@ -578,7 +600,7 @@ function AuditRow({ ev, fmt, onSelect }: { ev: AuditEvent; fmt: (iso: string) =>
             {ev.tableId} {ev.customerName && `· ${ev.customerName}`}
           </div>
           <div style={{ fontSize: 12, color: "#444" }}>
-            {fmt(ev.at)} · by <strong style={{ color: "#000" }}>{ev.staff || "unknown"}</strong> · {ev.itemCount} items
+            {fmt(ev.at)} · by <strong style={{ color: "#000" }}>{ev.punchedBy || ev.staff || "unknown"}</strong> · {ev.itemCount} items
           </div>
         </div>
         <div style={{ textAlign: "right", display: "flex", flexDirection: "column", justifyContent: "center" }}>

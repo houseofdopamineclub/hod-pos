@@ -7,14 +7,14 @@ import {
 } from "@/lib/bill-due";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
-  sha256, subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, subscribeActiveWaiterCalls, markGuestArrived, markRoundServed, markRoundActivated,
+  sha256, subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, fetchTableReservationsForNight, subscribeActiveWaiterCalls, markGuestArrived, markRoundServed, markRoundActivated,
   ensureCoverForAggregatorArrival,
   markTablePaid, releaseTable, setReservationAggregator, updateRoundItems,
   setSettleRequest, clearSettleRequest,
   recordBillPrint, runBillBookkeepingBg,
   printKOT, printBill, AGGREGATOR_OPTIONS, getAggregatorDiscount,
   createWalkInTable, addRoundToTable, reassignTable, createProxyTable,
-  recordKotVoid, recordWalkInDiscountOverride, getTabletFloor, setTabletFloor, printKOTVoid,
+  recordKotVoid, recordWalkInDiscountOverride, getTabletFloor, setTabletFloor, printKOTVoid, allocateInvoiceNumber,
   voidBill, printBillVoid, assertCaptainCanVoid, recordCaptainVoidUsage,
   recordSilentPrePrintEdit,
   computeHodBreakdown, computeHodBreakdownAdjusted, isTableBillSettled, type TabletFloor,
@@ -131,19 +131,37 @@ async function resolveTableInvoiceNumber(
     runBillBookkeepingBg(() => recordBillPrint(docId, entry));
     return { billNumber: existing, isDuplicate: true };
   }
+  // 🆕 2026-07-03 (Khushi — ONE bill series). First print: allocate the serial
+  // FIRST in its own fast single-doc txn (posCounters only), THEN run the bill-
+  // record txn with the serial pre-supplied. Before, one 6s race covered the
+  // pre-read + counter txn + record txn — on slow venue wifi it often lost and
+  // the paper fell back to the legacy ref series (HODENT-1 / WALKIN-…-1), which
+  // is exactly the "different sequences" Khushi flagged. Now even if the record
+  // txn is slow, the paper still carries the sequential HOD/FY/NNNNN number and
+  // the still-running record txn stamps the SAME serial on the doc when it lands.
+  let allocated = "";
   try {
-    // First print — AWAIT the txn so the DUPLICATE flag is the AUTHORITATIVE one
-    // from the backend (a concurrent tablet may have already printed), not the
-    // possibly-stale local snapshot count.
+    allocated = await Promise.race([
+      allocateInvoiceNumber(), // never rejects — returns "" on any failure
+      new Promise<string>((res) => setTimeout(() => res(""), 5000)),
+    ]);
+  } catch { allocated = ""; }
+  const rec = recordBillPrint(docId, allocated ? { ...entry, preAllocatedInvoice: allocated } : entry);
+  rec.catch(() => {}); // keeps a post-race failure from becoming an unhandled rejection
+  try {
+    // AWAIT the txn so the DUPLICATE flag is the AUTHORITATIVE one from the
+    // backend (a concurrent tablet may have already printed), not the possibly-
+    // stale local snapshot count.
     const res = await Promise.race([
-      recordBillPrint(docId, entry),
+      rec,
       new Promise<Awaited<ReturnType<typeof recordBillPrint>>>((_, rej) =>
         setTimeout(() => rej(new Error("slow")), 6000)),
     ]);
     return { billNumber: res.invoiceNumber || res.billNumber, isDuplicate: res.isDuplicate };
   } catch {
-    // Fail-open — counter slow/denied. Print with the legacy ref-N + optimistic dup.
-    return { billNumber: fallback, isDuplicate: fallbackDup };
+    // Fail-open — record txn slow/denied. Print with the pre-allocated serial if
+    // we got one (the in-flight txn will stamp the same number), else legacy ref-N.
+    return { billNumber: allocated || fallback, isDuplicate: fallbackDup };
   }
 }
 // L6 — minimum gap between two thermal-bill prints for the same table; below
@@ -6928,11 +6946,47 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   // the released archive ONLY while the panel is OPEN (gated, like Bar Mode's
   // covers feed) so an idle tablet pays ZERO extra Firestore reads. Fail-open.
   const [txHistory, setTxHistory] = useState<HodTableReservation[]>([]);
+  // 🆕 2026-07-03 (Khushi) — WEEK PICKER for TABLE TRANSACTIONS. txNight = ""
+  // means TONIGHT (live feed, zero extra reads — unchanged default). Picking a
+  // past night does ONE one-shot fetch of that night's still-live reservations
+  // + swaps the history listener to that night. Reads happen ONLY on an
+  // explicit tap while the panel is open. Fail-open everywhere.
+  const [txNight, setTxNight] = useState("");
+  const txEffNight = txNight || date;
+  const txPastMode = txEffNight !== date;
+  const txNightOptions = (() => {
+    // Last 7 operational nights (tonight first). `date` is YYYY-MM-DD.
+    const out: string[] = [];
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!m) return [date];
+    const base = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(base - i * 86400000);
+      out.push(d.toISOString().slice(0, 10));
+    }
+    return out;
+  })();
+  const _txNightLabel = (n: string) => {
+    if (n === date) return "TONIGHT";
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(n);
+    if (!m) return n;
+    return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" });
+  };
+  const [txPastRes, setTxPastRes] = useState<HodTableReservation[]>([]);
   useEffect(() => {
     if (!txOpen) { setTxHistory([]); return; }
-    const unsub = subscribeToTableHistory(date, (h) => setTxHistory(h || []));
+    const unsub = subscribeToTableHistory(txEffNight, (h) => setTxHistory(h || []));
     return () => { unsub(); };
-  }, [txOpen, date]);
+  }, [txOpen, txEffNight]);
+  useEffect(() => {
+    // One-shot pull of a PAST night's never-released reservations (still in the
+    // live collection under the old date). Tonight uses the live feed instead.
+    if (!txOpen || !txPastMode) { setTxPastRes([]); return; }
+    setTxPastRes([]); // clear immediately so switching nights never flashes stale rows
+    let dead = false;
+    fetchTableReservationsForNight(txEffNight).then((rows) => { if (!dead) setTxPastRes(rows || []); });
+    return () => { dead = true; };
+  }, [txOpen, txPastMode, txEffNight]);
   // 🆕 2026-06-12 v3.268 (Khushi) — OPEN / CLEARED tables filter for the panel.
   const [txFilter, setTxFilter] = useState<"all" | "open" | "cleared" | "voided" | "aggregator" | "complimentary">("all");
 
@@ -7140,7 +7194,10 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
     r.bookingRef ? `ref:${r.bookingRef}` : `cmp:${(r.tableId || "").toUpperCase()}|${r.bookedAt || ""}|${r.amountPaid || 0}|${r.arrivalTime || ""}`;
   const _txSeen = new Set<string>();
   const _txSource: { r: HodTableReservation; released: boolean }[] = [];
-  for (const r of allReservations) {
+  // 🆕 2026-07-03 — past night picked → swap the live feed for that night's
+  // one-shot fetch (the live feed only carries tonight's docs).
+  const _txLiveSource = txPastMode ? txPastRes : allReservations;
+  for (const r of _txLiveSource) {
     const k = _txDedupeKey(r);
     if (_txSeen.has(k)) continue;
     _txSeen.add(k);
@@ -7307,7 +7364,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   };
   const downloadTxCsv = () => {
     const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const night = getOperationalNightStr();
+    const night = txEffNight; // 🆕 2026-07-03 — export the PICKED night, not always tonight
     const L: string[] = [];
     L.push(`HOD Table Transactions,${esc(night)}`);
     L.push("");
@@ -7904,7 +7961,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
           7 AM operational-night rollover. Display/export ONLY — no writes. */}
       <div style={{ padding: "10px 16px 0" }}>
         <div style={{ border: "2px solid #000", borderRadius: 12, overflow: "hidden" }}>
-          <button onClick={() => setTxOpen((v) => !v)}
+          <button onClick={() => setTxOpen((v) => { if (v) setTxNight(""); return !v; })}
             style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", padding: "14px 16px", background: txOpen ? "#000" : "#fff", border: "none", cursor: "pointer" }}>
             <span style={{ fontSize: 14, fontWeight: 900, letterSpacing: 0.4, color: txOpen ? "#fff" : "#000", fontFamily: "'Space Grotesk',sans-serif" }}>
               🧾 TABLE TRANSACTIONS
@@ -7916,9 +7973,31 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
 
           {txOpen && (
             <div style={{ padding: 12, background: "#fff" }}>
+              {/* 🆕 2026-07-03 (Khushi) — WEEK PICKER: last 7 operational nights.
+                  Rendered OUTSIDE the empty-state branch so an empty past night
+                  can always be switched away from. Past night = one-shot reads,
+                  only on explicit tap. */}
+              <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 8, marginBottom: 8, WebkitOverflowScrolling: "touch" }}>
+                {txNightOptions.map((n) => {
+                  const active = txEffNight === n;
+                  return (
+                    <button key={n} onClick={() => { setTxNight(n === date ? "" : n); setTxFull(false); setTxExpanded({}); }}
+                      style={{ flex: "0 0 auto", padding: "8px 12px", borderRadius: 9, border: "2px solid #000", cursor: "pointer",
+                        background: active ? "#000" : "#fff", color: active ? "#FF90E8" : "#000",
+                        fontSize: 12, fontWeight: 900, letterSpacing: 0.2, whiteSpace: "nowrap", fontFamily: "'Space Grotesk',sans-serif" }}>
+                      📅 {_txNightLabel(n)}
+                    </button>
+                  );
+                })}
+              </div>
+              {txPastMode && (
+                <div style={{ fontSize: 11, fontWeight: 800, color: "#6B6B6B", marginBottom: 8 }}>
+                  Showing night of {_txNightLabel(txEffNight)} ({txEffNight})
+                </div>
+              )}
               {txRows.length === 0 ? (
                 <div style={{ padding: "18px 8px", textAlign: "center", fontSize: 13, color: "#6B6B6B", fontWeight: 700 }}>
-                  No table transactions yet tonight.
+                  {txPastMode ? `No table transactions found for ${_txNightLabel(txEffNight)}.` : "No table transactions yet tonight."}
                 </div>
               ) : (
                 <>

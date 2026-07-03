@@ -660,9 +660,33 @@ export function getTabletFloor(): TabletFloor | null {
 export function setTabletFloor(f: TabletFloor): void {
   localStorage.setItem(TABLET_FLOOR_KEY, f);
 }
+// 🆕 2026-07-03 (Khushi — SECOND GF BILL COUNTER for Friday nights).
+// A tablet/PC set to bill counter 2 sends its BILL papers to `gf_bill2`
+// (new printer 192.168.0.153 on the GF print-server config) instead of
+// `gf_bill`. KOT routing (kitchen/bar) is COMPLETELY untouched — only the
+// bill tag changes, and only when this device opted in AND the bill is
+// going to the GROUND floor. Fail-open: missing/invalid value → counter 1
+// (today's behavior); localStorage errors → counter 1.
+const BILL_COUNTER_KEY = "hod_bill_counter";
+export function getBillCounter(): 1 | 2 {
+  try {
+    return localStorage.getItem(BILL_COUNTER_KEY) === "2" ? 2 : 1;
+  } catch {
+    return 1;
+  }
+}
+export function setBillCounter(c: 1 | 2): void {
+  try {
+    if (c === 2) localStorage.setItem(BILL_COUNTER_KEY, "2");
+    else localStorage.removeItem(BILL_COUNTER_KEY);
+  } catch { /* fail-open — stays counter 1 */ }
+}
 function floorTag(f: TabletFloor | null, kind: "bar" | "bill"): string {
   const map: Record<TabletFloor, string> = { ground: "gf", first: "ff", rooftop: "rt" };
   const prefix = f ? map[f] : "ff"; // safe default — FF has confirmed working printer
+  // Second GF bill counter: this DEVICE's opt-in redirects only its own
+  // ground-floor bills. Bar/kitchen tags and other floors never change.
+  if (kind === "bill" && prefix === "gf" && getBillCounter() === 2) return "gf_bill2";
   return `${prefix}_${kind}`;
 }
 /** Derive cloud-print destination for a KOT line item.
@@ -1235,6 +1259,32 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
     // flag, both already on this doc), stag/couple/female → COVER (default).
     source: booking._isGuestList ? "guestlist" : "inhouse_cover",
   };
+  // 🆕 2026-07-03 (architect review) — REACTIVATION-AFTER-FORCE-VOID guard.
+  // A force-voided cover (voided:true with coverUsed > 0) keeps its redeemed
+  // history on the books. Re-activating THE SAME doc would reset coverUsed/
+  // transactions (fields below) and hand the guest fresh full credit on top of
+  // what they already consumed — the phantom-credit class from the live
+  // incident. Hard-block it; the door gives fresh credit via + NEW WALK-IN
+  // (new doc, no history collision). Zero-redemption voids re-activate fine.
+  // Fail-open: if the pre-read itself fails (bad wifi), proceed as before —
+  // never strand a paying guest on a network error.
+  try {
+    const prevSnap = await getDoc(ref);
+    if (prevSnap.exists()) {
+      const p = prevSnap.data();
+      const pUsed = Number(p.coverUsed || 0);
+      if (p.voided && pUsed > 0) {
+        throw new Error(
+          `This wallet was FORCE-VOIDED after ₹${pUsed} was already redeemed. ` +
+          `It cannot be re-activated (would erase the redeemed history). ` +
+          `Use + NEW WALK-IN to give the guest a fresh cover instead.`,
+        );
+      }
+    }
+  } catch (gErr) {
+    if (gErr instanceof Error && gErr.message.startsWith("This wallet was FORCE-VOIDED")) throw gErr;
+    // read failed → fail-open, behave like a fresh activation
+  }
   // merge:true → upserts cleanly OVER the notification-only stub if it exists.
   await setDoc(ref, cover, { merge: true });
 
@@ -1701,7 +1751,12 @@ export async function editCoverAmount(coverId: string, newAmount: number, staffN
 // that use Edit Cover Amount instead. Gated behind a manager OTP/PIN at the call
 // site. Fail-open table mirror (customer wallet for table refs reads the
 // tableReservations doc, not covers).
-export async function voidActivatedCover(coverId: string, staffName: string): Promise<void> {
+// 🆕 2026-07-03 (Khushi, live emergency) — `force` lets an OTP-approved door
+// manager void EVEN AFTER redemptions (coverUsed > 0): remaining balance →
+// ₹0 + wallet expired NOW; coverUsed / past redemptions stay UNTOUCHED on the
+// books (this is an expire, never a refund — no money is minted or removed
+// from reports). Without force the old "already redeemed" block stands.
+export async function voidActivatedCover(coverId: string, staffName: string, opts?: { force?: boolean }): Promise<void> {
   const ref = doc(db, COVERS_COL, coverId);
   let _coverRef = "";
   await runTransaction(db, async (txn) => {
@@ -1709,8 +1764,9 @@ export async function voidActivatedCover(coverId: string, staffName: string): Pr
     if (!snap.exists()) throw new Error("Cover not found");
     const data = snap.data();
     const used = Number(data.coverUsed || 0);
-    if (used > 0) throw new Error(`Cannot void — ₹${used} already redeemed. Use Edit Cover Amount instead.`);
+    if (used > 0 && !opts?.force) throw new Error(`Cannot void — ₹${used} already redeemed. Use Edit Cover Amount instead.`);
     const oldAmount = Number(data.coverActivated || 0);
+    const remaining = Number(data.coverBalance || 0);
     const nowIso = new Date().toISOString();
     _coverRef = String(data.ref || "");
     txn.update(ref, {
@@ -1722,7 +1778,10 @@ export async function voidActivatedCover(coverId: string, staffName: string): Pr
       // Expire the wallet/QR right now (was next-day 3 AM).
       expiresAt: nowIso,
       transactions: arrayUnion({
-        amount: 0, oldAmount, note: `VOID: ₹${oldAmount}→₹0 (cover voided & expired)`,
+        amount: 0, oldAmount,
+        note: used > 0
+          ? `FORCE VOID: remaining ₹${remaining}→₹0, wallet expired (₹${used} already redeemed stays on the books)`
+          : `VOID: ₹${oldAmount}→₹0 (cover voided & expired)`,
         timestamp: nowIso, type: "void", staff: staffName,
       } as HodTransaction),
     });
@@ -2118,6 +2177,26 @@ export function subscribeToTableHistory(
     },
     cb,
   );
+}
+
+// 🆕 2026-07-03 (Khushi) — one-shot fetch of a PAST night's live-collection
+// reservations for the Captain TABLE TRANSACTIONS week picker. Most of a past
+// night lives in `tableHistory` (released tables — fetched via
+// subscribeToTableHistory), but any table never released still sits in
+// `tableReservations` under its old `date` — this picks those up. ONE getDocs,
+// only when the owner explicitly taps a past night (no listener, no polling).
+// Fail-open: any error → [] so the panel still renders the history rows.
+export async function fetchTableReservationsForNight(night: string): Promise<HodTableReservation[]> {
+  try {
+    if (!night) return [];
+    const snap = await getDocs(query(collection(db, TABLE_RES_COL), where("date", "==", night)));
+    const all: HodTableReservation[] = [];
+    snap.forEach((d) => all.push({ ...(d.data() as HodTableReservation), _docId: d.id }));
+    return all;
+  } catch (e) {
+    console.error("[fetchTableReservationsForNight] failed", e);
+    return [];
+  }
 }
 
 // 🆕 2026-05-26 v3.10 — Scoped reservations listener (Fix #1: Listener Scoping).
@@ -3482,6 +3561,105 @@ export async function voidWalletBill(
   return { refundedAmount, newBalance, voidedRounds };
 }
 
+/** 🆕 2026-07-03 (Khushi) — voidWalletRound: void ONE round on a bar wallet
+ *  (duplicate punches / wrong order) without nuking the whole bill.
+ *  Why REMOVE instead of status:'voided': the customer wallet (wallet.js
+ *  getTabTotal) and BarMode's cumulative tab sum EVERY round in tabRounds
+ *  regardless of status — a status-only mark would keep inflating the guest's
+ *  bill. Removing the round self-corrects every surface instantly; the audit
+ *  trail is preserved on the cover-level voidLog + transactions ledger.
+ *  Money rules (mirrors voidWalletBill):
+ *   - round was 'activated'/'served' → its roundTotal was debited at
+ *     activation → REFUND to coverBalance + reduce coverUsed + push a
+ *     {type:'void-refund'} transaction.
+ *   - round was 'preparing' → never debited → no money movement.
+ *  Round identity = placedAt + roundTotal, re-verified INSIDE the txn so a
+ *  concurrent activation/settle retries against fresh data (never blind). */
+export async function voidWalletRound(
+  coverId: string,
+  round: { placedAt?: string; roundNum?: number; roundTotal?: number },
+  // 🆕 skipRefund (2026-07-03 live incident): a voided DUPLICATE punch must
+  // NOT credit the wallet — the guest never loaded that money, refunding
+  // mints phantom balance. When true, the round is removed + audited but
+  // coverBalance/coverUsed/transactions are untouched.
+  entry: { by: string; reason: string; notes?: string; skipRefund?: boolean }
+): Promise<{ refundedAmount: number; newBalance: number; voidedItems: HodOrderItem[]; wasDebited: boolean }> {
+  const ref = doc(db, COVERS_COL, coverId);
+  const at = new Date().toISOString();
+  let refundedAmount = 0;
+  let newBalance = 0;
+  let voidedItems: HodOrderItem[] = [];
+  let wasDebited = false;
+  let linkedTableRef = "";
+  const matchesTarget = (rd: unknown): boolean => {
+    if (!rd || typeof rd !== "object") return false;
+    const r = rd as { placedAt?: string; roundNum?: number; roundTotal?: number };
+    if (round.placedAt && r.placedAt) return r.placedAt === round.placedAt;
+    return Number(r.roundNum || 0) === Number(round.roundNum || -1)
+      && Number(r.roundTotal || 0) === Number(round.roundTotal || -1);
+  };
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error("Wallet not found");
+    const data = snap.data();
+    const rounds: HodTabRound[] = Array.isArray(data.tabRounds) ? [...data.tabRounds] : [];
+    linkedTableRef = String((data as { linkedTableRef?: string }).linkedTableRef || "");
+    // Locate the round: placedAt is the stable key (wallet.js sorts by it);
+    // fall back to roundNum+roundTotal for legacy rounds without placedAt.
+    const idx = rounds.findIndex(matchesTarget);
+    if (idx < 0) throw new Error("Round not found — it may have just changed. Refresh and retry.");
+    const rd = rounds[idx];
+    const st = String(rd.status || "");
+    if (st === ("voided" as string)) throw new Error("Round already voided.");
+    wasDebited = st === "activated" || st === "served";
+    const rt = Number(rd.roundTotal || 0);
+    voidedItems = (rd.items || []) as HodOrderItem[];
+    rounds.splice(idx, 1);
+    const update: Record<string, unknown> = {
+      tabRounds: rounds,
+      voidLog: arrayUnion({
+        at, kind: "round-void", valueLost: rt, by: entry.by, reason: entry.reason,
+        notes: entry.notes || "", roundStatus: st || "unknown", refundSkipped: !!entry.skipRefund,
+        items: voidedItems.map((i) => ({ n: i.n, p: i.p, qty: i.qty })),
+        customerName: data.name || "", customerPhone: data.phone || "",
+      }),
+    };
+    const oldBal = Number(data.coverBalance || 0);
+    if (wasDebited && rt > 0 && !entry.skipRefund) {
+      refundedAmount = Math.round(rt * 100) / 100;
+      newBalance = Math.round((oldBal + refundedAmount) * 100) / 100;
+      update.coverBalance = newBalance;
+      update.coverUsed = Math.max(0, Math.round((Number(data.coverUsed || 0) - refundedAmount) * 100) / 100);
+      update.transactions = arrayUnion({ type: "void-refund", amount: refundedAmount, by: entry.by, reason: entry.reason, at });
+    } else {
+      newBalance = oldBal;
+    }
+    tx.update(ref, update);
+  });
+  // Cover+table wallets: the customer site MERGES tabRounds from the cover AND
+  // the linked tableReservations doc — a round removed from the cover alone
+  // would re-appear via the merge. Mirror the removal in its OWN transaction
+  // (txn re-read → filter → write, so a concurrent round append on the table
+  // doc retries instead of being clobbered). Best-effort / fail-open — the
+  // cover (the money source of truth) is already correct.
+  if (linkedTableRef) {
+    try {
+      const tRef = doc(db, "tableReservations", linkedTableRef);
+      await runTransaction(db, async (tx) => {
+        const tSnap = await tx.get(tRef);
+        if (!tSnap.exists()) return;
+        const tRounds = tSnap.data().tabRounds;
+        if (Array.isArray(tRounds) && tRounds.some(matchesTarget)) {
+          tx.update(tRef, { tabRounds: tRounds.filter((rd: unknown) => !matchesTarget(rd)) });
+        }
+      });
+    } catch (e) {
+      console.warn("[voidWalletRound] linked table mirror failed (best-effort)", e);
+    }
+  }
+  return { refundedAmount, newBalance, voidedItems, wasDebited };
+}
+
 // ════════════════════════════════════════════════════════════════════════
 // V3 2026-05-10 — CAPTAIN VOID CAP + AUTO-SUSPEND (Anti-Fraud #A2)
 // ────────────────────────────────────────────────────────────────────────
@@ -3719,6 +3897,9 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
   roundNum: number; itemCount: number; roundTotal: number; time: string;
   destinations: string[]; createdAt: number; isDuplicate: boolean;
   items: HodOrderItem[];
+  /** 🆕 2026-07-03 — the captain who PUNCHED the round (stamped on the posKOTs
+   *  doc since 2026-07-02); absent on older rows → fall back to `staff`. */
+  punchedBy?: string;
 }>> {
   const q = query(
     collection(db, "posKOTs"),
@@ -3730,7 +3911,7 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
     id: string; tableId: string; customerName?: string; staff: string;
     roundNum: number; itemCount: number; roundTotal: number; time: string;
     destinations: string[]; createdAt: number; isDuplicate: boolean;
-    items: HodOrderItem[];
+    items: HodOrderItem[]; punchedBy?: string;
   }> = [];
   snap.forEach((d) => {
     const data = d.data() as Record<string, unknown>;
@@ -3759,6 +3940,7 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
       createdAt: ts?.toMillis ? ts.toMillis() : 0,
       isDuplicate: Boolean(data.isDuplicate),
       items,
+      punchedBy: data.punchedBy ? String(data.punchedBy) : undefined,
     });
   });
   return rows;
@@ -3787,6 +3969,8 @@ export interface RangeKotRow {
   at: string; tableId: string; customerName: string; staff: string;
   roundNum: number; destinations: string[]; isDuplicate: boolean;
   roundTotal: number; items: RangePrintItem[];
+  /** 🆕 2026-07-03 — who PUNCHED the round (blank on rows older than 2026-07-02). */
+  punchedBy: string;
 }
 function mapPrintItems(raw: unknown): RangePrintItem[] {
   const arr = Array.isArray(raw) ? raw as Array<Record<string, unknown>> : [];
@@ -3844,6 +4028,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           roundTotal: Number(data.roundTotal) || 0,
           destinations: Array.isArray(data.destinations) ? (data.destinations as string[]) : [],
           isDuplicate: Boolean(data.isDuplicate), items,
+          punchedBy: data.punchedBy ? String(data.punchedBy) : "",
         });
       }
     });
@@ -3934,6 +4119,24 @@ export interface BillAuditRow {
   discount: number;
   serviceCharge: number;
   tax: number;
+  // 🆕 2026-07-03 (Khushi: "C4 bill — who punched it?") — the CAPTAIN who
+  // actually PUNCHED the orders (latest round's placedBy with a REAL staff
+  // name), distinct from `by` (who tapped PRINT — often the generic "Captain"
+  // login literal). Derived from the doc's tabRounds; "" when no round carries
+  // a real name (legacy rows). Display/CSV only.
+  captain: string;
+}
+/** Latest round's placedBy with a REAL staff name — skips the legacy generic
+ *  literals ("Captain"/"Staff"/…) and customer self-orders (no placedBy).
+ *  Same rule the Captain TABLE TRANSACTIONS panel uses. */
+const GENERIC_PLACED_BY = /^(captain|staff|admin|customer|guest|bar)$/i;
+export function latestRoundPuncher(rounds?: HodTabRound[]): string {
+  if (!Array.isArray(rounds)) return "";
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    const pb = String((rounds[i] as { placedBy?: string }).placedBy || "").trim();
+    if (pb && !GENERIC_PLACED_BY.test(pb)) return pb;
+  }
+  return "";
 }
 /** Flatten every round's items into ONE merged line list (qty-summed by
  *  name+price) — mirrors the cumulative running-tab a printed bill shows. */
@@ -3975,6 +4178,7 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
     if (!Array.isArray(log) || log.length === 0) return;
     const items = flattenRoundItems(data.tabRounds);
     const invNum = String((data as { invoiceNumber?: string }).invoiceNumber || "");
+    const captain = latestRoundPuncher(data.tabRounds);
     log.forEach((e, i) => {
       rows.push({
         at: e.at, source: "wallet", docId: d.id,
@@ -3982,7 +4186,7 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
         by: e.by, total: e.total, itemCount: e.itemCount,
         isDuplicate: e.isDuplicate, billNumber: e.billNumber, invoiceNumber: invNum, printIndex: i + 1,
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
-        serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0,
+        serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0, captain,
       });
     });
   });
@@ -3994,6 +4198,7 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
     if (!Array.isArray(log) || log.length === 0) return;
     const items = flattenRoundItems(data.tabRounds);
     const invNum = String((data as { invoiceNumber?: string }).invoiceNumber || "");
+    const captain = latestRoundPuncher(data.tabRounds);
     log.forEach((e: typeof log[number] & { itemCount?: number; subtotal?: number; discount?: number; serviceCharge?: number; tax?: number }, i) => {
       rows.push({
         at: e.at, source: "table", docId: d.id,
@@ -4001,7 +4206,7 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
         by: e.by, total: e.total, itemCount: e.itemCount ?? 0,
         isDuplicate: e.isDuplicate, billNumber: e.billNumber, invoiceNumber: invNum, printIndex: i + 1,
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
-        serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0,
+        serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0, captain,
       });
     });
   });
@@ -4193,6 +4398,12 @@ export async function recordWalletBillPrint(
     hasNewRoundSinceLastBill?: boolean;
     /** 🆕 2026-06-05 — money breakdown for LIVE REPORTS (optional). */
     subtotal?: number; discount?: number; serviceCharge?: number; tax?: number;
+    /** 🆕 2026-07-03 (Khushi — ONE bill series) — serial the CALLER already
+     *  allocated via allocateInvoiceNumber() BEFORE calling this. Skips the
+     *  pre-read + internal allocation (2 fewer round trips on the print path)
+     *  so the paper can carry the HOD/FY/NNNNN serial even when this record
+     *  txn is slow on venue wifi. A doc that already has a serial keeps it. */
+    preAllocatedInvoice?: string;
   }
 ): Promise<{ count: number; isDuplicate: boolean; billNumber: string; invoiceNumber: string }> {
   const ref = doc(db, COVERS_COL, coverId);
@@ -4202,7 +4413,9 @@ export async function recordWalletBillPrint(
   // reprint never bumps the counter; allocate a fresh serial only on a first print.
   // All fail-open: any error → allocated stays "" → falls back to the legacy ref.
   let allocated = "";
-  try {
+  if (entry.preAllocatedInvoice) {
+    allocated = entry.preAllocatedInvoice;
+  } else try {
     const pre = await getDoc(ref);
     const existingPre = (pre.exists() ? (pre.data().invoiceNumber as string) : "") || "";
     // Only allocate when the bill doc EXISTS but has no serial yet — a missing doc
@@ -4251,7 +4464,9 @@ export async function recordWalletBillPrint(
  */
 export async function recordBillPrint(
   docId: string,
-  entry: { by: string; total: number; discountPct: number; aggregator: string; billNumberBase: string }
+  entry: { by: string; total: number; discountPct: number; aggregator: string; billNumberBase: string;
+    /** 🆕 2026-07-03 (Khushi — ONE bill series) — see recordWalletBillPrint. */
+    preAllocatedInvoice?: string }
 ): Promise<{ count: number; isDuplicate: boolean; billNumber: string; invoiceNumber: string }> {
   const ref = doc(db, TABLE_RES_COL, docId);
   // 🆕 Sequential GST invoice serial — assign ONCE, reuse on every reprint. The
@@ -4260,7 +4475,9 @@ export async function recordBillPrint(
   // reprint never bumps the counter; allocate a fresh serial only on a first print.
   // All fail-open: any error → allocated stays "" → falls back to the legacy ref.
   let allocated = "";
-  try {
+  if (entry.preAllocatedInvoice) {
+    allocated = entry.preAllocatedInvoice;
+  } else try {
     const pre = await getDoc(ref);
     const existingPre = (pre.exists() ? (pre.data().invoiceNumber as string) : "") || "";
     // Only allocate when the bill doc EXISTS but has no serial yet — a missing doc

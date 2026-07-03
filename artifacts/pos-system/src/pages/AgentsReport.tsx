@@ -376,6 +376,15 @@ export default function AgentsReport() {
         const v = ensure(bar, (c as any).billVoidedBy, zeroBar);
         if (v) { v.voidCount += 1; v.voidAmt += (c as any).voidedBillTotal || 0; }
       }
+      // 🆕 2026-07-03 (Khushi) — BAR per-ROUND voids (kind "round-void" via
+      // voidWalletRound — duplicate punches). Folded into the same bar
+      // void rollup so single-round voids don't vanish from leakage totals.
+      for (const e of (((c as any).voidLog || []) as Array<any>)) {
+        if (e && e.kind === "round-void" && e.by) {
+          const v = ensure(bar, e.by, zeroBar);
+          if (v) { v.voidCount += 1; v.voidAmt += e.valueLost || 0; }
+        }
+      }
     }
 
     // ---- BILL DUE (NC) → BAR discount (the leak) ----

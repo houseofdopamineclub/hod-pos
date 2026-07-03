@@ -623,8 +623,9 @@ export default function SalesTab() {
         <>
           {/* TILES */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12, marginBottom: 20 }}>
-            <Tile label="Net Sales" value={inr(t.netSales)} accent={C.accent} sub={`Tables ${inr(t.tableNet)} · Bar ${inr(t.barNet)}`} />
-            <Tile label="Gross Sales" value={inr(t.grossSales)} sub="incl. SC + tax" />
+            <Tile label="Net Sales" value={inr(t.netSales)} accent={C.accent}
+              sub={`Tables ${inr(t.tableNet)} · Bar ${inr(t.barNet)}${t.openNet > 0 ? ` · ⏳ incl ${inr(Math.round(t.openNet))} still RUNNING (${t.openOrders} open table${t.openOrders === 1 ? "" : "s"}, not settled yet)` : ""}`} />
+            <Tile label="Gross Sales" value={inr(t.grossSales)} sub={`incl. SC + tax${t.openGross > 0 ? ` · ⏳ incl ${inr(Math.round(t.openGross))} still RUNNING` : ""}`} />
             <Tile label="Total Orders" value={String(t.orders)} />
             <Tile label="Total Guests" value={String(t.guests)} />
             <Tile label="Cover Charges at Door" value={inr(t.coverChargesAtDoor)} />
@@ -653,6 +654,31 @@ export default function SalesTab() {
             <Tile label="NC Due" value={inr(t.ncDue)} sub="chargeable above ₹1000" />
             <Tile label="Taxes (GST)" value={inr(t.tax)} />
             <Tile label="Food / Drink" value={`${inr(t.foodSales)} / ${inr(t.drinkSales)}`} />
+          </div>
+
+          {/* 🆕 2026-07-03 (Khushi) — SETTLED BILLS strip: the SAME numbers the
+              downloadable Sales Report / Account Summary shows (settled bills
+              only; running tables, NC tabs & comp bills excluded). Computed from
+              the same per-ticket rows as the CSV so they always match. */}
+          <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, marginBottom: 20 }}>
+            <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>🧾 Settled Bills — Report View</div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 12 }}>
+              Matches the Sales Report CSV &amp; Account Summary exactly — closed bills only. Running tables, NC tabs &amp; comp bills are NOT in these numbers (they're in the accrual tiles above).
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12 }}>
+              {[
+                { l: "Bills Settled", v: String(t.settledOrders), c: C.ink },
+                { l: "Gross (Base Price)", v: inr(Math.round(t.settledBase)), c: C.ink },
+                { l: "Discount", v: inr(Math.round(t.settledDiscount)), c: "#B45309" },
+                { l: "Net Sales", v: inr(Math.round(t.settledNet)), c: C.accent },
+                { l: "Total Collected", v: inr(Math.round(t.settledTotal)), c: C.accent },
+              ].map((x) => (
+                <div key={x.l} style={{ border: `2px dashed ${C.grey}`, borderRadius: 10, padding: "10px 12px", minWidth: 0 }}>
+                  <div style={{ fontSize: 10, fontWeight: 900, letterSpacing: 0.5, textTransform: "uppercase", color: C.grey }}>{x.l}</div>
+                  <div style={{ fontSize: 20, fontWeight: 900, fontFamily: NUM_FONT, color: x.c, marginTop: 4, lineHeight: 1.1, wordBreak: "break-word" }}>{x.v}</div>
+                </div>
+              ))}
+            </div>
           </div>
 
           {/* CHARTS */}

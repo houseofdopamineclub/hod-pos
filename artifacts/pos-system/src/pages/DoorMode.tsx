@@ -492,22 +492,28 @@ function CoverActivationModal({ booking, agentName, onClose }: { booking: HodBoo
   const startVoid = async () => {
     if (!existing || voidBusy) return;
     const amt = Number(existing.coverActivated || 0);
+    const used = Number((existing as any).coverUsed || 0);
+    const remaining = Number(existing.coverBalance || 0);
     const who = (booking.name || "this guest").toString();
     const ok = await centeredConfirm(
       "VOID THIS COVER?",
-      `This zeroes ${who}'s wallet (₹${amt.toLocaleString("en-IN")} → ₹0) and EXPIRES it immediately — the guest's QR stops working at once.\n\nYou can re-activate the correct amount right after.`,
-      "VOID COVER", "CANCEL", true,
+      used > 0
+        ? `⚠️ ₹${used.toLocaleString("en-IN")} was ALREADY REDEEMED on this wallet — that stays on the books.\n\nThis kills the remaining balance (₹${remaining.toLocaleString("en-IN")} → ₹0) and EXPIRES the wallet immediately — the guest's QR stops working at once. NOTHING is refunded.`
+        : `This zeroes ${who}'s wallet (₹${amt.toLocaleString("en-IN")} → ₹0) and EXPIRES it immediately — the guest's QR stops working at once.\n\nYou can re-activate the correct amount right after.`,
+      used > 0 ? "KILL WALLET" : "VOID COVER", "CANCEL", true,
     );
     if (!ok) return;
     const approved = await requireDoorManagerApproval(
-      `Void ₹${amt.toLocaleString("en-IN")} cover for ${who}.`,
-      { by: agentName, tableId: existing.id, amount: amt },
+      used > 0
+        ? `FORCE VOID ${who}'s wallet (₹${used.toLocaleString("en-IN")} redeemed stays; remaining ₹${remaining.toLocaleString("en-IN")}→₹0).`
+        : `Void ₹${amt.toLocaleString("en-IN")} cover for ${who}.`,
+      { by: agentName, tableId: existing.id, amount: used > 0 ? remaining : amt },
     );
     if (!approved) return;
     setVoidBusy(true);
     const closeBusy = centeredBusy("Voiding cover…\n\nPlease wait.", true);
     try {
-      await voidActivatedCover(existing.id, agentName);
+      await voidActivatedCover(existing.id, agentName, { force: used > 0 });
       closeBusy();
       // Cover is now ₹0 / expired → drop back to the activation form so the
       // door can re-enter the correct amount.
@@ -2705,22 +2711,28 @@ function BookingDetailModal({
   const startVoid = async () => {
     if (!modalCover || voidBusy) return;
     const amt = Number(modalCover.coverActivated || 0);
+    const used = Number((modalCover as any).coverUsed || 0);
+    const remaining = Number(modalCover.coverBalance || 0);
     const who = (booking.name || "this guest").toString();
     const ok = await centeredConfirm(
       "VOID THIS COVER?",
-      `This zeroes ${who}'s wallet (₹${amt.toLocaleString("en-IN")} → ₹0) and EXPIRES it immediately — the guest's QR stops working at once.\n\nYou can re-activate the correct amount right after.`,
-      "VOID COVER", "CANCEL", true,
+      used > 0
+        ? `⚠️ ₹${used.toLocaleString("en-IN")} was ALREADY REDEEMED on this wallet — that stays on the books.\n\nThis kills the remaining balance (₹${remaining.toLocaleString("en-IN")} → ₹0) and EXPIRES the wallet immediately — the guest's QR stops working at once. NOTHING is refunded.`
+        : `This zeroes ${who}'s wallet (₹${amt.toLocaleString("en-IN")} → ₹0) and EXPIRES it immediately — the guest's QR stops working at once.\n\nYou can re-activate the correct amount right after.`,
+      used > 0 ? "KILL WALLET" : "VOID COVER", "CANCEL", true,
     );
     if (!ok) return;
     const approved = await requireDoorManagerApproval(
-      `Void ₹${amt.toLocaleString("en-IN")} cover for ${who}.`,
-      { by: agentName, tableId: modalCover.id, amount: amt },
+      used > 0
+        ? `FORCE VOID ${who}'s wallet (₹${used.toLocaleString("en-IN")} redeemed stays; remaining ₹${remaining.toLocaleString("en-IN")}→₹0).`
+        : `Void ₹${amt.toLocaleString("en-IN")} cover for ${who}.`,
+      { by: agentName, tableId: modalCover.id, amount: used > 0 ? remaining : amt },
     );
     if (!approved) return;
     setVoidBusy(true);
     const closeBusy = centeredBusy("Voiding cover…\n\nPlease wait.", true);
     try {
-      await voidActivatedCover(modalCover.id, agentName);
+      await voidActivatedCover(modalCover.id, agentName, { force: used > 0 });
       closeBusy();
       await centeredAlert("COVER VOIDED", `${who}'s cover has been voided and expired.`, "success", true);
     } catch (e: any) {

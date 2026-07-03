@@ -42,8 +42,8 @@ import {
   type ReconResult, type SettlementVendor,
 } from "@/lib/settlement-recon";
 import {
-  fetchVenueRange, buildSalesTickets, buildAccountSummary,
-  type AccountSummary,
+  fetchVenueRange, buildSalesTickets, buildAccountSummary, buildRunningSummary,
+  type AccountSummary, type RunningSummary,
 } from "@/lib/venue-sales";
 import { HOD_MENU_ITEMS } from "@/lib/hod-menu";
 
@@ -615,7 +615,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
   const [salesTo, setSalesTo] = useState<string>("");
   const [salesBusy, setSalesBusy] = useState(false);
   const [salesErr, setSalesErr] = useState("");
-  const [salesData, setSalesData] = useState<{ from: string; to: string; sum: AccountSummary } | null>(null);
+  const [salesData, setSalesData] = useState<{ from: string; to: string; sum: AccountSummary; running: RunningSummary } | null>(null);
 
   // Static menu food-name set for the department classifier (zero reads —
   // items usually carry their own menu-tab stamp; this is only the fallback).
@@ -634,7 +634,9 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
     try {
       const raw = await fetchVenueRange(s, e);
       const tickets = buildSalesTickets(raw);
-      setSalesData({ from: s, to: e, sum: buildAccountSummary(tickets, salesFoodNames) });
+      // 🆕 2026-07-03 (Khushi) — running (unsettled) tables companion so this
+      // settled-only report reconciles with the Boss→Sales accrual Net/Gross.
+      setSalesData({ from: s, to: e, sum: buildAccountSummary(tickets, salesFoodNames), running: buildRunningSummary(raw) });
     } catch {
       setSalesErr("Could not load the sales report. Please try again."); // 🛟 fail-open
     } finally {
@@ -696,6 +698,20 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
     }
     const dTot = Object.values(sum.departments).reduce((a, d) => ({ qty: a.qty + d.qty, base: a.base + d.base, net: a.net + d.net }), { qty: 0, base: 0, net: 0 });
     L.push(["Total", dTot.qty, m2(dTot.base), m2(dTot.net)].join(","));
+    // 🆕 2026-07-03 — running (unsettled) tables, NOT included in the figures above
+    const run = salesData.running;
+    if (run && run.orders > 0) {
+      L.push("");
+      L.push("RUNNING ORDERS (NOT SETTLED YET — not included above)");
+      L.push(`Open Table Count,${run.orders}`);
+      L.push(`Guest Count,${run.guests}`);
+      L.push(`Net Sales (est),${m2(run.net)}`);
+      L.push(`Gross incl SC+Tax (est),${m2(run.gross)}`);
+      L.push("Table,Name,Net (est),Gross (est)");
+      for (const tb of run.tables) {
+        L.push([tb.tableId, tb.name, m2(tb.net), m2(tb.gross)].map(esc).join(","));
+      }
+    }
     const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -1662,6 +1678,31 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
                 <div style={{ fontSize: 11, color: "#888", fontWeight: 700, marginBottom: 8 }}>
                   🏠 House of Dopamine · {salesData!.from === salesData!.to ? `Night of ${salesData!.from}` : `${salesData!.from} → ${salesData!.to}`}
                 </div>
+                {/* 🆕 2026-07-03 (Khushi) — RUNNING ORDERS banner: this report is
+                    settled-bills-only, while Boss→Sales accrues open tables too.
+                    Surface the still-running slice so the two reconcile on sight. */}
+                {salesData!.running.orders > 0 && (
+                  <div style={{ marginBottom: 12, padding: 12, borderRadius: 10, background: "#FFF7E6", border: "2px solid #000", boxShadow: "3px 3px 0px #000" }}>
+                    <div style={{ fontSize: 12, fontWeight: 900, color: "#92400E", marginBottom: 6 }}>
+                      ⏳ RUNNING ORDERS — NOT SETTLED YET (not in the figures below)
+                    </div>
+                    <div style={{ display: "flex", gap: 18, flexWrap: "wrap", fontSize: 12, fontWeight: 800, color: "#333" }}>
+                      <span>Open tables: {salesData!.running.orders}</span>
+                      <span>Guests: {salesData!.running.guests}</span>
+                      <span>Net (est): {money(Math.round(salesData!.running.net))}</span>
+                      <span>Gross incl SC+tax (est): {money(Math.round(salesData!.running.gross))}</span>
+                    </div>
+                    {salesData!.running.tables.length > 0 && (
+                      <div style={{ fontSize: 11, color: "#555", fontWeight: 700, marginTop: 6 }}>
+                        {salesData!.running.tables.slice(0, 12).map((tb) => `${tb.tableId}${tb.name ? ` (${tb.name})` : ""} ₹${tb.net.toLocaleString("en-IN")}`).join(" · ")}
+                        {salesData!.running.tables.length > 12 ? ` · +${salesData!.running.tables.length - 12} more` : ""}
+                      </div>
+                    )}
+                    <div style={{ fontSize: 10, color: "#888", marginTop: 6 }}>
+                      These bills join this report automatically once settled. Boss→Sales Net/Gross ALREADY includes them — that's why it reads higher than this report.
+                    </div>
+                  </div>
+                )}
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 12, alignItems: "start" }}>
                   <Card title="💰 SALES">
                     <Row label="Order Count" value={String(s.orders)} />

@@ -170,6 +170,24 @@ export interface VenueSales {
   barNet: number;
   barGross: number;
 
+  // 🆕 2026-07-03 (Khushi) — RUNNING (unsettled) slice of the table figures
+  // above. netSales/tableNet ALREADY include these open tables (accrual view);
+  // these fields just say HOW MUCH of that is still running so the dashboard
+  // and the settled-only Account Summary reconcile on sight. Display-only.
+  openNet: number;    // net (subtotal − disc) of non-cancelled tables still OPEN
+  openGross: number;  // gross (subtotal+SC+tax) of the same open tables
+  openOrders: number; // count of those open tables with a bill value
+
+  // 🆕 2026-07-03 (Khushi) — SETTLED-BILLS slice: the same figures the
+  // downloadable Sales Report / Account Summary shows (buildSalesTickets:
+  // fully-settled bills only, comp + NC excluded). Display-only, so the
+  // dashboard can show "report view" numbers next to the accrual tiles.
+  settledOrders: number;   // settled bill count (report Order Count)
+  settledBase: number;     // Σ basePrice   (report "Gross"/Base Price, pre-discount)
+  settledDiscount: number; // Σ discount    (in-house pre-tax + aggregator post-tax)
+  settledNet: number;      // Σ netSales    (base − discount)
+  settledTotal: number;    // Σ total       (money collected incl SC+GST)
+
   serviceCharge: number;
   tax: number;
 
@@ -235,6 +253,8 @@ const zeroSales = (night: string): VenueSales => ({
   night,
   netSales: 0, grossSales: 0,
   tableNet: 0, tableGross: 0, barNet: 0, barGross: 0,
+  openNet: 0, openGross: 0, openOrders: 0,
+  settledOrders: 0, settledBase: 0, settledDiscount: 0, settledNet: 0, settledTotal: 0,
   serviceCharge: 0, tax: 0,
   discount: 0, inhouseDiscount: 0, aggregatorDiscount: 0,
   foodSales: 0, drinkSales: 0,
@@ -466,6 +486,11 @@ export function aggregateNight(
       }
     } else {
       gt.unsettled += grossHere; // still open — billed but not yet settled
+      // 🆕 2026-07-03 — running slice (same numbers just accrued into
+      // tableNet/tableGross above; this only labels how much is still open).
+      out.openNet += Math.max(0, subtotal - disc);
+      out.openGross += grossHere;
+      if (billFinal > 0) out.openOrders += 1;
     }
   };
   for (const r of res) processRes(r);
@@ -694,6 +719,9 @@ function sumSales(nights: VenueSales[]): VenueSales {
     t.netSales += n.netSales; t.grossSales += n.grossSales;
     t.tableNet += n.tableNet; t.tableGross += n.tableGross;
     t.barNet += n.barNet; t.barGross += n.barGross;
+    t.openNet += n.openNet; t.openGross += n.openGross; t.openOrders += n.openOrders;
+    t.settledOrders += n.settledOrders; t.settledBase += n.settledBase;
+    t.settledDiscount += n.settledDiscount; t.settledNet += n.settledNet; t.settledTotal += n.settledTotal;
     t.serviceCharge += n.serviceCharge; t.tax += n.tax;
     t.discount += n.discount; t.inhouseDiscount += n.inhouseDiscount; t.aggregatorDiscount += n.aggregatorDiscount;
     t.foodSales += n.foodSales; t.drinkSales += n.drinkSales;
@@ -757,6 +785,22 @@ export function aggregateVenueSales(raw: VenueRaw, foodNames?: Set<string>): Ven
       foodNames,
     ),
   );
+
+  // 🆕 2026-07-03 (Khushi) — stamp the SETTLED-BILLS slice per night from the
+  // SAME per-ticket rows the downloadable Sales Report uses, so the dashboard
+  // card and the CSV always match to the rupee. Zero extra reads (same raw).
+  const tickets = buildSalesTickets(raw);
+  const byTicketNight = new Map<string, VenueSales>(perNight.map((p) => [p.night, p]));
+  for (const tk of tickets) {
+    const p = tk.night ? byTicketNight.get(tk.night) : undefined;
+    if (!p) continue; // no matching night row (shouldn't happen — fail-open skip)
+    p.settledOrders += 1;
+    p.settledBase += tk.basePrice;
+    p.settledDiscount += tk.discount;
+    p.settledNet += tk.netSales;
+    p.settledTotal += tk.total;
+  }
+
   return { total: sumSales(perNight), perNight };
 }
 
@@ -794,6 +838,9 @@ export interface TicketDeptItem {
 
 export interface SalesTicketRow {
   ticketNo: string;
+  /** 🆕 2026-07-03 — operational night of the source doc (r.date / c.date), so
+   *  aggregateVenueSales can bucket the settled slice per night. */
+  night?: string;
   guests: number;
   closeAt: string;       // ISO settle time
   basePrice: number;     // subtotal, before discount + tax
@@ -881,6 +928,7 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
 
     const row: SalesTicketRow = {
       ticketNo: String((r as { invoiceNumber?: string }).invoiceNumber || r.bookingRef || (r as { billNumber?: string }).billNumber || r.tableId || ""),
+      night: String(r.date || ""),
       guests: num(r.partySize),
       closeAt: String((r as { paidAt?: string }).paidAt || r.bookedAt || ""),
       basePrice: subtotal, discount: disc, netSales: net,
@@ -994,6 +1042,7 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
     }
     rows.push({
       ticketNo: String(last.billNumber || (c as { ref?: string }).ref || c.tableId || ""),
+      night: String(c.date || ""),
       guests: num((c as { partySize?: number }).partySize) || num((c as { guests?: number }).guests) || 1,
       closeAt: String(last.at || ""),
       basePrice: subtotal, discount: disc, netSales: net,
@@ -1004,6 +1053,181 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
   }
 
   rows.sort((a, b) => new Date(a.closeAt || 0).getTime() - new Date(b.closeAt || 0).getTime());
+  return rows;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  🆕 2026-07-03 (Khushi) — RUNNING ORDERS companion for the ACCOUNT SUMMARY.
+//  The Account Summary counts fully-SETTLED bills only, while the Boss→Sales
+//  dashboard accrues EVERY open table too — so the two "Net Sales" figures
+//  differ by exactly the still-running tabs. This summarises those open tables
+//  (same dedupe + skips as aggregateVenueSales.processRes) so the report can
+//  say "₹X is still running" and reconcile on sight. Display-only, zero reads
+//  beyond the range fetch the caller already did.
+// ─────────────────────────────────────────────────────────────────────────
+export interface RunningTableLite { tableId: string; name: string; net: number; gross: number; }
+export interface RunningSummary {
+  orders: number;   // open tables with a bill value
+  guests: number;
+  net: number;      // subtotal − discount (matches how dashboard Net accrues them)
+  gross: number;    // subtotal + SC + tax (estimated from items, mirrors dashboard)
+  tables: RunningTableLite[];
+}
+
+export function buildRunningSummary(raw: VenueRaw): RunningSummary {
+  const out: RunningSummary = { orders: 0, guests: 0, net: 0, gross: 0, tables: [] };
+  const seen = new Set<string>();
+  const push = (r: HodTableReservation) => {
+    if ((r.status || "").toLowerCase() === "cancelled") return;
+    if ((r as { movedToBillDue?: boolean }).movedToBillDue) return; // accrues on NC billdue
+    const dedupeKey = r.bookingRef
+      ? `ref:${r.bookingRef}`
+      : `cmp:${(r.tableId || "").toUpperCase()}|${r.bookedAt || ""}|${num(r.amountPaid)}|${r.arrivalTime || ""}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    if ((r.paymentStatus || "").toLowerCase() === "paid") return;      // settled → in the report
+    if ((r as { complimentary?: boolean }).complimentary) return;      // comp → NC dashboard
+
+    const items = (r.tabRounds || []).flatMap((rd) => rd.items || []);
+    const bd = computeHodBreakdown(items);
+    const subtotal = bd.subtotal;
+    if (subtotal <= 0) return; // seated, nothing punched yet
+    const disc = num(r.discountAmount) > 0 ? num(r.discountAmount) : subtotal * (num(r.discountPercent) / 100);
+    const net = Math.max(0, subtotal - disc);
+    const gross = subtotal + bd.serviceCharge + bd.gst;
+    // count rule mirrors the dashboard's openOrders exactly: billFinal > 0
+    if (Math.max(0, gross - disc) <= 0) return;
+    out.orders += 1;
+    out.guests += num(r.partySize);
+    out.net += net;
+    out.gross += gross;
+    out.tables.push({
+      tableId: String(r.tableId || "—"),
+      name: String((r as { customerName?: string }).customerName || ""),
+      net: Math.round(net),
+      gross: Math.round(gross),
+    });
+  };
+  for (const r of raw.reservations) push(r);
+  for (const r of raw.history) push(r);
+  out.tables.sort((a, b) => b.net - a.net);
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  🆕 2026-07-03 (Khushi) — RUNNING (open) checks as FULL pseudo-ticket rows
+//  for the Detailed Sales (Digitory Live Dashboard replica) tab. Same shape
+//  as buildSalesTickets so the SAME buildAccountSummary rollup produces the
+//  CLOSED / RUNNING / CONSOLIDATED columns and the numbers reconcile by
+//  construction. Display/report-only, zero reads beyond the range fetch.
+//
+//  • TABLES — mirrors buildRunningSummary's skips EXACTLY (cancelled /
+//    movedToBillDue / dedupe / settled / comp / nothing-punched / billFinal>0).
+//    SC + GST estimated from items via computeHodBreakdown (same as the
+//    dashboard's open accrual); in-house discount is PRE-tax.
+//  • BAR — covers with punched rounds but NO bill print yet (a printed bill
+//    makes the cover a CLOSED ticket via walletBillPrintLog; a never-printed
+//    tab was previously INVISIBLE to the ticket views — that gap is the
+//    "account not accurate" complaint). EVERY round counts (bill math rule:
+//    never drop a round's value — see self-order-bill-gating). Rounds punched
+//    AFTER the last print are left out here (they surface on the next print).
+//  Tender columns stay 0 — nothing has been collected on a running check.
+// ─────────────────────────────────────────────────────────────────────────
+export function buildRunningTickets(raw: VenueRaw): SalesTicketRow[] {
+  const rows: SalesTicketRow[] = [];
+  const seen = new Set<string>();
+  const mapItems = (items: Array<{ n?: string; p?: number; qty?: number }>): TicketDeptItem[] =>
+    items.map((it) => ({
+      n: String(it.n || "—"),
+      cat: String((it as { cat?: string }).cat || "") || undefined,
+      t: (it as { t?: string }).t,
+      alc: (it as { alc?: boolean }).alc,
+      qty: num(it.qty) || 1,
+      line: num(it.p) * (num(it.qty) || 1),
+    }));
+
+  const pushTable = (r: HodTableReservation) => {
+    if ((r.status || "").toLowerCase() === "cancelled") return;
+    if ((r as { movedToBillDue?: boolean }).movedToBillDue) return; // accrues on NC billdue
+    const dedupeKey = r.bookingRef
+      ? `ref:${r.bookingRef}`
+      : `cmp:${(r.tableId || "").toUpperCase()}|${r.bookedAt || ""}|${num(r.amountPaid)}|${r.arrivalTime || ""}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    if ((r.paymentStatus || "").toLowerCase() === "paid") return;      // settled → CLOSED ticket
+    if ((r as { complimentary?: boolean }).complimentary) return;      // comp → NC dashboard
+
+    const items = (r.tabRounds || []).flatMap((rd) => rd.items || []);
+    const bd = computeHodBreakdown(items);
+    const subtotal = bd.subtotal;
+    if (subtotal <= 0) return; // seated, nothing punched yet
+    const disc = num(r.discountAmount) > 0 ? num(r.discountAmount) : subtotal * (num(r.discountPercent) / 100);
+    const net = Math.max(0, subtotal - disc);
+    const sc = bd.serviceCharge;
+    const tax = bd.gst;
+    const billFinal = Math.max(0, subtotal + sc + tax - disc);
+    if (billFinal <= 0) return; // count rule mirrors dashboard openOrders
+    const total = Math.round(billFinal);
+    const roundOff = Math.round((total - (net + sc + tax)) * 100) / 100;
+    rows.push({
+      ticketNo: String(r.tableId || "—"),
+      night: String(r.date || ""),
+      guests: num(r.partySize),
+      closeAt: "",
+      basePrice: subtotal, discount: disc, netSales: net,
+      serviceCharge: sc, tax, roundOff, total,
+      cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: 0,
+      items: mapItems(items),
+    });
+  };
+  for (const r of raw.reservations) pushTable(r);
+  for (const r of raw.history) pushTable(r);
+
+  // BAR covers — two RUNNING classes:
+  //  (a) rounds punched but ZERO bill prints yet (whole tab is running);
+  //  (b) printed covers with NEW rounds punched AFTER the last print (the
+  //      CLOSED ticket only carries the last cumulative bill — the delta
+  //      would otherwise be counted NOWHERE; architect finding 2026-07-03).
+  for (const c of raw.covers) {
+    if (c.isTableBooking || (c.tableId || "").toUpperCase() === "NC") continue;
+    const log = (c.walletBillPrintLog || []).filter((b) => !b.isDuplicate);
+    let items: Parameters<typeof computeHodBreakdown>[0];
+    if (log.length === 0) {
+      items = (c.tabRounds || []).flatMap((rd) => (rd ? rd.items || [] : []));
+    } else {
+      // delta = rounds placed strictly AFTER the latest non-dup print. A round
+      // without placedAt can't be dated → assume it was on the printed bill
+      // (fail toward NOT double-counting).
+      const atMs = (b: { at?: string }) => { const t = new Date(b?.at || 0).getTime(); return isNaN(t) ? 0 : t; };
+      const lastMs = log.reduce((m, b) => Math.max(m, atMs(b)), 0);
+      items = (c.tabRounds || [])
+        .filter((rd) => {
+          if (!rd) return false;
+          const t = new Date((rd as { placedAt?: string }).placedAt || 0).getTime();
+          return !isNaN(t) && t > 0 && t > lastMs;
+        })
+        .flatMap((rd) => rd.items || []);
+    }
+    const bd = computeHodBreakdown(items);
+    const subtotal = bd.subtotal;
+    if (subtotal <= 0) continue;
+    const sc = bd.serviceCharge;
+    const tax = bd.gst;
+    const net = subtotal; // no discount until a bill is printed
+    const total = Math.round(subtotal + sc + tax);
+    const roundOff = Math.round((total - (net + sc + tax)) * 100) / 100;
+    rows.push({
+      ticketNo: String((c as { ref?: string }).ref || c.tableId || "—"),
+      night: String(c.date || ""),
+      guests: num((c as { partySize?: number }).partySize) || num((c as { guests?: number }).guests) || 1,
+      closeAt: "",
+      basePrice: subtotal, discount: 0, netSales: net,
+      serviceCharge: sc, tax, roundOff, total,
+      cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: 0,
+      items: mapItems(items),
+    });
+  }
+
   return rows;
 }
 
@@ -1104,7 +1328,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 7; // 7 = 🆕 compBills captain-comp list (2026-07-02); 6 = grossTally
+export const SUMMARY_SCHEMA = 9; // 9 = 🆕 settled-bills slice (2026-07-03); 8 = open/running slice; 7 = compBills; 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
 /** Inclusive list of YYYY-MM-DD nights from `start` to `end` (calendar days). */
@@ -1136,6 +1360,9 @@ function summaryFromDoc(night: string, data: Record<string, unknown>): VenueSale
     netSales: n("netSales"), grossSales: n("grossSales"),
     tableNet: n("tableNet"), tableGross: n("tableGross"),
     barNet: n("barNet"), barGross: n("barGross"),
+    openNet: n("openNet"), openGross: n("openGross"), openOrders: n("openOrders"),
+    settledOrders: n("settledOrders"), settledBase: n("settledBase"),
+    settledDiscount: n("settledDiscount"), settledNet: n("settledNet"), settledTotal: n("settledTotal"),
     serviceCharge: n("serviceCharge"), tax: n("tax"),
     discount: n("discount"), inhouseDiscount: n("inhouseDiscount"), aggregatorDiscount: n("aggregatorDiscount"),
     foodSales: n("foodSales"), drinkSales: n("drinkSales"),

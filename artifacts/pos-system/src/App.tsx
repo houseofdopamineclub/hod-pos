@@ -93,12 +93,31 @@ function AppRoutes() {
 if (typeof window !== "undefined") {
   const params = new URLSearchParams(window.location.search);
   const f = params.get("setFloor");
+  // 🆕 2026-07-03 — ?setBillCounter=2 marks THIS device as the second GF bill
+  // counter (bills → gf_bill2 / new printer). ?setBillCounter=1 reverts.
+  // KOT routing untouched. Can be combined with ?setFloor in one URL.
+  const bc = params.get("setBillCounter");
+  let changed = false;
   if (f && ["ground", "first", "rooftop"].includes(f)) {
     localStorage.setItem("hod_tablet_floor", f);
     params.delete("setFloor");
+    changed = true;
+  }
+  if (bc === "1" || bc === "2") {
+    try {
+      if (bc === "2") localStorage.setItem("hod_bill_counter", "2");
+      else localStorage.removeItem("hod_bill_counter");
+    } catch { /* fail-open — stays counter 1 */ }
+    params.delete("setBillCounter");
+    changed = true;
+  }
+  if (changed) {
     const clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "");
     window.history.replaceState({}, "", clean);
-    alert(`✅ This tablet is now set to: ${f.toUpperCase()} FLOOR\n\nDrinks → ${f === "ground" ? "gf_bar" : f === "first" ? "ff_bar" : "rt_bar"}\nBills → ${f === "ground" ? "gf_bill" : f === "first" ? "ff_bill" : "rt_bill"}`);
+    const eff = localStorage.getItem("hod_tablet_floor") || "first";
+    const counter2 = localStorage.getItem("hod_bill_counter") === "2";
+    const billDest = eff === "ground" ? (counter2 ? "gf_bill2 (COUNTER 2)" : "gf_bill") : eff === "rooftop" ? "rt_bill" : "ff_bill";
+    alert(`✅ This tablet is now set to: ${eff.toUpperCase()} FLOOR${counter2 ? " — BILL COUNTER 2" : ""}\n\nDrinks → ${eff === "ground" ? "gf_bar" : eff === "first" ? "ff_bar" : "rt_bar"}\nBills → ${billDest}`);
   }
 }
 

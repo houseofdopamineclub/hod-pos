@@ -5,9 +5,9 @@ import { useStaff } from "@/lib/staff-context";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
   sha256, searchCovers, searchBookingsAndGuestlist, subscribeToCover, rechargeCover, activateCoverOrder,
-  logBarSession, printKOT, printBill, recordWalletBillPrint, runBillBookkeepingBg, voidWalletBill, printBillVoid, printKOTVoid,
+  logBarSession, printKOT, printBill, recordWalletBillPrint, runBillBookkeepingBg, voidWalletBill, voidWalletRound, printBillVoid, printKOTVoid,
   recordPendingPaymentScreenshot,
-  getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover,
+  getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, allocateInvoiceNumber,
   coverDocIdFor, subscribeToCoversForNight, subscribeToBookingsForNights, sumPaidEntryCollected, type HodBooking, getTabletFloor, setTabletFloor,
   // 2026-05-21 — KDS (Kitchen Display) — write food items to chef screen on KOT fire,
   // listen for ready-bumps so bartender can run-the-pass when food is up.
@@ -127,40 +127,69 @@ const BAR_BILL_VOID_REASONS: string[] = [
  *  VoidBillModal. Refunds ALL activated rounds back into the wallet balance.
  *  Manager PIN gated. Renders refund amount prominently so the manager
  *  understands exactly how much ₹ is going back to the customer's wallet. */
-function VoidWalletBillModal({ tableId, customerName, refundAmount, walletBalance, onCancel, onConfirm }: {
+function VoidWalletBillModal({ tableId, customerName, refundAmount, walletBalance, onCancel, onConfirm, title, blurb, amountLabel, confirmLabel, refundChoice }: {
   tableId: string;
   customerName: string;
   refundAmount: number;
   walletBalance: number;
   onCancel: () => void;
-  onConfirm: (data: { pin: string; reason: string; notes: string }) => Promise<void>;
+  onConfirm: (data: { pin: string; reason: string; notes: string; refund: boolean }) => Promise<void>;
+  /** 🆕 2026-07-03 — optional overrides so the SAME modal serves per-ROUND voids. */
+  title?: string;
+  blurb?: string;
+  amountLabel?: string;
+  confirmLabel?: string;
+  /** 🆕 2026-07-03 (live incident) — show a REFUND ON/OFF choice. Duplicate
+      punches must be voidable WITHOUT crediting the wallet (the guest never
+      loaded that money — refunding mints phantom balance). Default OFF
+      (no-refund) when shown; hidden = always refund (old behaviour). */
+  refundChoice?: boolean;
 }) {
   const [pin, setPin] = useState("");
   const [reason, setReason] = useState(BAR_BILL_VOID_REASONS[0]);
   const [notes, setNotes] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refund, setRefund] = useState(false);
   const submit = async () => {
     setErr("");
     if (pin.length !== 4) { setErr("Enter 4-digit Manager PIN."); return; }
     if (reason === "OTHER" && !notes.trim()) { setErr("Notes required when reason is OTHER."); return; }
     setBusy(true);
-    try { await onConfirm({ pin, reason, notes: notes.trim() }); }
+    try { await onConfirm({ pin, reason, notes: notes.trim(), refund: refundChoice ? refund : true }); }
     catch (e: unknown) { setErr(e instanceof Error ? e.message : "Failed to void bill."); setBusy(false); }
   };
   return (
     <div onClick={closeOnBackdrop(onCancel)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.85)", zIndex: 10000, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
       <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 460, background: "#fff", border: "2px solid #000", borderRadius: 14, padding: 20, color: "#000" }}>
-        <div style={{ fontSize: 17, fontWeight: 900, color: "#FF5733", marginBottom: 6 }}>🚫 VOID WALLET BILL</div>
+        <div style={{ fontSize: 17, fontWeight: 900, color: "#FF5733", marginBottom: 6 }}>{title || "🚫 VOID WALLET BILL"}</div>
         <div style={{ fontSize: 12, color: "#6B6B6B", marginBottom: 10 }}>
-          Cancels every activated round on this bill. Use ONLY when the bill must be undone (refused / wrong drink / quality / printer mistake). Audit trail captured.
+          {blurb || "Cancels every activated round on this bill. Use ONLY when the bill must be undone (refused / wrong drink / quality / printer mistake). Audit trail captured."}
         </div>
         <div style={{ background: "#FF5733", border: "2px solid #000", borderRadius: 10, padding: 12, marginBottom: 12 }}>
           <div style={{ fontSize: 11, color: "#6B6B6B", marginBottom: 4 }}>WALLET / CUSTOMER</div>
           <div style={{ fontSize: 14, fontWeight: 800, color: "#000", marginBottom: 8 }}>{tableId || "WALLET"} · {customerName || "—"}</div>
-          <div style={{ fontSize: 11, color: "#6B6B6B", marginBottom: 4 }}>BILL AMOUNT TO VOID</div>
+          <div style={{ fontSize: 11, color: "#6B6B6B", marginBottom: 4 }}>{amountLabel || "BILL AMOUNT TO VOID"}</div>
           <div style={{ fontSize: 22, fontWeight: 900, color: "#FF5733" }}>₹{Math.round(refundAmount).toLocaleString("en-IN")}</div>
         </div>
+        {refundChoice && (
+          <div onClick={() => setRefund((v) => !v)}
+            style={{ display: "flex", alignItems: "center", gap: 10, background: refund ? "#FFF7E6" : "#F4F4F0", border: "2px solid #000", borderRadius: 10, padding: "10px 12px", marginBottom: 12, cursor: "pointer" }}>
+            <div style={{ width: 22, height: 22, borderRadius: 6, border: "2px solid #000", background: refund ? "#F2C744" : "#fff", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, fontWeight: 900, color: "#000", flexShrink: 0 }}>
+              {refund ? "✓" : ""}
+            </div>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 900, color: "#000" }}>
+                {refund ? "💰 REFUND ₹" + Math.round(refundAmount).toLocaleString("en-IN") + " TO WALLET" : "🚫 NO REFUND — just remove the round"}
+              </div>
+              <div style={{ fontSize: 11, color: "#6B6B6B" }}>
+                {refund
+                  ? "Amount goes back into the wallet balance (guest genuinely paid for this round)."
+                  : "Duplicate / mistake punch — the guest never paid for it, so nothing is credited."}
+              </div>
+            </div>
+          </div>
+        )}
         <label style={{ fontSize: 11, color: "#6B6B6B", marginBottom: 4, display: "block" }}>REASON</label>
         <select value={reason} onChange={(e) => setReason(e.target.value)}
           style={{ width: "100%", padding: "10px 12px", borderRadius: 10, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 13, marginBottom: 12, boxSizing: "border-box" }}>
@@ -184,7 +213,7 @@ function VoidWalletBillModal({ tableId, customerName, refundAmount, walletBalanc
           </button>
           <button onClick={submit} disabled={busy}
             style={{ flex: 1.4, padding: 12, borderRadius: 10, background: "#FF5733", border: "2px solid #000", color: "#fff", fontSize: 13, fontWeight: 900, cursor: busy ? "not-allowed" : "pointer" }}>
-            {busy ? "Voiding..." : "🚫 CONFIRM VOID BILL"}
+            {busy ? "Voiding..." : (confirmLabel || "🚫 CONFIRM VOID BILL")}
           </button>
         </div>
       </div>
@@ -401,6 +430,9 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   const [lastRcTime, setLastRcTime] = useState(0);
   const [editBusy, setEditBusy] = useState(false);
   const [showVoidBill, setShowVoidBill] = useState(false);
+  // 🆕 2026-07-03 (Khushi) — per-ROUND void target (duplicate punches). Holds
+  // the identity of the ONE round being voided; null = modal closed.
+  const [voidRoundTarget, setVoidRoundTarget] = useState<{ placedAt?: string; roundNum?: number; roundTotal?: number; total: number; items: HodOrderItem[] } | null>(null);
   // V4 2026-05-11 — screenshot collection at 60-sec fail-open. Holds the
   // pending tx the bartender is being asked to back up with a phone screenshot.
   const [screenshotPrompt, setScreenshotPrompt] = useState<null | {
@@ -1121,15 +1153,30 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     if (printNumber) {
       runBillBookkeepingBg(() => recordWalletBillPrint(cover.id, recordArgs));
     } else {
+      // 🆕 2026-07-03 (Khushi — ONE bill series). Allocate the serial FIRST in
+      // its own fast single-doc txn, then record with it pre-supplied. Even if
+      // the record txn is slow (venue wifi), the paper still carries the
+      // sequential HOD/FY/NNNNN number instead of falling back to the legacy
+      // ref series (HODENT-N / WALKIN-…-N) — the in-flight txn stamps the SAME
+      // serial on the cover when it lands, so paper === doc.
+      let allocated = "";
+      try {
+        allocated = await Promise.race([
+          allocateInvoiceNumber(), // never rejects — returns "" on any failure
+          new Promise<string>((res) => setTimeout(() => res(""), 5000)),
+        ]);
+      } catch { allocated = ""; }
+      const rec = recordWalletBillPrint(cover.id, allocated ? { ...recordArgs, preAllocatedInvoice: allocated } : recordArgs);
+      rec.catch(() => {}); // no unhandled rejection if it fails after the race
       try {
         const res = await Promise.race([
-          recordWalletBillPrint(cover.id, recordArgs),
+          rec,
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 6000)),
         ]);
         printNumber = res.invoiceNumber || res.billNumber;
         printDup = res.isDuplicate;
       } catch {
-        printNumber = optBillNumber; // fail-open: bg txn (if slow) still stores the real number for the reprint
+        printNumber = allocated || optBillNumber; // fail-open: bg txn (if slow) still stores the real number for the reprint
       }
     }
     try {
@@ -1323,14 +1370,25 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
           if (printNumberB) {
             runBillBookkeepingBg(() => recordWalletBillPrint(cover.id, recordArgsB));
           } else {
+            // 🆕 2026-07-03 (Khushi — ONE bill series) — allocate serial first,
+            // record with it pre-supplied; see PRINT BILL path above.
+            let allocatedB = "";
+            try {
+              allocatedB = await Promise.race([
+                allocateInvoiceNumber(),
+                new Promise<string>((res) => setTimeout(() => res(""), 5000)),
+              ]);
+            } catch { allocatedB = ""; }
+            const recB = recordWalletBillPrint(cover.id, allocatedB ? { ...recordArgsB, preAllocatedInvoice: allocatedB } : recordArgsB);
+            recB.catch(() => {});
             try {
               const resB = await Promise.race([
-                recordWalletBillPrint(cover.id, recordArgsB),
+                recB,
                 new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 6000)),
               ]);
               printNumberB = resB.invoiceNumber || resB.billNumber;
             } catch {
-              printNumberB = optBillNumberB; // fail-open
+              printNumberB = allocatedB || optBillNumberB; // fail-open
             }
           }
           const okB = await printBill({
@@ -1678,6 +1736,17 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                     <span style={{ fontSize: 13, fontWeight: 900, color: isServed ? "#23A094" : "#000", letterSpacing: 0.4, display: "inline-flex", alignItems: "center", gap: 6, fontVariantNumeric: "tabular-nums" }}>
                       <span>{isServed ? "✅ SERVED" : "🟡 ORDERED"}</span>
                       <span style={{ color: "#000" }}>₹{rdTotal.toLocaleString("en-IN")}</span>
+                      {/* 🆕 2026-07-03 (Khushi) — per-ROUND void (duplicate punches).
+                          Manager PIN gated in the modal; refunds THIS round only. */}
+                      <button
+                        onClick={() => setVoidRoundTarget({
+                          placedAt: (rd as unknown as { placedAt?: string }).placedAt,
+                          roundNum: rd.roundNum, roundTotal: rd.roundTotal,
+                          total: rdTotal, items: (rd.items || []) as HodOrderItem[],
+                        })}
+                        style={{ padding: "4px 8px", borderRadius: 8, background: "#fff", border: "2px solid #FF5733", color: "#FF5733", fontSize: 11, fontWeight: 900, cursor: "pointer", letterSpacing: 0.4 }}>
+                        🗑 VOID
+                      </button>
                     </span>
                   </div>
                   <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 4, background: "#fff" }}>
@@ -1751,6 +1820,42 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                 </details>
               );
             })()}
+          </div>
+        );
+      })()}
+
+      {/* 🆕 2026-07-03 (Khushi) — WAITING (preparing) rounds strip. These
+          rounds are NOT in the list above (it shows rung-in rounds only) but
+          they BLOCK the bill print and count on the customer's tab — so a
+          duplicate stuck here needs a void surface too. Nothing was charged
+          for a preparing round, so voiding one moves no money. */}
+      {(() => {
+        const waiting = (cv.tabRounds || []).filter((r) => r && r.status === "preparing");
+        if (waiting.length === 0) return null;
+        return (
+          <div style={{ padding: "0 12px 4px", background: "#fff", flexShrink: 0, fontFamily: "'Space Grotesk',sans-serif" }}>
+            {waiting.map((rd, wi) => {
+              const rdBreak = computeHodBreakdown(rd.items || []);
+              return (
+                <div key={wi} style={{ border: "2px solid #F59E0B", borderRadius: 12, background: "#FFF7E6", padding: "8px 12px", marginTop: 8, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 900, color: "#B45309", letterSpacing: 0.4 }}>🟠 WAITING ROUND {rd.roundNum || ""} · ₹{rdBreak.grandTotal.toLocaleString("en-IN")}</div>
+                    <div style={{ fontSize: 11, color: "#6B6B6B", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {(rd.items || []).map((it) => `${it.qty}× ${it.n}`).join(", ")}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setVoidRoundTarget({
+                      placedAt: (rd as unknown as { placedAt?: string }).placedAt,
+                      roundNum: rd.roundNum, roundTotal: rd.roundTotal,
+                      total: rdBreak.grandTotal, items: (rd.items || []) as HodOrderItem[],
+                    })}
+                    style={{ flexShrink: 0, padding: "6px 10px", borderRadius: 8, background: "#fff", border: "2px solid #FF5733", color: "#FF5733", fontSize: 11, fontWeight: 900, cursor: "pointer", letterSpacing: 0.4 }}>
+                    🗑 VOID
+                  </button>
+                </div>
+              );
+            })}
           </div>
         );
       })()}
@@ -2843,6 +2948,50 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
           />
         );
       })()}
+
+      {/* 🆕 2026-07-03 (Khushi) — per-ROUND void modal (duplicate punches).
+          Reuses VoidWalletBillModal chrome; voids ONE round, refunds it back
+          to the wallet if it was already rung in. Manager PIN gated. */}
+      {voidRoundTarget && (
+        <VoidWalletBillModal
+          tableId={cv.tableId || cv.ref || ""}
+          customerName={cv.name || ""}
+          refundAmount={voidRoundTarget.total}
+          walletBalance={bal}
+          title="🗑 VOID THIS ROUND"
+          blurb="Removes ONLY this round (duplicate punch / wrong order). Other rounds untouched. Audit trail captured. Choose below whether the amount goes back to the wallet — for DUPLICATE punches keep NO REFUND (the guest never paid for the duplicate)."
+          amountLabel="ROUND AMOUNT TO VOID"
+          confirmLabel="🗑 CONFIRM VOID ROUND"
+          refundChoice
+          onCancel={() => setVoidRoundTarget(null)}
+          onConfirm={async ({ pin, reason, notes, refund }) => {
+            if (!(await checkManagerPin(pin))) throw new Error("Wrong Manager PIN.");
+            const result = await voidWalletRound(cv.id,
+              { placedAt: voidRoundTarget.placedAt, roundNum: voidRoundTarget.roundNum, roundTotal: voidRoundTarget.roundTotal },
+              { by: staffName, reason, notes, skipRefund: !refund });
+            // Loud VOID NOTICE slip so bar/kitchen stop making it. Best-effort.
+            if (result.voidedItems.length > 0) {
+              printKOTVoid({
+                tableId: cv.tableId || cv.ref || "WALLET",
+                floorLabel: cv.floorLabel || "Wallet",
+                customerName: cv.name || "",
+                staff: staffName,
+                roundNum: Number(voidRoundTarget.roundNum || 0),
+                voidedItems: result.voidedItems,
+                valueLost: Number(voidRoundTarget.roundTotal || 0),
+                reason,
+                tabletFloor: tableFloorForIdOrNull(cv.tableId),
+              }).catch(() => {});
+            }
+            setVoidRoundTarget(null);
+            showToast(result.refundedAmount > 0
+              ? `✅ ROUND VOIDED — ₹${Math.round(result.refundedAmount)} back in wallet · New bal ₹${Math.round(result.newBalance)}`
+              : result.wasDebited
+                ? "✅ ROUND VOIDED — no refund (removed without crediting wallet)"
+                : "✅ ROUND VOIDED — nothing was charged for it");
+          }}
+        />
+      )}
 
       {/* 🔴 2026-05-25 (Khushi) — RECHARGE SUCCESS POPUP. Bartender MUST
           click OK to dismiss. Replaces the easy-to-miss toast so the
