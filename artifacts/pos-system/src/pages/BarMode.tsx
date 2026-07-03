@@ -242,6 +242,11 @@ interface CartItem {
   menuId: string;
   isVeg?: boolean;
   t: "food" | "drink";
+  // 🆕 2026-07-03 (Khushi — kitchen: "particular items need individual note").
+  // Optional PER-ITEM kitchen note ("extra spicy"), typed in the PENDING ORDER
+  // card. Threads cart → doActivate items → activateCoverOrder round items →
+  // printKOT (paper) + writeKDSItemsFromKOT (KDS) — all already carry it.note.
+  note?: string;
   // 🆕 2026-06-15 — alcohol flag (GST-exempt). MUST be carried into every tax
   // computation: alcohol pays SC but NO GST, non-alcoholic drinks pay BOTH.
   // Omitting this made the bar treat every non-food item as alcohol (no GST),
@@ -1155,9 +1160,13 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     // Carry tax class `t` end-to-end so wallet debit matches what the customer was shown.
     preOrderItems.forEach((it) => allItems.push({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc, v: it.v }));
     Object.values(cart).forEach((ci) => {
-      const existing = allItems.find((a) => a.n === ci.n && a.p === ci.p && (a.t || "drink") === ci.t);
+      // 🆕 2026-07-03 — per-item note: dedupe ALSO matches the note so "2× Fries"
+      // and "1× Fries — extra crispy" stay separate KOT lines (mirrors printKOT's
+      // own name|price|veg|note dedupe key).
+      const ciNote = (ci.note || "").trim();
+      const existing = allItems.find((a) => a.n === ci.n && a.p === ci.p && (a.t || "drink") === ci.t && ((a.note || "").trim() === ciNote));
       if (existing) existing.qty += ci.qty;
-      else allItems.push({ n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc });
+      else allItems.push({ n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ciNote ? { note: ciNote } : {}) });
     });
     if (!allItems.length) { showToast("Select items first"); return false; }
     if (isExpired) { showToast("Wallet has expired. Cannot activate."); return false; }
@@ -1776,7 +1785,17 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                   {Object.entries(cart).map(([key, it]) => (
                     <tr key={key}>
                       <td style={{ textAlign: "center", border: "1px solid #000", padding: "6px 6px", fontSize: 14, fontWeight: 800, color: "#000" }}>{it.qty}×</td>
-                      <td style={{ border: "1px solid #000", padding: "6px 8px", fontSize: 14, fontWeight: 600, color: "#000" }}>{it.n}</td>
+                      <td style={{ border: "1px solid #000", padding: "6px 8px", fontSize: 14, fontWeight: 600, color: "#000" }}>
+                        {it.n}
+                        {/* 🆕 2026-07-03 (Khushi) — PER-ITEM kitchen note (mirrors Captain
+                            add-order). Prints under THIS line on the KOT + shows on KDS. */}
+                        <input
+                          value={it.note || ""}
+                          onChange={(e) => setCart((prev) => prev[key] ? { ...prev, [key]: { ...prev[key], note: e.target.value.slice(0, 80) } } : prev)}
+                          placeholder="📝 note for this item (optional)"
+                          style={{ display: "block", width: "100%", marginTop: 4, padding: "4px 6px", borderRadius: 6, border: "1.5px solid #B0B0B0", background: "#FFFDF5", color: "#000", fontSize: 12, fontWeight: 600, boxSizing: "border-box" }}
+                        />
+                      </td>
                       <td style={{ textAlign: "right", border: "1px solid #000", padding: "6px 8px", fontSize: 14, fontWeight: 800, color: "#000", fontVariantNumeric: "tabular-nums" }}>₹{Math.round((it.p || 0) * (it.qty || 0)).toLocaleString("en-IN")}</td>
                       <td style={{ textAlign: "center", border: "1px solid #000", padding: 4 }}>
                         <button onClick={() => removeFromCart(key)} title="Remove from cart"

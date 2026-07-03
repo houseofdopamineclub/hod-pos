@@ -21,6 +21,7 @@ import {
   getRunnerKOTPrintStatus,
   getTabletFloor,
   fetchBumpedKDSItemsTonight,
+  recallKDSItem,
   type HodKDSItem,
 } from "@/lib/firestore-hod";
 
@@ -867,6 +868,20 @@ export default function KitchenMode() {
                     </span>
                     {stBadge((r.station || "main") as KdsStation)}
                     {r.readyBy && <span style={{ fontSize: 11, fontWeight: 700, color: "#6B6B6B", flexShrink: 0 }}>✓ {r.readyBy}</span>}
+                    {/* 🆕 2026-07-03 (Khushi — "bump once, we can't get back") — ↩ UNBUMP
+                        sends the dish BACK to the live queue (status→pending, ready/picked-up
+                        stamps cleared). Optimistic removal here; the live queue listener picks
+                        it up instantly. recallKDSItem is fail-open — if the write ever fails,
+                        🔄 REFRESH shows the row again (nothing is lost). */}
+                    <button
+                      onClick={() => {
+                        if (!r.id) return;
+                        void recallKDSItem(r.id);
+                        setBumpedRows((prev) => prev.filter((x) => x.id !== r.id));
+                      }}
+                      style={{ padding: "6px 12px", borderRadius: 6, border: "2px solid #000", background: "#FFC900", color: "#000", fontSize: 12, fontWeight: 900, cursor: "pointer", letterSpacing: 0.5, flexShrink: 0 }}>
+                      ↩ UNBUMP
+                    </button>
                   </div>
                 ))}
               </div>

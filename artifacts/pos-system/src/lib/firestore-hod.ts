@@ -1960,7 +1960,7 @@ export async function activateCoverOrder(
       updRounds = freshRounds.map((r) =>
         r.status === "preparing"
           ? { ...r, status: "activated" as const, activatedBy: staffName, activatedAt: now,
-              items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}) })), roundTotal: total,
+              items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}), ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}) })), roundTotal: total,
               scOn: roundScOn, discountPct: roundDiscPct, ...(roundNoteClean ? { note: roundNoteClean } : {}) }
           : r
       );
@@ -1969,7 +1969,7 @@ export async function activateCoverOrder(
         ...freshRounds,
         {
           roundNum: freshRounds.length + 1,
-          items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}) })),
+          items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}), ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}) })),
           roundTotal: total, status: "activated" as const,
           placedAt: now, activatedBy: staffName, activatedAt: now, placedBy: staffName,
           // 🆕 2026-06-08 v3.253 (Khushi) — TAG bartender-created bar rounds with a
@@ -7531,13 +7531,18 @@ export async function markKDSPickedUp(id: string, by: string): Promise<void> {
   }
 }
 
-/** Recall a bumped item (chef hit BUMP by mistake — 60-sec undo). */
+/** Recall a bumped item (chef hit BUMP by mistake — 60-sec undo).
+ *  🆕 2026-07-03 (Khushi — "bump once, we can't get back") — also clears the
+ *  picked-up fields so a `picked_up` row FULLY returns to the live queue, and
+ *  the ✅ BUMPED tab gets an ↩ UNBUMP button calling this. Fail-open (warn). */
 export async function recallKDSItem(id: string): Promise<void> {
   try {
     await updateDoc(doc(db, KDS_COL, id), {
       status: "pending" as HodKDSStatus,
       readyAt: null,
       readyBy: null,
+      pickedUpAt: null,
+      pickedUpBy: null,
     });
   } catch (e) {
     console.warn("[KDS] recall failed", e);
