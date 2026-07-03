@@ -7630,29 +7630,56 @@ export async function writeKDSItemsFromKOT(input: {
 export function subscribeToActiveKDSItems(
   cb: (items: HodKDSItem[]) => void
 ): Unsubscribe {
-  const q = query(
-    collection(db, KDS_COL),
-    where("status", "==", "pending"),
-    limit(200)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items: HodKDSItem[] = [];
-      snap.forEach((d) => items.push({ id: d.id, ...(d.data() as any) }));
-      // Client-side sort: oldest fired first (matches the dropped orderBy asc).
-      items.sort((a, b) => {
-        const ta = a.firedAt?.toMillis ? a.firedAt.toMillis() : 0;
-        const tb = b.firedAt?.toMillis ? b.firedAt.toMillis() : 0;
-        return ta - tb;
-      });
-      cb(items);
-    },
-    (err) => {
-      console.warn("[KDS] active subscribe failed", err);
-      cb([]);
+  // 🔴 2026-07-03 LIVE INCIDENT — the old query was `status=="pending"` with
+  // limit(200) and NO night scope. Un-bumped tickets from PREVIOUS nights
+  // accumulate forever in that cap (nothing ever expires a pending row), and
+  // with BAR KDS (2026-07-02) drink rows also counting against it, tonight's
+  // backlog crossed 200 mid-service → Firestore returned an arbitrary first-200
+  // (doc-id order, no orderBy) and BRAND-NEW tickets stopped fitting into the
+  // window: paper KOTs kept printing while KDS looked frozen. FIX: scope to
+  // TONIGHT (status + opNight are both equality filters — served by merged
+  // single-field indexes, NO composite index needed, same as the fetchBumped
+  // query) + raise the cap. Legacy pre-opNight pending rows drop out — that IS
+  // the stale backlog. The listener re-keys itself when the 7 AM operational
+  // night rolls over so an always-on tablet doesn't stare at yesterday.
+  let currentNight = getOperationalNightStr();
+  const buildSub = (): Unsubscribe =>
+    onSnapshot(
+      query(
+        collection(db, KDS_COL),
+        where("status", "==", "pending"),
+        where("opNight", "==", currentNight),
+        limit(400)
+      ),
+      (snap) => {
+        const items: HodKDSItem[] = [];
+        snap.forEach((d) => items.push({ id: d.id, ...(d.data() as any) }));
+        // Client-side sort: oldest fired first (matches the dropped orderBy asc).
+        items.sort((a, b) => {
+          const ta = a.firedAt?.toMillis ? a.firedAt.toMillis() : 0;
+          const tb = b.firedAt?.toMillis ? b.firedAt.toMillis() : 0;
+          return ta - tb;
+        });
+        cb(items);
+      },
+      (err) => {
+        console.warn("[KDS] active subscribe failed", err);
+        cb([]);
+      }
+    );
+  let inner = buildSub();
+  const nightTimer = setInterval(() => {
+    const n = getOperationalNightStr();
+    if (n !== currentNight) {
+      currentNight = n;
+      try { inner(); } catch { /* already torn down */ }
+      inner = buildSub();
     }
-  );
+  }, 60_000);
+  return () => {
+    clearInterval(nightTimer);
+    try { inner(); } catch { /* already torn down */ }
+  };
 }
 
 /** Captain/Bar tablets subscribe to all READY items so green-flash banners
@@ -7661,29 +7688,49 @@ export function subscribeToActiveKDSItems(
 export function subscribeToReadyKDSItems(
   cb: (items: HodKDSItem[]) => void
 ): Unsubscribe {
-  const q = query(
-    collection(db, KDS_COL),
-    where("status", "==", "ready"),
-    limit(100)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items: HodKDSItem[] = [];
-      snap.forEach((d) => items.push({ id: d.id, ...(d.data() as any) }));
-      // Client-side sort: newest ready first (matches the dropped orderBy desc).
-      items.sort((a, b) => {
-        const ta = a.readyAt?.toMillis ? a.readyAt.toMillis() : 0;
-        const tb = b.readyAt?.toMillis ? b.readyAt.toMillis() : 0;
-        return tb - ta;
-      });
-      cb(items);
-    },
-    (err) => {
-      console.warn("[KDS] ready subscribe failed", err);
-      cb([]);
+  // 🔴 2026-07-03 — same night-scope fix as subscribeToActiveKDSItems above:
+  // "ready" rows that never get marked picked-up accumulate across nights and
+  // starve the limit window (captain green-flash banners silently die the same
+  // way the kitchen queue froze). Equality-only filters, no composite index;
+  // re-keys at the 7 AM rollover.
+  let currentNight = getOperationalNightStr();
+  const buildSub = (): Unsubscribe =>
+    onSnapshot(
+      query(
+        collection(db, KDS_COL),
+        where("status", "==", "ready"),
+        where("opNight", "==", currentNight),
+        limit(200)
+      ),
+      (snap) => {
+        const items: HodKDSItem[] = [];
+        snap.forEach((d) => items.push({ id: d.id, ...(d.data() as any) }));
+        // Client-side sort: newest ready first (matches the dropped orderBy desc).
+        items.sort((a, b) => {
+          const ta = a.readyAt?.toMillis ? a.readyAt.toMillis() : 0;
+          const tb = b.readyAt?.toMillis ? b.readyAt.toMillis() : 0;
+          return tb - ta;
+        });
+        cb(items);
+      },
+      (err) => {
+        console.warn("[KDS] ready subscribe failed", err);
+        cb([]);
+      }
+    );
+  let inner = buildSub();
+  const nightTimer = setInterval(() => {
+    const n = getOperationalNightStr();
+    if (n !== currentNight) {
+      currentNight = n;
+      try { inner(); } catch { /* already torn down */ }
+      inner = buildSub();
     }
-  );
+  }, 60_000);
+  return () => {
+    clearInterval(nightTimer);
+    try { inner(); } catch { /* already torn down */ }
+  };
 }
 
 /** 🆕 2026-07-02 (Khushi) — ✅ BUMPED tab: everything bumped TONIGHT across
