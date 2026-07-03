@@ -13,6 +13,8 @@ import {
   subscribeToEdcDefaultVendor, setEdcDefaultVendor, type EdcDefaultVendor,
 } from "@/lib/firestore";
 import { FEATURES } from "@/lib/feature-flags";
+import { checkManagerPin, getManagerPinInfo, setManagerPin, type ManagerPinInfo } from "@/lib/manager-pin";
+import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp } from "@/lib/manager-otp";
 import { centeredPinPrompt } from "@/lib/centered-ui";
 import { getTabletFloor, setTabletFloor, type TabletFloor, sha256,
   listSuspendedCaptainsToday, unlockCaptainVoids, type CaptainVoidStats,
@@ -30,13 +32,167 @@ import KnowledgeBaseAdmin from "./KnowledgeBaseAdmin";
 import DigitorySync from "./DigitorySync";
 import AuditPage from "./AuditPage";
 
-const MANAGER_HASH_ADMIN = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
+// ROTATING Manager PIN (owner-settable in Boss → Staff, default 8888 —
+// lib/manager-pin.ts).
 async function requireManagerPinAdmin(reason: string): Promise<boolean> {
   const pin = window.prompt(`🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`);
   if (!pin) return false;
-  const h = await sha256(pin.trim());
-  if (h !== MANAGER_HASH_ADMIN) { alert("❌ WRONG MANAGER PIN."); return false; }
+  if (!(await checkManagerPin(pin))) { alert("❌ WRONG MANAGER PIN."); return false; }
   return true;
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// 🆕 2026-07-03 (Khushi) — ROTATING MANAGER PIN, owner-only card (Staff tab).
+// Changing the venue-wide Manager PIN requires a WhatsApp OTP (same server
+// mint/verify as captain discounts — single-use, 10-min expiry). STRICTLY
+// OTP-gated: no PIN fallback here — if the code can't be sent/verified the
+// PIN simply does NOT change (old PIN keeps working everywhere, fail-open).
+// ════════════════════════════════════════════════════════════════════════
+const MGR_PIN_OTP_KEY = "mgr-pin-change";
+function ManagerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; ownerId: string; ownerRole: StaffRole }) {
+  const [info, setInfo] = useState<ManagerPinInfo | null>(null);
+  const [open, setOpen] = useState(false);
+  const [p1, setP1] = useState("");
+  const [p2, setP2] = useState("");
+  const [stage, setStage] = useState<"pin" | "otp">("pin");
+  const [otpId, setOtpId] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    getManagerPinInfo().then((i) => { if (alive) setInfo(i); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  const inp: React.CSSProperties = {
+    background: "#F4F4F0", border: "2px solid #000", color: "#000",
+    borderRadius: 8, outline: "none",
+  };
+
+  const resetFlow = () => { setStage("pin"); setOtpId(null); setCode(""); setErr(""); };
+
+  const startOtp = async () => {
+    setErr(""); setMsg("");
+    if (!/^\d{4}$/.test(p1)) { setErr("New PIN must be exactly 4 digits."); return; }
+    if (p1 !== p2) { setErr("The two PINs don't match."); return; }
+    setBusy(true);
+    try {
+      const res = await getManagerDiscountOtp({ by: ownerName, tableId: MGR_PIN_OTP_KEY });
+      if (!res.ok || !res.otpId) {
+        setErr("⚠ Couldn't send the WhatsApp code — check network and try again. PIN NOT changed.");
+        return;
+      }
+      setOtpId(res.otpId);
+      setStage("otp");
+      setMsg(res.sentTo > 0
+        ? `📲 Code sent to ${res.sentTo} manager phone${res.sentTo > 1 ? "s" : ""} on WhatsApp.`
+        : "📲 Code sent — check the manager WhatsApp.");
+    } finally { setBusy(false); }
+  };
+
+  const confirmOtp = async () => {
+    setErr("");
+    if (!otpId) { resetFlow(); return; }
+    const c = code.trim();
+    if (c.length < 4) { setErr("Enter the code from WhatsApp."); return; }
+    setBusy(true);
+    try {
+      const okv = await verifyManagerDiscountOtp(otpId, c);
+      if (!okv) { setErr("❌ Wrong or expired code. PIN NOT changed — tap CANCEL to start over, or re-enter the code."); setCode(""); return; }
+      await setManagerPin(p1, ownerName);
+      clearManagerDiscountOtp(MGR_PIN_OTP_KEY);
+      try {
+        await logAudit({
+          action: "manager_pin_rotated",
+          staffId: ownerId, staffName: ownerName, staffRole: ownerRole,
+          details: { otpVerified: true },
+        });
+      } catch { /* audit is best-effort — the rotation itself succeeded */ }
+      setMsg("✅ MANAGER PIN CHANGED — every tablet picks it up within ~5 minutes (instantly on next wrong-PIN retry).");
+      setOpen(false); setP1(""); setP2(""); resetFlow();
+      getManagerPinInfo().then(setInfo).catch(() => {});
+    } catch (e) {
+      setErr(`⚠ Couldn't save the new PIN — ${e instanceof Error ? e.message : "write failed"}. The OLD PIN is still active.`);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="mb-4 p-4" style={{ background: "#fff", border: "2px solid #000", boxShadow: "4px 4px 0px #000" }}>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div>
+          <h3 className="text-sm font-black uppercase">🔐 Manager PIN</h3>
+          <div className="text-xs font-semibold mt-1" style={{ color: "#444" }}>
+            {info === null ? "Checking current PIN…"
+              : info.custom
+                ? <>Custom PIN active{info.updatedAtMs ? ` · changed ${new Date(info.updatedAtMs).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}{info.updatedBy ? ` by ${info.updatedBy}` : ""}</>
+                : "Default PIN (8888) — consider setting your own."}
+          </div>
+        </div>
+        {!open && (
+          <button onClick={() => { setOpen(true); setMsg(""); setErr(""); }}
+            className="px-4 py-2 text-sm font-black uppercase"
+            style={{ background: "#F2C744", color: "#000", border: "2px solid #000", boxShadow: "3px 3px 0px #000", cursor: "pointer" }}>
+            Change PIN
+          </button>
+        )}
+      </div>
+      {msg && !open && <div className="text-xs font-bold mt-2" style={{ color: "#23A094" }}>{msg}</div>}
+
+      {open && (
+        <div className="mt-3 pt-3" style={{ borderTop: "2px dashed #000" }}>
+          {stage === "pin" && (
+            <>
+              <div className="text-xs font-semibold mb-2" style={{ color: "#444" }}>
+                This changes the Manager PIN on EVERY tablet (discounts, voids, NC, resets…). A WhatsApp code is required to confirm.
+              </div>
+              <div className="flex gap-2 flex-wrap items-center">
+                <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} placeholder="New 4-digit PIN"
+                  value={p1} onChange={(e) => setP1(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  className="px-3 py-2 text-sm w-40 font-mono" style={inp} />
+                <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} placeholder="Repeat new PIN"
+                  value={p2} onChange={(e) => setP2(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  className="px-3 py-2 text-sm w-40 font-mono" style={inp} />
+                <button onClick={startOtp} disabled={busy}
+                  className="px-4 py-2 text-sm font-black uppercase"
+                  style={{ background: busy ? "#ccc" : "#23A094", color: "#fff", border: "2px solid #000", boxShadow: "3px 3px 0px #000", cursor: busy ? "wait" : "pointer" }}>
+                  {busy ? "Sending…" : "Send WhatsApp Code"}
+                </button>
+                <button onClick={() => { setOpen(false); setP1(""); setP2(""); resetFlow(); }} disabled={busy}
+                  className="px-3 py-2 text-xs font-black uppercase"
+                  style={{ background: "#F4F4F0", color: "#000", border: "2px solid #000", cursor: "pointer" }}>
+                  Cancel
+                </button>
+              </div>
+            </>
+          )}
+          {stage === "otp" && (
+            <>
+              {msg && <div className="text-xs font-bold mb-2" style={{ color: "#23A094" }}>{msg}</div>}
+              <div className="flex gap-2 flex-wrap items-center">
+                <input inputMode="numeric" pattern="[0-9]*" maxLength={6} placeholder="6-digit WhatsApp code"
+                  value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  className="px-3 py-2 text-sm w-48 font-mono tracking-widest" style={inp} />
+                <button onClick={confirmOtp} disabled={busy}
+                  className="px-4 py-2 text-sm font-black uppercase"
+                  style={{ background: busy ? "#ccc" : "#FF90E8", color: "#000", border: "2px solid #000", boxShadow: "3px 3px 0px #000", cursor: busy ? "wait" : "pointer" }}>
+                  {busy ? "Verifying…" : "Confirm & Change PIN"}
+                </button>
+                <button onClick={() => { resetFlow(); setMsg(""); }} disabled={busy}
+                  className="px-3 py-2 text-xs font-black uppercase"
+                  style={{ background: "#F4F4F0", color: "#000", border: "2px solid #000", cursor: "pointer" }}>
+                  Cancel
+                </button>
+              </div>
+            </>
+          )}
+          {err && <div className="text-xs font-bold mt-2" style={{ color: "#FF5733" }}>{err}</div>}
+        </div>
+      )}
+    </div>
+  );
 }
 
 const _minToHHMM = (m: number): string => {
@@ -100,6 +256,9 @@ export default function AdminPage() {
   const [menuOverrides, setMenuOverridesState] = useState<Record<string, MenuOverride>>({});
   const [menuSearch, setMenuSearch] = useState("");
   const [newStaff, setNewStaff] = useState<{ name: string; phone: string; empId: string; pin: string; role: StaffRole; access: StaffRole[] }>({ name: "", phone: "", empId: "", pin: "", role: "captain", access: [] });
+  // 🆕 2026-07-03 (Khushi) — staff list search: filter by name / employee ID /
+  // phone / role. Display-only; empty query = full list (fail-open).
+  const [staffSearch, setStaffSearch] = useState("");
   const [editStaff, setEditStaff] = useState<StaffMember | null>(null);
   // 🆕 2026-06-25 (Khushi) — VIEW STAFF PIN. The Edit modal shows the staff's
   // current PIN masked; tapping 👁 View asks for the OWNER PIN before revealing.
@@ -365,7 +524,7 @@ export default function AdminPage() {
     if (!hasRole("admin") && (isElevatedRole(role) || roles.some(isElevatedRole))) {
       setStaffMsg("❌ ONLY OWNERS CAN ASSIGN MANAGER / OWNER ACCESS"); return;
     }
-    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan };
+    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null } as Partial<StaffMember>;
     if (newPin) patch.pin = newPin;
     try {
       await updateStaffMember(editStaff.id, patch);
@@ -544,6 +703,13 @@ export default function AdminPage() {
 
         {tab === "staff" && (
           <div>
+            {hasRole("admin") && currentStaff && (
+              <ManagerPinCard
+                ownerName={currentStaff.name}
+                ownerId={currentStaff.id || ""}
+                ownerRole={currentStaff.role}
+              />
+            )}
             {hasRole("admin") && (
               <div className="mb-4 p-4" style={{ background: "#fff", border: "2px dashed #F2C744" }}>
                 <h3 className="text-sm font-black uppercase mb-2">🚪 Door-Access Staff (8 people)</h3>
@@ -628,8 +794,42 @@ export default function AdminPage() {
               </div>
             </div>
 
+            {/* 🆕 2026-07-03 — staff search bar */}
+            <div className="mb-2 flex items-center gap-2">
+              <input
+                placeholder="🔍 Search staff — name, ID, phone or role…"
+                value={staffSearch}
+                onChange={(e) => setStaffSearch(e.target.value)}
+                className="px-3 py-2 text-sm flex-1"
+                style={inpStyle}
+              />
+              {staffSearch && (
+                <button onClick={() => setStaffSearch("")} className="text-xs px-2 py-2 font-black uppercase"
+                  style={{ background: "#F4F4F0", color: "#000", border: "2px solid #000", cursor: "pointer" }}>
+                  ✕ Clear
+                </button>
+              )}
+            </div>
             <div className="space-y-1.5">
-              {allStaff.map((s) => {
+              {(() => {
+                const q = staffSearch.trim().toLowerCase();
+                const shown = !q ? allStaff : allStaff.filter((s) => {
+                  const roles = (s.roles && s.roles.length > 0 ? s.roles : [s.role]);
+                  return (
+                    (s.name || "").toLowerCase().includes(q)
+                    || (s.id || "").toLowerCase().includes(q)
+                    || (s.phone || "").toLowerCase().includes(q)
+                    || roles.some(r => roleLabel(r).toLowerCase().includes(q) || r.toLowerCase().includes(q))
+                  );
+                });
+                if (q && shown.length === 0) {
+                  return (
+                    <div className="px-3 py-4 text-center text-sm font-bold" style={{ background: "#fff", border: "2px dashed #000", color: "#555" }}>
+                      No staff match “{staffSearch.trim()}”
+                    </div>
+                  );
+                }
+                return shown.map((s) => {
                 const access = (s.roles && s.roles.length > 0 ? s.roles : [s.role]).filter(r => r !== s.role);
                 return (
                   <div key={s.id} className="flex items-center justify-between px-3 py-2 gap-2"
@@ -666,7 +866,8 @@ export default function AdminPage() {
                     </div>
                   </div>
                 );
-              })}
+                });
+              })()}
             </div>
 
             {editStaff && (
@@ -779,6 +980,44 @@ export default function AdminPage() {
                       || (editStaff.roles || []).some(r => r === "admin" || r === "manager")) && (
                       <div className="text-[10px] font-semibold" style={{ color: "#555" }}>Admins &amp; managers can always settle bills.</div>
                     )}
+                    {/* 🆕 2026-07-03 (Khushi) — KDS station access: which chips this
+                        person sees on the kitchen/bar KDS screen. ALL = every chip
+                        (default, admins/managers always ALL); KITCHEN = MAIN +
+                        ROOFTOP only; BAR = GF BAR + FF BAR only. Display-only. */}
+                    {(() => {
+                      const isMgr = editStaff.role === "admin" || editStaff.role === "manager"
+                        || (editStaff.roles || []).some(r => r === "admin" || r === "manager");
+                      // null (cleared) and undefined both mean ALL — normalize so the
+                      // ALL segment shows selected after a save-then-reopen.
+                      const cur = isMgr ? undefined : (editStaff.kdsAccess || undefined);
+                      const opts: { v: "kitchen" | "bar" | undefined; label: string }[] = [
+                        { v: undefined, label: "ALL" },
+                        { v: "kitchen", label: "🍳 KITCHEN" },
+                        { v: "bar", label: "🍸 BAR" },
+                      ];
+                      return (
+                        <div>
+                          <div className="text-[10px] font-black uppercase mb-1" style={{ color: "#000" }}>📺 KDS screen access</div>
+                          <div className="flex" style={{ border: "2px solid #000", overflow: "hidden" }}>
+                            {opts.map((o) => {
+                              const on = cur === o.v;
+                              return (
+                                <button key={o.label} type="button"
+                                  disabled={isMgr}
+                                  onClick={() => setEditStaff(p => p && ({ ...p, kdsAccess: o.v }))}
+                                  className="flex-1 px-2 py-2 text-[11px] font-black uppercase"
+                                  style={{ background: on ? "#000" : "#F4F4F0", color: on ? "#fff" : "#000", border: "none", cursor: isMgr ? "not-allowed" : "pointer", opacity: isMgr ? 0.6 : 1 }}>
+                                  {o.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {isMgr
+                            ? <div className="text-[10px] font-semibold mt-1" style={{ color: "#555" }}>Admins &amp; managers always see all stations.</div>
+                            : <div className="text-[10px] font-semibold mt-1" style={{ color: "#555" }}>KITCHEN = Main + Rooftop chips only · BAR = GF/FF Bar chips only.</div>}
+                        </div>
+                      );
+                    })()}
                   </div>
                   {staffMsg && <div className="text-xs mt-2 font-semibold" style={{ color: staffMsg.startsWith("✅") ? "#23A094" : "#FF5733" }}>{staffMsg}</div>}
                   <div className="flex gap-2 mt-4">

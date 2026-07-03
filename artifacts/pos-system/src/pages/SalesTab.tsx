@@ -19,6 +19,7 @@ import {
   type VenueSalesResult, type VenueSales, type PaymentMix,
 } from "@/lib/venue-sales";
 import { resetTonightData, sha256, type ResetTonightReport } from "@/lib/firestore-hod";
+import { checkManagerPin } from "@/lib/manager-pin";
 import {
   subscribeOpenNc, fetchNcForRange, type BillDueDoc,
 } from "@/lib/bill-due";
@@ -34,10 +35,14 @@ const C = { ink: "#000", grey: "#6B6B6B", bg: "#F4F4F0", card: "#fff", accent: "
 const NUM_FONT = "'Space Grotesk', sans-serif";
 const SHADOW_SM = "2px 2px 0px #000";
 
+// 🙈 Hide the Danger Zone / RESET TONIGHT card (owner request 2026-07-03 —
+// test nights are done; flip to true to bring it back, machinery untouched).
+const SHOW_RESET_TONIGHT = false;
+
 // ── 🧨 RESET TONIGHT guard ──
 // Manager PIN hash = sha256("8888") — the SAME manager PIN used by Bar/Captain
-// modes (BAR_MANAGER_HASH). A typed "RESET" + this PIN gates the destructive wipe.
-const RESET_MANAGER_HASH = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
+// modes — ROTATING, owner-settable (default 8888 — lib/manager-pin.ts).
+// A typed "RESET" + this PIN gates the destructive wipe.
 const RESET_LABELS: Record<string, string> = {
   covers: "Wallets", tableReservations: "Live tables", tableHistory: "Closed tables",
   bookings: "Door entries", billDue: "NC tabs",
@@ -148,7 +153,7 @@ export default function SalesTab() {
     if (resetBusy) return;
     if (resetWord.trim().toUpperCase() !== "RESET") { setResetErr("Type the word RESET to confirm."); return; }
     let ok = false;
-    try { ok = (await sha256(resetPin.trim())) === RESET_MANAGER_HASH; } catch { ok = false; }
+    try { ok = await checkManagerPin(resetPin); } catch { ok = false; }
     if (!ok) { setResetErr("WRONG MANAGER PIN"); setResetPin(""); return; }
     setResetErr(""); setResetBusy(true);
     try {
@@ -688,8 +693,11 @@ export default function SalesTab() {
 
       {/* 🧨 RESET TONIGHT — DANGER ZONE (Khushi 2026-06-30). One-tap zero-out of
           everything that feeds tonight's sales: wallets, tables, door entries, NC.
-          Always visible in the Venue tab (works even before LOAD). Gated by a
-          typed "RESET" + Manager PIN, then deletes tonight's docs. */}
+          Gated by a typed "RESET" + Manager PIN, then deletes tonight's docs.
+          🙈 HIDDEN per owner request (2026-07-03) — was only needed to clear test
+          nights pre-launch. Flip SHOW_RESET_TONIGHT to true to bring it back
+          (all reset machinery below is kept intact). */}
+      {SHOW_RESET_TONIGHT && (
       <div style={{ marginTop: 30, padding: 18, borderRadius: 14, border: "2px dashed #B91C1C", background: "#FEF2F2" }}>
         <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: "#7F1D1D" }}>⚠️ Danger Zone</div>
         <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7F1D1D", marginTop: 5, marginBottom: 13, lineHeight: 1.5 }}>
@@ -700,6 +708,7 @@ export default function SalesTab() {
           🧨 RESET TONIGHT
         </button>
       </div>
+      )}
       </>)}
 
       {resetOpen && createPortal(

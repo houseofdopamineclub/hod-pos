@@ -20,8 +20,23 @@ import {
   printRunnerKOT,
   getRunnerKOTPrintStatus,
   getTabletFloor,
+  fetchBumpedKDSItemsTonight,
   type HodKDSItem,
 } from "@/lib/firestore-hod";
+
+// 🆕 2026-07-02 (Khushi — BAR KDS) — the KDS screen now serves FOUR stations:
+// both kitchens AND both bars. A bar tablet opens this same screen and taps
+// its own station chip (choice remembered per tablet). Captain punches a
+// drink for a GROUND table → it appears on the GF BAR station; FIRST floor
+// (and rooftop — RT has no bar) → FF BAR. Same routing as the paper KOT.
+type KdsStation = "main" | "rt" | "gf_bar" | "ff_bar";
+const STATION_META: Record<KdsStation, { chip: string; title: string; badge: string }> = {
+  main:   { chip: "🍳 MAIN",    title: "🍳 HOD KITCHEN",     badge: "MAIN KITCHEN" },
+  rt:     { chip: "🍕 ROOFTOP", title: "🍕 ROOFTOP KITCHEN", badge: "ROOFTOP" },
+  gf_bar: { chip: "🍸 GF BAR",  title: "🍸 GROUND FLOOR BAR", badge: "GF BAR" },
+  ff_bar: { chip: "🍸 FF BAR",  title: "🍸 FIRST FLOOR BAR",  badge: "FF BAR" },
+};
+const STATION_KEY = "hod_kds_station";
 
 // 🔐 PIN prompt for kitchen tablet — chef enters 4-digit PIN to access the
 // screen. Uses the shared staff context (same one captain/bar/admin use)
@@ -138,23 +153,75 @@ export default function KitchenMode() {
   // this screen shows. Defaults from the tablet's floor binding (rooftop
   // tablet → ROOFTOP), but the chef can flip via the header switch (e.g. one
   // shared screen, or a mis-set floor). Legacy rows without `station` = MAIN.
-  const [station, setStation] = useState<"main" | "rt">(() =>
-    getTabletFloor() === "rooftop" ? "rt" : "main",
-  );
+  const [station, setStationState] = useState<KdsStation>(() => {
+    // 🆕 2026-07-02 (BAR KDS) — last-picked station is remembered per tablet
+    // (a bar tablet stays on its bar). Falls back to the tablet's floor
+    // binding (rooftop → ROOFTOP kitchen), then MAIN. Fail-open.
+    try {
+      const saved = localStorage.getItem(STATION_KEY);
+      if (saved === "main" || saved === "rt" || saved === "gf_bar" || saved === "ff_bar") return saved;
+    } catch { /* fail-open */ }
+    return getTabletFloor() === "rooftop" ? "rt" : "main";
+  });
+  const setStation = (s: KdsStation) => {
+    setStationState(s);
+    try { localStorage.setItem(STATION_KEY, s); } catch { /* fail-open */ }
+  };
+  // 🆕 2026-07-03 (Khushi) — per-staff KDS station access (Boss → Staff):
+  // "kitchen" staff see ONLY the MAIN + ROOFTOP chips, "bar" staff see ONLY
+  // the GF/FF BAR chips. Unset or admin/manager = all 4 (fail-open — nobody
+  // is ever locked out of every screen). Display-only chip gating; routing,
+  // bumping and printing are untouched.
+  const kdsAccess = hasRole("admin", "manager") ? undefined : (currentStaff as any)?.kdsAccess;
+  const allowedStations: KdsStation[] =
+    kdsAccess === "kitchen" ? ["main", "rt"]
+    : kdsAccess === "bar" ? ["gf_bar", "ff_bar"]
+    : ["main", "rt", "gf_bar", "ff_bar"];
+  // If the tablet's remembered chip isn't allowed for THIS person, snap to
+  // their first allowed station (don't persist — the tablet is shared and the
+  // next person may have wider access).
+  useEffect(() => {
+    if (!allowedStations.includes(station)) setStationState(allowedStations[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kdsAccess, station]);
   // 🆕 2026-07-02 (Khushi) — GROUP KOTS vs TABLE KOTS sub-tabs. Same live
   // rows, display-only regrouping (zero new reads/writes). Chef's last pick
-  // is remembered per tablet. Works identically on MAIN and ROOFTOP.
-  const [viewMode, setViewMode] = useState<"group" | "table">(() => {
+  // is remembered per tablet. Works identically on every station.
+  // 🆕 2026-07-02 (Khushi) — third sub-tab ✅ BUMPED: tonight's bumped items
+  // across ALL stations, fetched ON OPEN (one-shot, no listener).
+  const [viewMode, setViewMode] = useState<"group" | "table" | "bumped">(() => {
     try {
-      return localStorage.getItem("hod_kds_view") === "table" ? "table" : "group";
+      const v = localStorage.getItem("hod_kds_view");
+      return v === "table" ? "table" : "group"; // bumped never persists — always land on live queue
     } catch {
       return "group";
     }
   });
-  const pickView = (v: "group" | "table") => {
+  const pickView = (v: "group" | "table" | "bumped") => {
     setViewMode(v);
-    try { localStorage.setItem("hod_kds_view", v); } catch { /* fail-open */ }
+    try {
+      if (v !== "bumped") localStorage.setItem("hod_kds_view", v);
+    } catch { /* fail-open */ }
   };
+  // ✅ BUMPED tab data — one-shot fetch when the tab opens + manual refresh.
+  const [bumpedRows, setBumpedRows] = useState<HodKDSItem[]>([]);
+  const [bumpedLoading, setBumpedLoading] = useState(false);
+  const [bumpedLoadedAt, setBumpedLoadedAt] = useState<Date | null>(null);
+  const loadBumped = async () => {
+    if (bumpedLoading) return;
+    setBumpedLoading(true);
+    try {
+      const rows = await fetchBumpedKDSItemsTonight();
+      setBumpedRows(rows);
+      setBumpedLoadedAt(new Date());
+    } finally {
+      setBumpedLoading(false);
+    }
+  };
+  useEffect(() => {
+    if (viewMode === "bumped") void loadBumped();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode]);
   // 🆕 2026-07-02 (Khushi — "runner chit worked for a few items then STOPPED")
   // — on-screen diagnostic when a runner chit's paper never comes out. One-shot
   // getDoc probe ~12s after each bump (fail-open: probe error = no banner).
@@ -281,7 +348,11 @@ export default function KitchenMode() {
       // Original punch time = KDS firedAt (Firestore Timestamp → ISO); best-effort.
       let punchedAt: string | undefined;
       try { punchedAt = first.firedAt?.toDate?.()?.toISOString?.() || undefined; } catch { /* skip */ }
-      const dest = (first.station || "main") === "rt" ? "rt_kitchen" : "kitchen";
+      // 🆕 2026-07-02 (BAR KDS) — runner chit prints at the station that MADE
+      // it: kitchens → kitchen printers, bars → that bar's own printer (dest
+      // strings match the print-server config exactly: gf_bar / ff_bar).
+      const st = (first.station || "main") as KdsStation;
+      const dest = st === "rt" ? "rt_kitchen" : st === "gf_bar" ? "gf_bar" : st === "ff_bar" ? "ff_bar" : "kitchen";
       const tableLabel = first.tableLabel || "—";
       printRunnerKOT({
         tableLabel,
@@ -361,7 +432,10 @@ export default function KitchenMode() {
 
   // Not logged in → show PIN prompt. Logged in but wrong role → access screen.
   if (!currentStaff) return <KitchenLogin />;
-  if (!hasRole("chef", "manager", "admin")) {
+  // 🆕 2026-07-02 (BAR KDS) — bartenders can open the KDS too (they run the
+  // GF/FF BAR station screens); chef/manager/admin unchanged.
+  // 🆕 2026-07-03 — cashier added: bar/cashier staff run the bar KDS too.
+  if (!hasRole("chef", "bartender", "cashier", "manager", "admin")) {
     return (
       <div style={{ minHeight: "100vh", background: "#F4F4F0", color: "#000", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, textAlign: "center" }}>
         <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: "36px 32px", maxWidth: 440 }}>
@@ -406,7 +480,7 @@ export default function KitchenMode() {
           >← BACK</Link>
           <div>
             <div style={{ fontSize: 28, fontWeight: 900, color: "#000", letterSpacing: 2 }}>
-              {station === "rt" ? "🍕 ROOFTOP KITCHEN" : "🍳 HOD KITCHEN"}
+              {STATION_META[station].title}
             </div>
             <div style={{ fontSize: 12, color: "#6B6B6B" }}>
               {currentStaff?.name?.toUpperCase()} · {new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
@@ -414,27 +488,29 @@ export default function KitchenMode() {
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          {/* 🆕 2026-07-02 — MAIN / ROOFTOP station switch. Big chunky chips
-              (kitchen tablet). Selection is view-only: bumping stays per-row. */}
-          <div style={{ display: "flex", border: "2px solid #000", borderRadius: 8, overflow: "hidden" }}>
-            {(["main", "rt"] as const).map((s) => (
+          {/* 🆕 2026-07-02 — station switch: both kitchens + both bars. Big
+              chunky chips (shared tablet). Selection is view-only: bumping
+              stays per-row. Choice persists per tablet. */}
+          <div style={{ display: "flex", border: "2px solid #000", borderRadius: 8, overflow: "hidden", flexWrap: "wrap" }}>
+            {allowedStations.map((s) => (
               <button key={s} onClick={() => setStation(s)}
                 style={{
-                  padding: "12px 16px", fontWeight: 900, fontSize: 14, letterSpacing: 1,
-                  border: "none", cursor: "pointer",
+                  padding: "12px 14px", fontWeight: 900, fontSize: 13, letterSpacing: 0.5,
+                  border: "none", cursor: "pointer", whiteSpace: "nowrap",
                   background: station === s ? "#000" : "#fff",
                   color: station === s ? "#fff" : "#000",
                 }}>
-                {s === "main" ? "🍳 MAIN" : "🍕 ROOFTOP"}
+                {STATION_META[s].chip}
               </button>
             ))}
           </div>
           <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 42, fontWeight: 900, color: (viewMode === "table" ? tableCards.length : grouped.length) > 0 ? "#23A094" : "#6B6B6B" }}>
-              {viewMode === "table" ? tableCards.length : grouped.length}
+            {/* 🆕 2026-07-03 — BUMPED counter is station-scoped (matches the view). */}
+            <div style={{ fontSize: 42, fontWeight: 900, color: (viewMode === "bumped" ? bumpedRows.filter((r) => ((r.station || "main") as KdsStation) === station).length : viewMode === "table" ? tableCards.length : grouped.length) > 0 ? "#23A094" : "#6B6B6B" }}>
+              {viewMode === "bumped" ? bumpedRows.filter((r) => ((r.station || "main") as KdsStation) === station).reduce((s, r) => s + (r.qty || 1), 0) : viewMode === "table" ? tableCards.length : grouped.length}
             </div>
             <div style={{ fontSize: 10, color: "#6B6B6B", letterSpacing: 1 }}>
-              {viewMode === "table" ? "ACTIVE TABLES" : "ACTIVE DISHES"}
+              {viewMode === "bumped" ? "BUMPED TONIGHT" : viewMode === "table" ? "ACTIVE TABLES" : "ACTIVE DISHES"}
             </div>
           </div>
         </div>
@@ -446,6 +522,7 @@ export default function KitchenMode() {
         {([
           { v: "group" as const, label: "🍲 GROUP KOTS", sub: "BY DISH" },
           { v: "table" as const, label: "🪧 TABLE KOTS", sub: "BY TABLE" },
+          { v: "bumped" as const, label: "✅ BUMPED", sub: "TONIGHT · THIS STATION" },
         ]).map((t) => (
           <button
             key={t.v}
@@ -463,8 +540,8 @@ export default function KitchenMode() {
         ))}
       </div>
 
-      {/* Empty state (both views read the same rows → same emptiness) */}
-      {grouped.length === 0 && (
+      {/* Empty state (live views read the same rows → same emptiness) */}
+      {viewMode !== "bumped" && grouped.length === 0 && (
         <div style={{
           padding: 48, textAlign: "center", background: "#fff",
           border: "2px dashed #000", borderRadius: 8, marginTop: 40,
@@ -709,8 +786,97 @@ export default function KitchenMode() {
       </div>
       )}
 
+      {/* 🆕 2026-07-02 (Khushi) — ✅ BUMPED view: tonight's bumped output.
+          One-shot fetch on open + manual refresh — display-only, zero
+          listeners, zero writes. 2026-07-03: scoped to the ACTIVE station. */}
+      {viewMode === "bumped" && (() => {
+        // 🆕 2026-07-03 (Khushi) — BUMPED follows the ACTIVE STATION CHIP: the
+        // rooftop screen shows only rooftop's bumped output, GF bar only its
+        // own, etc. (showing all stations everywhere read as "the item routed
+        // to BOTH kitchens"). Fetch stays one-shot all-stations; filter is
+        // display-only so switching chips is instant with zero extra reads.
+        const stationRows = bumpedRows.filter((r) => ((r.station || "main") as KdsStation) === station);
+        // Totals per dish (this station only; display-only regrouping).
+        const totals = new Map<string, { name: string; station: KdsStation; qty: number }>();
+        for (const r of stationRows) {
+          const st = (r.station || "main") as KdsStation;
+          const key = `${r.itemKey || r.itemName}|${st}`;
+          const t = totals.get(key) || { name: r.itemName, station: st, qty: 0 };
+          t.qty += r.qty || 1;
+          totals.set(key, t);
+        }
+        const totalCards = Array.from(totals.values()).sort((a, b) => b.qty - a.qty);
+        const stBadge = (st: KdsStation) => (
+          <span style={{
+            display: "inline-block", padding: "2px 8px", borderRadius: 6,
+            border: "2px solid #000", fontSize: 11, fontWeight: 900, letterSpacing: 0.5,
+            background: st === "gf_bar" || st === "ff_bar" ? "#B5E5FB" : st === "rt" ? "#FFE066" : "#ECF7F5",
+            color: "#000",
+          }}>{STATION_META[st].badge}</span>
+        );
+        const fmtT = (ts: any): string => {
+          try { return ts?.toDate?.()?.toLocaleTimeString?.("en-IN", { hour: "2-digit", minute: "2-digit" }) || ""; } catch { return ""; }
+        };
+        return (
+          <div>
+            {/* Refresh bar */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, background: "#fff", border: "2px solid #000", borderRadius: 8, padding: "10px 14px" }}>
+              <div style={{ fontSize: 13, fontWeight: 800, color: "#000" }}>
+                ✅ BUMPED TONIGHT — {STATION_META[station].title}
+                {bumpedLoadedAt && <span style={{ color: "#6B6B6B", fontWeight: 700 }}> · as of {bumpedLoadedAt.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span>}
+              </div>
+              <button onClick={() => void loadBumped()} disabled={bumpedLoading}
+                style={{ padding: "10px 16px", borderRadius: 6, border: "2px solid #000", background: bumpedLoading ? "#B0B0B0" : "#FF90E8", color: "#000", fontWeight: 900, fontSize: 13, cursor: "pointer", letterSpacing: 0.5 }}>
+                {bumpedLoading ? "LOADING…" : "🔄 REFRESH"}
+              </button>
+            </div>
+
+            {stationRows.length === 0 && !bumpedLoading && (
+              <div style={{ padding: 48, textAlign: "center", background: "#fff", border: "2px dashed #000", borderRadius: 8 }}>
+                <div style={{ fontSize: 64, marginBottom: 16 }}>✅</div>
+                <div style={{ fontSize: 22, color: "#000", fontWeight: 800, letterSpacing: 1 }}>NOTHING BUMPED YET TONIGHT</div>
+              </div>
+            )}
+
+            {/* Totals per dish per station */}
+            {totalCards.length > 0 && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 10, marginBottom: 14 }}>
+                {totalCards.map((t) => (
+                  <div key={`${t.name}|${t.station}`} style={{ background: "#fff", border: "2px solid #000", borderRadius: 10, padding: 12 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                      <div style={{ fontSize: 16, fontWeight: 900, color: "#000", lineHeight: 1.15 }}>{t.name.toUpperCase()}</div>
+                      <div style={{ fontSize: 26, fontWeight: 900, color: "#23A094", lineHeight: 1, flexShrink: 0 }}>×{t.qty}</div>
+                    </div>
+                    <div style={{ marginTop: 6 }}>{stBadge(t.station)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Chronological log — newest bumped first */}
+            {stationRows.length > 0 && (
+              <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 10, overflow: "hidden" }}>
+                {stationRows.map((r) => (
+                  <div key={r.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", borderBottom: "1.5px solid #E5E5E0" }}>
+                    <span style={{ fontSize: 13, fontWeight: 900, color: "#000", minWidth: 62 }}>{fmtT(r.readyAt)}</span>
+                    <span style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 800, color: "#000", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {r.itemName.toUpperCase()} <span style={{ color: "#FF5733", fontWeight: 900 }}>×{r.qty || 1}</span>
+                    </span>
+                    <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 6, border: "2px solid #000", background: "#FF90E8", fontSize: 13, fontWeight: 900, color: "#000", flexShrink: 0 }}>
+                      {r.tableLabel || "—"}
+                    </span>
+                    {stBadge((r.station || "main") as KdsStation)}
+                    {r.readyBy && <span style={{ fontSize: 11, fontWeight: 700, color: "#6B6B6B", flexShrink: 0 }}>✓ {r.readyBy}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Footer hint */}
-      {grouped.length > 0 && (
+      {viewMode !== "bumped" && grouped.length > 0 && (
         <div style={{ marginTop: 16, padding: 10, textAlign: "center", fontSize: 11, color: "#6B6B6B" }}>
           🛟 PAPER KOTS STILL PRINT — IF THIS SCREEN FREEZES, WORK FROM THE PAPER RAIL.
         </div>

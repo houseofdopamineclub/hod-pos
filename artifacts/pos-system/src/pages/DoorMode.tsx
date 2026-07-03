@@ -22,17 +22,16 @@ import {
 } from "@/lib/firestore-hod";
 import { subscribeToEdcDefaultVendor } from "@/lib/firestore";
 import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
+import { checkManagerPin } from "@/lib/manager-pin";
 
 // L-A1 — Manager PIN gate for door-side aggregator booking creation when
 // the door agent applies a discount higher than the source's default by more
-// than 5pp. Default Manager PIN is 8888 (rotate via sha256(newPin)).
-const DOOR_MANAGER_HASH = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
+// than 5pp. ROTATING Manager PIN (owner-settable, default 8888 — lib/manager-pin.ts).
 const DOOR_DISCOUNT_PIN_DELTA = 5;
 async function requireDoorManagerPin(reason: string): Promise<boolean> {
   const pin = await centeredPinPrompt(`🔒 Manager PIN required\n\n${reason}`, true);
   if (!pin) return false;
-  const h = await sha256(pin.trim());
-  if (h !== DOOR_MANAGER_HASH) {
+  if (!(await checkManagerPin(pin))) {
     await centeredAlert("❌ Wrong Manager PIN", "The PIN you entered is incorrect. Ask the manager to enter the correct PIN.", "error", true);
     return false;
   }
@@ -63,7 +62,7 @@ async function requireDoorManagerApproval(reason: string, ctx: OtpContext): Prom
     const v = (val || "").trim();
     if (!v) return false;
     // PIN fallback first — local, instant, always works for a present manager.
-    if ((await sha256(v)) === DOOR_MANAGER_HASH) return true;
+    if (await checkManagerPin(v)) return true;
     // Otherwise verify the OTP server-side (single-use, 10-min expiry).
     if (otp.otpId) {
       const closeVerifyBusy = centeredBusy("🔐 Verifying code…\n\nPlease wait.", true);
@@ -4332,9 +4331,9 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
     const tbl = r.tableId ? ` (${r.tableId})` : "";
     const pin = await centeredPinPrompt(`Cancel table booking for ${who}${tbl}? This removes it from tonight's list.`, true);
     if (!pin) return; // CANCEL on the PIN modal = action stays blocked
-    let h = "";
-    try { h = await sha256(pin.trim()); } catch (_) { h = ""; }
-    if (h !== DOOR_MANAGER_HASH) { await centeredAlert("ACCESS DENIED", "Wrong Manager PIN. Booking was NOT cancelled.", "error", true); return; }
+    let okPin = false;
+    try { okPin = await checkManagerPin(pin); } catch { okPin = false; }
+    if (!okPin) { await centeredAlert("ACCESS DENIED", "Wrong Manager PIN. Booking was NOT cancelled.", "error", true); return; }
     setCancelBusy(r._docId);
     try {
       await cancelTableReservation(r._docId, agentName);

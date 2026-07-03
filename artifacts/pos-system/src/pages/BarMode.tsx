@@ -12,7 +12,7 @@ import {
   // 2026-05-21 — KDS (Kitchen Display) — write food items to chef screen on KOT fire,
   // listen for ready-bumps so bartender can run-the-pass when food is up.
   writeKDSItemsFromKOT, subscribeToReadyKDSItems, markKDSPickedUp, type HodKDSItem,
-  type HodCover, type HodOrderItem, type TabletFloor, type HodGuestSearchHit, type HodTransaction, type HodTabRound,
+  type HodCover, type HodOrderItem, type TabletFloor, tableFloorForIdOrNull, type HodGuestSearchHit, type HodTransaction, type HodTabRound,
   type HodTableReservation,
   // 2026-06-14 — Live menu categories (admin Menu CRM): filter Bar picker to live-cat items (with category discount); fail-open when none live.
   subscribeToLiveMenuCategories, filterMenuByLiveCategories, type MenuCategory,
@@ -22,6 +22,7 @@ import { doc as fsDoc, getDoc as fsGetDoc, collection as fsCollection, query as 
 import { getOperationalNightStr, zeroTenderMix, tenderMixTotal, addCoverTender, bucketTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { centeredPinPrompt, centeredAlert, closeOnBackdrop, centeredBusy } from "@/lib/centered-ui";
 import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
+import { checkManagerPin } from "@/lib/manager-pin";
 import {
   getNextToken, createBillDue, appendBillDue, subscribeBillDue, fetchBillDueForNight, clearBillDue, sendBillDueWhatsApp,
   computeNcBill,
@@ -39,7 +40,7 @@ import {
 // Kept inline (not imported) so BarMode stays self-contained — rotating this
 // constant in CaptainMode would also need an update here. Acceptable cost for
 // page-isolation; if ever rotated, search both files.
-const BAR_MANAGER_HASH = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
+// (ROTATING Manager PIN — owner-settable, default 8888 — lib/manager-pin.ts.)
 // 🆕 2026-06-24 (Khushi) — WAIVE (NC write-off) is gated by its OWN PIN (1919),
 // separate from the manager discount PIN. sha256("1919"). They cannot tap WAIVE
 // until this PIN is entered correctly.
@@ -171,7 +172,7 @@ function VoidWalletBillModal({ tableId, customerName, refundAmount, walletBalanc
         <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2}
           placeholder="What happened? (Stored in audit trail.)"
           style={{ width: "100%", padding: "10px 12px", borderRadius: 10, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 13, marginBottom: 12, boxSizing: "border-box", resize: "vertical" }} />
-        <label style={{ fontSize: 11, color: "#6B6B6B", marginBottom: 4, display: "block" }}>MANAGER PIN (8888)</label>
+        <label style={{ fontSize: 11, color: "#6B6B6B", marginBottom: 4, display: "block" }}>MANAGER PIN</label>
         <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4}
           value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
           style={{ width: "100%", padding: "12px 14px", borderRadius: 10, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 18, letterSpacing: 8, textAlign: "center", outline: "none", marginBottom: 12, boxSizing: "border-box" }} />
@@ -283,11 +284,11 @@ function DiscountModal({ current, onApply, onClose }: {
     setErr("");
     if (pct < 0 || pct > 100) { setErr("ENTER A % BETWEEN 0 AND 100"); return; }
     if (!needsMgr) { onApply(pct); return; }
-    if (pin.length !== 4) { setErr("ENTER 4-DIGIT MANAGER PIN (8888)"); return; }
+    if (pin.length !== 4) { setErr("ENTER 4-DIGIT MANAGER PIN"); return; }
     setBusy(true);
-    const h = await sha256(pin);
+    const okPin = await checkManagerPin(pin);
     setBusy(false);
-    if (h !== BAR_MANAGER_HASH) { setErr("WRONG MANAGER PIN"); setPin(""); return; }
+    if (!okPin) { setErr("WRONG MANAGER PIN"); setPin(""); return; }
     onApply(pct);
   };
   return (
@@ -1075,12 +1076,8 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       // True reprint of same items — guest already has paper. Confirm.
       if (!window.confirm(`This wallet already has ${prevCount} printed bill${prevCount > 1 ? "s" : ""} for the SAME items.\n\nPrint another DUPLICATE chit?`)) return;
     }
-    // Floor: prefer cv.tableId prefix; fall back to bartender's saved tablet floor.
-    const id = (cv.tableId || "").toUpperCase();
-    let floor: TabletFloor | null = null;
-    if (id.startsWith("C")) floor = "ground";
-    else if (id.startsWith("T")) floor = "rooftop";
-    else if (id.startsWith("FD") || id.startsWith("SMK")) floor = "first";
+    // Floor: prefer cv.tableId (proxy-aware helper); fall back to bartender's saved tablet floor.
+    const floor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
     // 🆕 2026-06-30 (Khushi) — standalone PRINT BILL reprint = CUMULATIVE whole
     // tab (per-round scOn/discountPct honored so a mixed-SC tab totals right).
     // No paperItems → the chit renders the full tab (not a per-round bill).
@@ -1294,11 +1291,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
           const amtsB = computeCumulativeBreakdownFromRounds(updated as any, barDiscPct, scOn);
           const finalB = amtsB.total;
           const paperAmts = computePrintAmounts(allItems);
-          const idB = (cv.tableId || "").toUpperCase();
-          let floorB: TabletFloor | null = null;
-          if (idB.startsWith("C")) floorB = "ground";
-          else if (idB.startsWith("T")) floorB = "rooftop";
-          else if (idB.startsWith("FD") || idB.startsWith("SMK")) floorB = "first";
+          const floorB: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
           // 2026-05-15 (Khushi UX) — CASH & CARRY. Combined PRINT KOT+BILL
           // ALWAYS includes the round we just activated → by definition a
           // fresh round bill, never a duplicate of the prior one.
@@ -2782,11 +2775,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         const billable = (cv.tabRounds || []).filter((r) => r && (r.status === "activated" || r.status === "served"));
         const refundAmt = billable.reduce((s, r) => s + Number(r.roundTotal || 0), 0);
         // Floor for void slip routing — same logic as handleThermalBill.
-        const idUp = (cv.tableId || "").toUpperCase();
-        let voidFloor: TabletFloor | null = null;
-        if (idUp.startsWith("C")) voidFloor = "ground";
-        else if (idUp.startsWith("T")) voidFloor = "rooftop";
-        else if (idUp.startsWith("FD") || idUp.startsWith("SMK")) voidFloor = "first";
+        const voidFloor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
         return (
           <VoidWalletBillModal
             tableId={cv.tableId || cv.ref || ""}
@@ -2795,8 +2784,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             walletBalance={bal}
             onCancel={() => setShowVoidBill(false)}
             onConfirm={async ({ pin, reason, notes }) => {
-              const h = await sha256(pin);
-              if (h !== BAR_MANAGER_HASH) throw new Error("Wrong Manager PIN.");
+              if (!(await checkManagerPin(pin))) throw new Error("Wrong Manager PIN.");
               // 1. Refund + void (atomic). Throws on failure → modal shows error.
               const result = await voidWalletBill(cv.id, {
                 by: staffName, reason, notes,
@@ -4684,8 +4672,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
         : `MANAGER PIN — ₹${chargeBill.total.toLocaleString("en-IN")} added to BILL DUE for ${name.trim()} (${role}).`;
     const pin = await centeredPinPrompt(pinLabel, true);
     if (!pin) return;
-    const h = await sha256(pin);
-    if (h !== BAR_MANAGER_HASH) {
+    if (!(await checkManagerPin(pin))) {
       await centeredAlert("WRONG PIN", "NC NOT LOGGED.", "error", true);
       return;
     }
@@ -5475,11 +5462,13 @@ function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffN
       // WAIVE requires its own PIN (1919); discounts require the manager PIN.
       // Validate IN-PLACE so a wrong PIN shows "INCORRECT PIN" inside the prompt
       // (it stays open); the prompt only resolves on the correct PIN or Cancel.
-      const okHash = method === "waived" ? BAR_WAIVE_HASH : BAR_MANAGER_HASH;
       const pin = await centeredPinPrompt(
         `${promptLabel} to ${verb}. ${reason}.`,
         true,
-        async (entered) => (await sha256(entered)) === okHash,
+        async (entered) =>
+          method === "waived"
+            ? (await sha256(entered)) === BAR_WAIVE_HASH
+            : await checkManagerPin(entered),
       );
       if (!pin) return; // cancelled → bill stays OPEN
     }

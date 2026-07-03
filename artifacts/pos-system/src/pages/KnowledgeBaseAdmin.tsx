@@ -4,15 +4,12 @@ import {
   collection, addDoc, updateDoc, deleteDoc, doc,
   query, orderBy, onSnapshot, serverTimestamp,
 } from "firebase/firestore";
-import { sha256 } from "@/lib/firestore-hod";
-
-const MANAGER_HASH = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
+import { checkManagerPin } from "@/lib/manager-pin";
 
 async function requireManagerPin(reason: string): Promise<boolean> {
   const pin = window.prompt(`🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`);
   if (!pin) return false;
-  const h = await sha256(pin.trim());
-  if (h !== MANAGER_HASH) { alert("❌ WRONG MANAGER PIN."); return false; }
+  if (!(await checkManagerPin(pin))) { alert("❌ WRONG MANAGER PIN."); return false; }
   return true;
 }
 

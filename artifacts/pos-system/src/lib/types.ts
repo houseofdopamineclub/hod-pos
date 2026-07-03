@@ -216,6 +216,14 @@ export interface StaffMember {
    * SUPERVISOR. Implied ON when canSettle/admin/manager.
    */
   canWalletScan?: boolean;
+  /**
+   * 🆕 2026-07-03 (Khushi) — per-staff KDS station access. "kitchen" = the
+   * chef sees ONLY the MAIN + ROOFTOP kitchen chips; "bar" = bartender/cashier
+   * sees ONLY the GF BAR + FF BAR chips. Unset/undefined (or admin/manager)
+   * = ALL 4 chips (fail-open — nobody is ever locked out of every screen).
+   * Display-only chip gating; item routing/printing untouched.
+   */
+  kdsAccess?: "kitchen" | "bar";
   phone?: string;
   active: boolean;
   createdAt?: Timestamp;

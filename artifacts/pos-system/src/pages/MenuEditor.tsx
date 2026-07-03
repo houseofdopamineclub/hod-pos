@@ -18,12 +18,12 @@ import {
   type VenueMenuTab,
 } from "@/lib/venue-menu";
 import { sha256 } from "@/lib/firestore-hod";
+import { checkManagerPin } from "@/lib/manager-pin";
 import { HOD_MENU_ITEMS } from "@/lib/hod-menu";
 import type { StaffMember, MenuOverride } from "@/lib/types";
 
-// Same MGR PIN gate used elsewhere in AdminPage. Duplicated here so the
-// MenuEditor page is self-contained and doesn't reach back into the parent.
-const MANAGER_HASH = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
+// Same ROTATING manager PIN gate used elsewhere in AdminPage (owner-settable,
+// default 8888 — lib/manager-pin.ts).
 // 🆕 2026-07-02 (Khushi: "pushing LOTS of items to rooftop — PIN per item is
 // painful, and kill the browser prompt") — the window.prompt PIN is replaced by
 // a Gumroad-styled in-app modal (see PinModal below), and a correct PIN now
@@ -170,8 +170,7 @@ export default function MenuEditor({ currentStaff }: Props) {
     if (!entered) { setPinErr("ENTER THE 4-DIGIT PIN."); return; }
     setPinBusy(true);
     try {
-      const h = await sha256(entered);
-      if (h !== MANAGER_HASH) { setPinErr("❌ WRONG MANAGER PIN — TRY AGAIN."); setPinVal(""); setPinBusy(false); return; }
+      if (!(await checkManagerPin(entered))) { setPinErr("❌ WRONG MANAGER PIN — TRY AGAIN."); setPinVal(""); setPinBusy(false); return; }
       pinUnlockedUntilRef.current = Date.now() + PIN_UNLOCK_MS;
       closePinModal(true);
     } catch {

@@ -18,6 +18,7 @@ import {
   voidBill, printBillVoid, assertCaptainCanVoid, recordCaptainVoidUsage,
   recordSilentPrePrintEdit,
   computeHodBreakdown, computeHodBreakdownAdjusted, isTableBillSettled, type TabletFloor,
+  tableFloorForId,
   type HodTableReservation, type HodTabRound, type HodOrderItem,
   // 2026-05-15 — Captain × Cover wallet redemption (Khushi spec)
   redeemFromWalletAtTable, undoWalletRedemption, findCoverForRedemption,
@@ -63,6 +64,7 @@ import { formatINR, getOperationalNightStr } from "@/lib/utils-pos";
 import { WaiterCallBanner } from "@/components/WaiterCallBanner";
 import { centeredPinPrompt, centeredAlert, centeredBusy, centeredConfirm, closeOnBackdrop } from "@/lib/centered-ui";
 import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
+import { checkManagerPin } from "@/lib/manager-pin";
 import { sendWhatsAppViaMetaShared } from "@/lib/wa-send";
 // Shared with DoorMode so a single edit updates every WhatsApp message that
 // includes the venue location. Plain Google Maps URL — never a Firebase
@@ -83,9 +85,8 @@ import { HOD_LOCATION_URL } from "@/pages/DoorMode";
 const WHATSAPP_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
 const CAPTAIN_HASH = "8eb63d4e8a9814c7f8d2af807808d010d4d2cc1930edae511792764ca53b679c";
 // Manager PIN — guards: changing source after a bill is printed (L1/L7),
-// marking paid without ever printing a bill (L9). Default PIN is 8888.
-// Darshan: ask me to rotate this hash anytime; staff should never know it.
-const MANAGER_HASH = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
+// marking paid without ever printing a bill (L9). ROTATING Manager PIN —
+// owner-settable in Boss → Staff (default 8888, lib/manager-pin.ts).
 // Admin PIN — second-factor for the most dangerous moves: switching FROM an
 // aggregator (e.g. Zomato 30%) → in-house mid-tab (which would otherwise
 // silently strip the customer's pre-paid discount). Default Admin PIN is
@@ -99,6 +100,10 @@ const SERVICE_CHARGE_RATE = 0.10;
 // filters MUST agree or the table blinks "1 KOT pending" while the modal says
 // "No orders yet". A round is genuinely pending only when preparing AND it still
 // has items. Use this single source everywhere "pending" is derived.
+// 🆕 2026-07-03 (Khushi) — floor-from-table-id now lives in firestore-hod
+// (tableFloorForId, imported above) so PROXY tables ("Proxy-2-GR"/"GR-PX1")
+// route to THEIR floor instead of silently defaulting to first.
+
 const isLivePreparingRound = (rd: HodTabRound | null | undefined): boolean =>
   !!rd && rd.status === "preparing" && (rd.items || []).length > 0;
 // 🆕 2026-06-25 (Khushi) — aggregator refs (AGG-ND-ARJUN-20260625-1415) are too
@@ -254,8 +259,7 @@ const INHOUSE_AGG_TENDERS: Array<{ value: string; label: string }> = [
 async function requireManagerPin(reason: string): Promise<boolean> {
   const pin = await centeredPinPrompt(reason, true);
   if (!pin) return false;
-  const h = await sha256(pin.trim());
-  if (h !== MANAGER_HASH) { await centeredAlert("WRONG MANAGER PIN", "That PIN did not match. Action cancelled.", "error", true); return false; }
+  if (!(await checkManagerPin(pin))) { await centeredAlert("WRONG MANAGER PIN", "That PIN did not match. Action cancelled.", "error", true); return false; }
   return true;
 }
 
@@ -292,7 +296,7 @@ async function requireManagerApproval(reason: string, ctx: OtpContext): Promise<
     const v = (val || "").trim();
     if (!v) return false;
     // PIN fallback first — local, instant, always works for a present manager.
-    if ((await sha256(v)) === MANAGER_HASH) return true;
+    if (await checkManagerPin(v)) return true;
     // Otherwise verify the OTP server-side (single-use, 10-min expiry).
     if (otp.otpId) {
       // 🔵 2026-06-26 (Khushi) — verify takes ~3-5s; show the spinner ON TOP of
@@ -384,8 +388,7 @@ function VoidReasonModal({ voided, valueLost, roundNum, onCancel, onConfirm, ski
     // button); only capture the reason here, no second PIN.
     if (!skipPin) {
       if (pin.length !== 4) { setErr("Manager PIN is 4 digits."); return; }
-      const h = await sha256(pin.trim());
-      if (h !== MANAGER_HASH) { setErr("❌ Wrong Manager PIN."); setPin(""); return; }
+      if (!(await checkManagerPin(pin))) { setErr("❌ Wrong Manager PIN."); setPin(""); return; }
     }
     setBusy(true);
     try {
@@ -515,7 +518,7 @@ function VoidBillModal({ tableId, customerName, billTotal, onCancel, onConfirm }
           placeholder="What happened? (Will be stored in the audit trail.)"
           style={{ width: "100%", padding: "10px 12px", borderRadius: 10, background: "#fff", border: "1px solid #000", color: "#000", fontSize: 16, marginBottom: 12, boxSizing: "border-box", resize: "vertical" }} />
 
-        <label style={{ fontSize: 13, color: "#6B6B6B", marginBottom: 4, display: "block" }}>MANAGER PIN (8888)</label>
+        <label style={{ fontSize: 13, color: "#6B6B6B", marginBottom: 4, display: "block" }}>MANAGER PIN</label>
         <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4}
           value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
           style={{ width: "100%", padding: "12px 14px", borderRadius: 10, background: "#fff", border: "1px solid #000", color: "#000", fontSize: 21, letterSpacing: 8, textAlign: "center", outline: "none", marginBottom: 12, boxSizing: "border-box" }} />
@@ -927,17 +930,18 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
             // of the added items, punched right now.
             punchedBy: captainName, punchedAt: new Date().toISOString(),
           }).catch(() => {});
-          if (added.some((a) => a.t === "food")) {
-            writeKDSItemsFromKOT({
-              reservationId: docId, coverDocId: "",
-              tableId, tableLabel: tableId, floorLabel: floorLabel || "",
-              customerName: customerName || "", bookingRef, staff: captainName,
-              roundNum: round.roundNum, items: added, roundNote,
-              // unique per-edit token → a 2nd add to the same round writes NEW
-              // kitchen rows instead of overwriting the original round's KDS docs.
-              idNonce: `add${Date.now()}`,
-            } as any).catch(() => {});
-          }
+          // 🆕 2026-07-02 (Khushi — BAR KDS): drinks now mirror to the table-
+          // floor's bar screen too, so fire for ANY added item (fn routes each).
+          writeKDSItemsFromKOT({
+            reservationId: docId, coverDocId: "",
+            tableId, tableLabel: tableId, floorLabel: floorLabel || "",
+            customerName: customerName || "", bookingRef, staff: captainName,
+            roundNum: round.roundNum, items: added, roundNote,
+            tabletFloor: tableFloorForId(tableId),
+            // unique per-edit token → a 2nd add to the same round writes NEW
+            // kitchen rows instead of overwriting the original round's KDS docs.
+            idNonce: `add${Date.now()}`,
+          } as any).catch(() => {});
         }
       }
       // V3 anti-fraud #A1 — pre-print silent reductions get LOGGED (no PIN,
@@ -1608,6 +1612,27 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // payment so admin reports can compute "amount actually received from
   // aggregator" alongside the gross.
   const discountPct = payMethod === "aggregator" ? 0 : manualDiscount;
+  // ── 2026-05-15 — Khushi: Captain × Cover wallet redemption ──
+  // walletRedemptions live on the reservation doc (written atomically by
+  // redeemFromWalletAtTable). READ straight from the prop so the Firestore
+  // subscription auto-refreshes the modal after each redeem/undo. Hoisted here
+  // (above the discount math) so the discount can compute off the post-wallet
+  // remainder, and the aggregator-net base can subtract the wallet.
+  const walletRedemptions: WalletRedemption[] = reservation.walletRedemptions || [];
+  const walletPaidSoFar = walletRedemptions.reduce((s, r) => s + (r.amount || 0), 0);
+  // 🆕 2026-07-03 (Khushi) — DISCOUNT ON THE POST-WALLET REMAINDER. When the
+  // guest already redeemed wallet ₹W, a d% discount applies to (bill − W), NOT
+  // the full bill (₹5000 bill, ₹1000 wallet, 30% → discount ₹1200, not ₹1500).
+  // Implemented as an EFFECTIVE pct fed into the SAME single-source breakdown
+  // (keeps SC/GST math consistent): effPct = d × (T0 − W)/T0 where T0 is the
+  // zero-discount grand total ⇒ discount amount ≈ d% of the remainder. Zero
+  // wallet → effPct === d (behaviour unchanged). Paper still prints the
+  // captain's chosen d% label with the remainder-based amount.
+  const zeroDiscTotal = computeHodBreakdownAdjusted(allItems, 0, serviceCharge).grandTotal;
+  const effDiscountPct =
+    discountPct > 0 && walletPaidSoFar > 0 && zeroDiscTotal > 0
+      ? discountPct * (Math.max(0, zeroDiscTotal - walletPaidSoFar) / zeroDiscTotal)
+      : discountPct;
   // 🆕 2026-06-08 — route the ENTIRE settle bill through computeHodBreakdownAdjusted
   // (discount + SC-toggle aware, 2-decimal SC/GST, ONE final whole-rupee round) so the
   // captain's FINAL AMOUNT === the customer wallet's YOUR TAB === the printed bill, to
@@ -1615,19 +1640,11 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // summed them, which drifted ₹1 BELOW the canonical grand (e.g. ₹910 vs the wallet's
   // ₹911). computeHodBreakdownAdjusted with scOn=false already excludes SC from the GST
   // base, so the waived-Service-Charge case is handled too.
-  const discBreakdown = computeHodBreakdownAdjusted(allItems, discountPct, serviceCharge);
+  const discBreakdown = computeHodBreakdownAdjusted(allItems, effDiscountPct, serviceCharge);
   const discountAmt = Math.round(discBreakdown.discount);
   const scAmt = discBreakdown.serviceCharge;
   const taxAmt = discBreakdown.gst;
   const finalAmount = discBreakdown.grandTotal;
-  // ── 2026-05-15 — Khushi: Captain × Cover wallet redemption ──
-  // walletRedemptions live on the reservation doc (written atomically by
-  // redeemFromWalletAtTable). READ straight from the prop so the Firestore
-  // subscription auto-refreshes the modal after each redeem/undo. Hoisted here
-  // (above the aggregator-net base) so a mixed wallet+aggregator settle can
-  // subtract the already-redeemed wallet portion.
-  const walletRedemptions: WalletRedemption[] = reservation.walletRedemptions || [];
-  const walletPaidSoFar = walletRedemptions.reduce((s, r) => s + (r.amount || 0), 0);
   // payable = what's still owed via cash/card/UPI/split/aggregator AFTER wallet.
   const payable = Math.max(0, Math.round((finalAmount - walletPaidSoFar) * 100) / 100);
   // 🔴 2026-05-12 — Aggregator-net (what the venue actually nets after the
@@ -1824,11 +1841,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             .filter((it) => it && (it.qty || 0) > 0)
             .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
           if (printItems.length > 0) {
-            const id = (reservation.tableId || "").toUpperCase();
-            let floor: TabletFloor = "first";
-            if (id.startsWith("C")) floor = "ground";
-            else if (id.startsWith("T")) floor = "rooftop";
-            else if (id.startsWith("FD") || id.startsWith("SMK")) floor = "first";
+            const floor: TabletFloor = tableFloorForId(reservation.tableId);
             const sBillBase = reservation._docId.slice(-6).toUpperCase();
             const sPrevCount = reservation.billPrintCount || 0;
             // 🆕 2026-06-28 — sequential GST invoice number (assign-once/reuse);
@@ -1843,11 +1856,15 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               tableId: reservation.tableId, floorLabel: reservation.floorLabel,
               customerName: reservation.customerName, partySize: (reservation as any).partySize, staff: captainName,
               items: printItems,
+              // 🆕 2026-07-03 (Khushi) — a COMP bill is fully waived: the paper
+              // must show NO Service Charge / CGST / SGST / Discount lines (all
+              // 0 → formatBill omits them), just items + subtotal + TOTAL 0.
+              // The RECORD keeps complimentaryValue/scAmt/taxAmt (unchanged).
               amounts: {
-                subtotal: discBreakdown.subtotal, serviceCharge: scAmt,
-                cgst: discBreakdown.cgst, sgst: discBreakdown.sgst,
-                discount: discountAmt, roundOff: 0, total: 0,
-                discountPct,
+                subtotal: discBreakdown.subtotal, serviceCharge: 0,
+                cgst: 0, sgst: 0,
+                discount: 0, roundOff: 0, total: 0,
+                discountPct: 0,
               },
               paymentMethod: "COMPLIMENTARY",
               approvedBy: compApprovedBy.trim(),
@@ -1945,11 +1962,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             .filter((it) => it && (it.qty || 0) > 0)
             .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
           if (printItems.length > 0) {
-            const id = (reservation.tableId || "").toUpperCase();
-            let floor: TabletFloor = "first";
-            if (id.startsWith("C")) floor = "ground";
-            else if (id.startsWith("T")) floor = "rooftop";
-            else if (id.startsWith("FD") || id.startsWith("SMK")) floor = "first";
+            const floor: TabletFloor = tableFloorForId(reservation.tableId);
             const sBillBase = reservation._docId.slice(-6).toUpperCase();
             const sPrevCount = reservation.billPrintCount || 0;
             const { billNumber: sBillNumber, isDuplicate: sIsDuplicate } =
@@ -2192,11 +2205,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           .filter((it) => it && (it.qty || 0) > 0)
           .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
         if (printItems.length > 0) {
-          const id = (reservation.tableId || "").toUpperCase();
-          let floor: TabletFloor = "first";
-          if (id.startsWith("C")) floor = "ground";
-          else if (id.startsWith("T")) floor = "rooftop";
-          else if (id.startsWith("FD") || id.startsWith("SMK")) floor = "first";
+          const floor: TabletFloor = tableFloorForId(reservation.tableId);
           // ⚡ 2026-06-25 — print the settled bill INSTANTLY. recordBillPrint is a
           // Firestore transaction that stalls on slow venue wifi; the bill number
           // + audit log are bookkeeping (no money), so derive the number from live
@@ -3697,7 +3706,12 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
 
       {cart.length > 0 && (
         <div style={{ borderTop: "2px solid #000", background: "#fff", padding: "12px 16px" }}>
-          <div style={{ maxHeight: 150, overflowY: "auto", marginBottom: 8 }}>
+          {/* 🆕 2026-07-03 (Khushi) — the cart list was capped at 150px: with the
+              per-item note inputs each row is ~80px tall, so with 3+ items the
+              earlier items' note boxes were buried in a tiny scroll window and
+              captains "couldn't add instructions to all items". Give it real
+              height (40% of the screen, still scrolls beyond that). */}
+          <div style={{ maxHeight: "40vh", overflowY: "auto", marginBottom: 8 }}>
             {cart.map((c, i) => (
               <div key={i} style={{ padding: "6px 0", borderBottom: "1px dashed #E0E0E0" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -3995,11 +4009,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     setBusy(`serve-${roundIdx}`);
     // Derive floor from TABLE ID, not tablet localStorage — matches bill logic
     // and BarMode. Captain may use any tablet; routing must follow the table.
-    const tid = (r.tableId || "").toUpperCase();
-    let tableFloor: TabletFloor = "first";
-    if (tid.startsWith("C")) tableFloor = "ground";
-    else if (tid.startsWith("T")) tableFloor = "rooftop";
-    else if (tid.startsWith("FD") || tid.startsWith("SMK")) tableFloor = "first";
+    const tableFloor: TabletFloor = tableFloorForId(r.tableId);
     const floorName = tableFloor === "ground" ? "GROUND FLOOR"
       : tableFloor === "rooftop" ? "ROOFTOP"
       : "FIRST FLOOR";
@@ -4028,9 +4038,10 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     }).catch(() => {
       setKotNotice({ kind: "warn", title: "⚠ KOT may not have printed", lines: ["Check the printer or tap PRINT KOT again.", `Table floor: ${floorName}`] });
     });
-    // 🍳 KDS — mirror food items to kitchen screen. Best-effort; paper KOT already
-    // fired so chef has a fallback if this write fails.
-    if (hasFood) {
+    // 🍳🍸 KDS — mirror food to the kitchen screen AND (🆕 2026-07-02 BAR KDS)
+    // drinks to the table-floor's bar screen. Best-effort; paper KOT already
+    // fired so chef/bartender has a fallback if this write fails.
+    if (hasFood || hasDrink) {
       writeKDSItemsFromKOT({
         reservationId: r._docId,
         coverDocId: (r as any).linkedCoverDocId || "",
@@ -4043,6 +4054,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         roundNum: round.roundNum,
         items: round.items,
         roundNote: round.note,
+        tabletFloor: tableFloor,
       } as any).catch((e) => console.warn("[KDS] captain serve write failed", e));
     }
     setKotNotice({ kind: "ok", title: "🖨 KOT Sent", lines: [`Sent to: ${dests.join(" + ")}`, `Table floor: ${floorName}`, `Table ${r.tableId}`] });
@@ -4061,11 +4073,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     setBusy("serve-all");
     // Derive floor from TABLE ID, not tablet localStorage — matches bill logic
     // and BarMode. Captain may use any tablet; routing must follow the table.
-    const tid = (r.tableId || "").toUpperCase();
-    let tableFloor: TabletFloor = "first";
-    if (tid.startsWith("C")) tableFloor = "ground";
-    else if (tid.startsWith("T")) tableFloor = "rooftop";
-    else if (tid.startsWith("FD") || tid.startsWith("SMK")) tableFloor = "first";
+    const tableFloor: TabletFloor = tableFloorForId(r.tableId);
     const floorName = tableFloor === "ground" ? "GROUND FLOOR"
       : tableFloor === "rooftop" ? "ROOFTOP"
       : "FIRST FLOOR";
@@ -4096,8 +4104,10 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       }).catch(() => {
         setKotNotice({ kind: "warn", title: "⚠ KOT may not have printed", lines: [`Round ${round.roundNum} — retry that round if needed.`, `Table floor: ${floorName}`] });
       });
-      // 🍳 KDS — mirror food to kitchen screen (best-effort; paper KOT already fired).
-      if ((round.items || []).some((it) => it.t === "food")) {
+      // 🍳🍸 KDS — mirror food to the kitchen screen AND (🆕 2026-07-02 BAR
+      // KDS) drinks to the table-floor's bar screen (best-effort; paper KOT
+      // already fired).
+      if ((round.items || []).length > 0) {
         writeKDSItemsFromKOT({
           reservationId: r._docId,
           coverDocId: (r as any).linkedCoverDocId || "",
@@ -4110,6 +4120,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
           roundNum: round.roundNum,
           items: round.items,
           roundNote: round.note,
+          tabletFloor: tableFloor,
         } as any).catch((e) => console.warn("[KDS] captain serveAll write failed", e));
       }
     }
@@ -4204,11 +4215,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     const allItems: HodOrderItem[] = ((r.tabRounds || []).flatMap((rd) => rd.items || []) as HodOrderItem[])
       .filter((it) => it && it.qty > 0);
     if (allItems.length === 0) return null;
-    const id = (r.tableId || "").toUpperCase();
-    let floor: TabletFloor = "first";
-    if (id.startsWith("C")) floor = "ground";
-    else if (id.startsWith("T")) floor = "rooftop";
-    else if (id.startsWith("FD") || id.startsWith("SMK")) floor = "first";
+    const floor: TabletFloor = tableFloorForId(r.tableId);
     const subtotal = allItems.reduce((s, it) => s + (it.p || 0) * (it.qty || 0), 0);
     const aggName = (r as any).aggregator || (r as any).source || "inhouse";
     // 🆕 2026-06-26 (Khushi) — the PRINTED bill for an aggregator booking must show
@@ -5332,11 +5339,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         const bd = computeHodBreakdownAdjusted(allItems, discountPct, true);
         const billTotal = bd.grandTotal;
         // Derive floor for void slip (matches handleThermalBill).
-        const tid = (r.tableId || "").toUpperCase();
-        let voidFloor: TabletFloor = "first";
-        if (tid.startsWith("C")) voidFloor = "ground";
-        else if (tid.startsWith("T")) voidFloor = "rooftop";
-        else if (tid.startsWith("FD") || tid.startsWith("SMK")) voidFloor = "first";
+        const voidFloor: TabletFloor = tableFloorForId(r.tableId);
         return (
           <VoidBillModal
             tableId={r.tableId}
@@ -5346,8 +5349,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             onConfirm={async ({ pin, reason, notes }) => {
               // Verify Manager PIN inline (don't reuse requireManagerPin's
               // window.prompt — the modal already collected it via masked input).
-              const h = await sha256(pin);
-              if (h !== MANAGER_HASH) throw new Error("Wrong Manager PIN.");
+              if (!(await checkManagerPin(pin))) throw new Error("Wrong Manager PIN.");
               // 1. Persist void (status=voided + voidLog audit). Throws on failure.
               await voidBill(r._docId, {
                 by: captainName,

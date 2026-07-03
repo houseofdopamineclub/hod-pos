@@ -631,6 +631,27 @@ export function setKotEndpoint(url: string): void {
 // captain fires a KOT. Set ONCE per tablet via admin → "Set This Tablet's Floor".
 // ─────────────────────────────────────────────────────────────────────────────
 export type TabletFloor = "ground" | "first" | "rooftop";
+// 🆕 2026-07-03 (Khushi) — SINGLE-SOURCE floor from a TABLE ID. The old inline
+// C/T/FD prefix rule (copied in ~9 places) silently mis-routed PROXY tables to
+// FIRST floor (their ids don't start with C/T/FD): captain proxies encode the
+// floor as a SUFFIX ("Proxy-2-GR"/"-DN"/"-RF"), door proxies as a PREFIX
+// ("GR-PX1"/"FD-PX1"/"SM-PX1"/"RF-PX1"). Every KOT/bill/KDS floor derivation
+// must call THIS helper — never re-inline the prefix rule.
+// Nullable variant: null when the id matches NO known scheme (e.g. a bar
+// "Walk-in 5" cover) so BarMode can fall back to the tablet's saved floor.
+export function tableFloorForIdOrNull(tableId: string | null | undefined): TabletFloor | null {
+  const tid = (tableId || "").toUpperCase().trim();
+  if (tid.endsWith("-GR") || tid.startsWith("GR-")) return "ground";
+  if (tid.endsWith("-RF") || tid.startsWith("RF-")) return "rooftop";
+  if (tid.endsWith("-DN") || tid.startsWith("FD-") || tid.startsWith("SM-")) return "first";
+  if (tid.startsWith("C")) return "ground";
+  if (tid.startsWith("T")) return "rooftop";
+  if (tid.startsWith("FD") || tid.startsWith("SMK")) return "first";
+  return null;
+}
+export function tableFloorForId(tableId: string | null | undefined): TabletFloor {
+  return tableFloorForIdOrNull(tableId) ?? "first"; // unknown → first (pre-existing default)
+}
 const TABLET_FLOOR_KEY = "hod_tablet_floor";
 export function getTabletFloor(): TabletFloor | null {
   const v = localStorage.getItem(TABLET_FLOOR_KEY);
@@ -7250,7 +7271,8 @@ export interface HodKDSItem {
   /** Lowercase + trimmed for grouping. E.g. "paneer tikka". */
   itemKey: string;
   qty: number;
-  /** Always "food" today (drinks excluded). Future: per-station routing. */
+  /** "food" (kitchen stations) or 🆕 2026-07-02 "drink" (bar stations —
+   *  captain-punched drinks mirror to the table-floor's bar screen). */
   itemType: string;
   /** Pretty table label for chef display: "T3", "FD2", "BAR". */
   tableLabel: string;
@@ -7271,10 +7293,13 @@ export interface HodKDSItem {
   /** 🆕 2026-06-29 (Khushi / kitchen team) — captain's per-item instruction
    *  ("make it spicy"). Empty string when none. Shown on the KDS card. */
   note?: string;
-  /** 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — which kitchen cooks
+  /** 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — which station makes
    *  this row: "rt" = rooftop kitchen, "main" (or absent/legacy) = main
-   *  kitchen. KitchenMode filters its view by this. */
-  station?: "main" | "rt";
+   *  kitchen. 🆕 2026-07-02 (Khushi — BAR KDS): drinks get their floor's bar,
+   *  "gf_bar" (ground) or "ff_bar" (first; rooftop drinks also ff_bar — RT has
+   *  no bar). Same decision as the paper KOT so screen and paper always agree.
+   *  KitchenMode filters its view by this. */
+  station?: "main" | "rt" | "gf_bar" | "ff_bar";
   /** Status lifecycle. */
   status: HodKDSStatus;
   firedAt?: any;
@@ -7316,29 +7341,46 @@ export async function writeKDSItemsFromKOT(input: {
    *  round; denormalised onto each KDS row so the kitchen screen shows it.
    *  Blank/absent = no note. */
   roundNote?: string;
+  /** 🆕 2026-07-02 (Khushi — BAR KDS) — the TABLE's floor (captain call sites
+   *  pass the same value the paper KOT routes by). When present, DRINK items
+   *  are ALSO written to KDS, stationed at that floor's bar ("gf_bar"/"ff_bar"
+   *  — rooftop drinks go ff_bar, RT has no bar) so the ground/first-floor bar
+   *  screens see them. ABSENT (legacy callers / bartender's own punches at the
+   *  bar) = food-only, exactly the old behavior — the bartender making a drink
+   *  he just punched must not queue it to himself. */
+  tabletFloor?: TabletFloor | null;
 }): Promise<number> {
   try {
-    const foodOnly = (input.items || []).filter((i) => (i.t || "").toLowerCase() === "food");
-    if (foodOnly.length === 0) return 0;
+    const includeDrinks = input.tabletFloor !== undefined && input.tabletFloor !== null;
+    const rows = (input.items || []).filter((i) => {
+      const isFood = (i.t || "").toLowerCase() === "food";
+      return isFood || includeDrinks;
+    });
+    if (rows.length === 0) return 0;
     const opNight = getOperationalNightStr();
     const idBase = input.reservationId || input.coverDocId || `${input.tableId}_${Date.now()}`;
     const nonce = input.idNonce ? `_${input.idNonce.replace(/[^a-z0-9]/gi, "")}` : "";
     let written = 0;
-    for (let idx = 0; idx < foodOnly.length; idx++) {
-      const it = foodOnly[idx];
+    for (let idx = 0; idx < rows.length; idx++) {
+      const it = rows[idx];
+      const isFood = (it.t || "").toLowerCase() === "food";
       const stableId = `${idBase}_r${input.roundNum}${nonce}_i${idx}_${normalizeItemKey(it.n).slice(0, 24).replace(/[^a-z0-9]/g, "")}`;
       try {
         await setDoc(doc(db, KDS_COL, stableId), {
           itemName: it.n,
           itemKey: normalizeItemKey(it.n),
           qty: it.qty || 1,
-          itemType: "food",
+          itemType: isFood ? "food" : "drink",
           // 🆕 2026-07-02 — PER-ITEM note wins; fall back to the round-level
           // note (legacy rounds / other callers) so nothing regresses.
           note: ((it.note || input.roundNote || "") as string).toString().trim().slice(0, 120),
-          // 🆕 2026-07-02 — rooftop-kitchen split: same routing decision as the
-          // paper KOT (deriveItemDestination) so KDS and paper always agree.
-          station: isRtKitchenItem(it.n) ? "rt" : "main",
+          // 🆕 2026-07-02 — same routing decision as the paper KOT
+          // (deriveItemDestination) so KDS and paper always agree:
+          // food → main/rooftop kitchen; drink → the table-floor's bar
+          // (ground → gf_bar, first → ff_bar, rooftop → ff_bar).
+          station: isFood
+            ? (isRtKitchenItem(it.n) ? "rt" : "main")
+            : (input.tabletFloor === "ground" ? "gf_bar" : "ff_bar"),
           tableLabel: input.tableLabel || input.tableId || "—",
           floorLabel: input.floorLabel || "",
           customerName: input.customerName || "",
@@ -7425,6 +7467,34 @@ export function subscribeToReadyKDSItems(
       cb([]);
     }
   );
+}
+
+/** 🆕 2026-07-02 (Khushi) — ✅ BUMPED tab: everything bumped TONIGHT across
+ *  ALL stations (main + rooftop kitchens + both bars) so the team can track
+ *  the night's output. ON-DEMAND fetch (tab open / refresh tap), NOT a live
+ *  listener — read cost stays near zero. Single-field where on opNight (no
+ *  composite index needed); status filtered client-side. Fail-open → []. */
+export async function fetchBumpedKDSItemsTonight(): Promise<HodKDSItem[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, KDS_COL), where("opNight", "==", getOperationalNightStr()), limit(500))
+    );
+    const items: HodKDSItem[] = [];
+    snap.forEach((d) => {
+      const it = { id: d.id, ...(d.data() as any) } as HodKDSItem;
+      if (it.status === "ready" || it.status === "picked_up") items.push(it);
+    });
+    // Newest bumped first.
+    items.sort((a, b) => {
+      const ta = (a.readyAt as any)?.toMillis ? (a.readyAt as any).toMillis() : 0;
+      const tb = (b.readyAt as any)?.toMillis ? (b.readyAt as any).toMillis() : 0;
+      return tb - ta;
+    });
+    return items;
+  } catch (e) {
+    console.warn("[KDS] bumped-tonight fetch failed", e);
+    return [];
+  }
 }
 
 /** Chef taps BUMP on one item. */

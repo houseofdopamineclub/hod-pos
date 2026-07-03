@@ -7,15 +7,14 @@ import {
 } from "@/lib/firestore-hod";
 import { type HodMenuItem, HOD_CATEGORY_LABELS } from "@/lib/hod-menu";
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
+import { checkManagerPin } from "@/lib/manager-pin";
 
-// Same manager hash as the rest of the admin pages (PIN 8888).
-const MANAGER_HASH = "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
-
+// Same ROTATING manager PIN as the rest of the admin pages (owner-settable,
+// default 8888 — see lib/manager-pin.ts).
 async function requireManagerPin(reason: string): Promise<boolean> {
   const pin = window.prompt(`🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`);
   if (!pin) return false;
-  const h = await sha256(pin.trim());
-  if (h !== MANAGER_HASH) { alert("❌ WRONG MANAGER PIN."); return false; }
+  if (!(await checkManagerPin(pin))) { alert("❌ WRONG MANAGER PIN."); return false; }
   return true;
 }
 
@@ -334,7 +333,7 @@ export default function MenuCRM() {
         🟢 Toggle a category LIVE — items appear on Captain/Bar/Wallet menus instantly<br/>
         ⚪ Toggle OFF — items disappear<br/>
         💰 Discount applies to ALL items in the category automatically<br/>
-        🔒 Manager PIN (8888) required for create/edit/delete<br/>
+        🔒 Manager PIN required for create/edit/delete<br/>
         No auto-expiry — you control everything manually
       </div>
     </div>

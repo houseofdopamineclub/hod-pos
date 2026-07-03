@@ -229,6 +229,24 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     }
   }, [allStaff, currentStaff]);
 
+  // 🆕 2026-07-03 (live bug: staffer set to BAR-only KDS but tablet still
+  // showed kitchen chips) — currentStaff was a ONE-TIME snapshot from login /
+  // session-restore; a Boss→Staff edit made AFTER that (kdsAccess, role,
+  // canSettle…) never reached an already-logged-in tablet until re-login.
+  // Keep the logged-in staffer synced with the LIVE roster: same id + still
+  // active → refresh the object when its fields actually changed. Deliberately
+  // does NOT log anyone out (missing/inactive row mid-shift = leave session
+  // alone, fail-open — deactivation still blocks the NEXT login/restore).
+  useEffect(() => {
+    if (!currentStaff?.id || allStaff.length === 0) return;
+    const live = allStaff.find((m) => m.id === currentStaff.id);
+    if (!live || live.active === false) return;
+    try {
+      if (JSON.stringify(live) !== JSON.stringify(currentStaff)) setCurrentStaff(live);
+    } catch { /* fail-open — keep the existing snapshot */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allStaff, currentStaff]);
+
   // Absolute 10-hr watchdog — boot out when window expires, even mid-session.
   useEffect(() => {
     if (!sessionExpiresAt) return;
