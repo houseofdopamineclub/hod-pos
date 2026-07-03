@@ -808,6 +808,10 @@ export interface SalesTicketRow {
   card: number; due: number; upi: number; prepaid: number;
   /** Item lines for the ACCOUNT SUMMARY department block (optional, display-only). */
   items?: TicketDeptItem[];
+  /** 🆕 2026-07-03 — true for aggregator bills whose `discount` is the POST-TAX
+   *  platform reduction (SC/GST stayed on the gross). Item-wise allocation must
+   *  weight SC/tax on the UN-discounted lines for these. Display-only flag. */
+  postTaxDiscount?: boolean;
 }
 
 type TenderCol = "cash" | "swiggy" | "zomato" | "token" | "card" | "due" | "upi" | "prepaid";
@@ -881,6 +885,7 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
       closeAt: String((r as { paidAt?: string }).paidAt || r.bookedAt || ""),
       basePrice: subtotal, discount: disc, netSales: net,
       serviceCharge: sc, tax, roundOff, total,
+      postTaxDiscount: !inhouse,
       cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: 0,
       items: items.map((it) => ({
         n: String(it.n || "—"),

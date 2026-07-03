@@ -320,6 +320,49 @@ export function QrScanner({ onResult, onClose, brutalist = false }: { onResult: 
     onResultRef.current(v);
   };
 
+  // 🆕 2026-07-03 (Khushi) — USB BARCODE SCANNER (keyboard-wedge) support.
+  // The venue bought a plug-in USB scanner (TVS BS-i302G) because the bar
+  // tablets have no usable camera. These scanners act as a KEYBOARD: they
+  // "type" the decoded QR text very fast and finish with Enter (or Tab).
+  // While this overlay is open we listen globally for that signature —
+  // a burst of characters faster than any human can type, ended by
+  // Enter/Tab — and treat it exactly like a camera decode. No drivers, no
+  // config, works even when the camera fails to start.
+  //   • If staff has focused the typing box, we SKIP the wedge — the scanner
+  //     fills the input natively and Enter already submits (submitManual).
+  //   • Human typing outside the input never triggers (needs ≥4 chars at
+  //     <80ms gaps). Fail-open: wrong/partial reads just do nothing.
+  useEffect(() => {
+    let buf = "";
+    let lastTs = 0;
+    const isTypingTarget = () => {
+      const el = document.activeElement;
+      const tag = (el?.tagName || "").toLowerCase();
+      return tag === "input" || tag === "textarea" || (el as HTMLElement | null)?.isContentEditable === true;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (!scanRef.current) return;        // already decoded — ignore
+      if (isTypingTarget()) { buf = ""; return; } // manual box handles itself
+      const now = Date.now();
+      if (now - lastTs > 80) buf = "";     // human-speed gap → reset burst
+      lastTs = now;
+      if (e.key === "Enter" || e.key === "Tab") {
+        if (buf.length >= 4) {
+          e.preventDefault();
+          e.stopPropagation();
+          const scanned = buf;
+          buf = "";
+          scanRef.current = false;
+          onResultRef.current(scanned);
+        }
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) buf += e.key;
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
   return (
     <div style={{ position: "fixed", inset: 0, background: _t.scrim, zIndex: 9999, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 16, overflowY: "auto" }}>
       <div style={{ position: "relative", width: "100%", maxWidth: 360, aspectRatio: "1", borderRadius: _t.frameRadius, overflow: "hidden", border: _t.frameBorder, background: "#000" }}>
@@ -344,7 +387,7 @@ export function QrScanner({ onResult, onClose, brutalist = false }: { onResult: 
       {/* MANUAL ENTRY — always visible, always works, never blocks revenue. */}
       <div style={{ marginTop: 16, width: "100%", maxWidth: 360, display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={{ fontSize: 10, fontWeight: 800, color: _t.infoText, letterSpacing: 1, textAlign: "center" }}>
-          OR TYPE BOOKING REF / PASTE WALLET LINK
+          🔫 USB SCANNER READY — JUST PULL THE TRIGGER · OR TYPE REF / PASTE WALLET LINK
         </div>
         <div style={{ display: "flex", gap: 6 }}>
           <input

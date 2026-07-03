@@ -18,7 +18,7 @@ import {
   getVenueSalesCached, fetchVenueRange, buildSalesTickets,
   type VenueSalesResult, type VenueSales, type PaymentMix,
 } from "@/lib/venue-sales";
-import { resetTonightData, sha256, type ResetTonightReport } from "@/lib/firestore-hod";
+import { resetTonightData, sha256, isHodItemTobacco, type ResetTonightReport } from "@/lib/firestore-hod";
 import { checkManagerPin } from "@/lib/manager-pin";
 import {
   subscribeOpenNc, fetchNcForRange, type BillDueDoc,
@@ -70,6 +70,18 @@ const parse = (night: string) => { const [y, m, d] = night.split("-").map(Number
 const shiftDays = (night: string, delta: number) => { const dt = parse(night); dt.setDate(dt.getDate() + delta); return fmt(dt); };
 
 type Preset = "today" | "yesterday" | "week" | "month" | "lastmonth" | "custom";
+
+// 🆕 2026-07-03 (Khushi) — ITEM-WISE report categories (Digitory "MenuItem
+// Report" style). LIQUOR = alcoholic drinks, NAB = non-alcoholic beverages,
+// SMOKES = cigarettes/tobacco (name-matched, same rule as the bill math).
+type ItemCat = "all" | "food" | "liquor" | "nab" | "smoke";
+const ITEM_CAT_META: Array<{ id: ItemCat; label: string; file: string }> = [
+  { id: "all", label: "ALL ITEMS", file: "AllItems" },
+  { id: "food", label: "🍲 FOOD", file: "Food" },
+  { id: "liquor", label: "🥃 LIQUOR", file: "Liquor" },
+  { id: "nab", label: "🥤 NAB", file: "NAB" },
+  { id: "smoke", label: "🚬 SMOKES", file: "Smokes" },
+];
 
 function rangeForPreset(p: Preset, today: string): { start: string; end: string } {
   const dt = parse(today);
@@ -132,6 +144,18 @@ export default function SalesTab() {
   const [loadedBounds, setLoadedBounds] = useState<{ s: string; e: string } | null>(null);
   const [cacheNote, setCacheNote] = useState("");
   const [ticketBusy, setTicketBusy] = useState(false);
+  const [itemBusy, setItemBusy] = useState(false);
+  const [itemCat, setItemCat] = useState<ItemCat>("all");
+  // norm-name → menu info, for classifying stored round items whose t/alc tags
+  // are missing (old rows). Fail-open: unknown name → billing defaults.
+  const menuInfo = useMemo(() => {
+    const m = new Map<string, { group: string; isAlcohol: boolean }>();
+    for (const it of MENU_ITEMS as Array<{ name?: string; group?: string; isAlcohol?: boolean }>) {
+      const k = String(it.name || "").toLowerCase().replace(/\s+/g, " ").trim();
+      if (k && !m.has(k)) m.set(k, { group: String(it.group || ""), isAlcohol: !!it.isAlcohol });
+    }
+    return m;
+  }, [MENU_ITEMS]);
   const autoLoaded = useRef(false);
   const [subTab, setSubTab] = useState<"venue" | "nc" | "door" | "bar" | "captain">("venue");
 
@@ -352,6 +376,115 @@ export default function SalesTab() {
       setErr("Could not build the sales report. Please try again.");
     } finally {
       setTicketBusy(false);
+    }
+  };
+
+  // ── 🆕 2026-07-03 (Khushi) — ITEM-WISE SALES REPORT (Digitory "MenuItem
+  // Report" columns), downloadable per category (ALL / FOOD / LIQUOR / NAB /
+  // SMOKES) for any date range (Today / This Month / Last Month presets).
+  // Built from the SAME settled tickets as the per-ticket Sales Report (same
+  // one-shot range fetch — no new read paths, comp + NC excluded), so the
+  // grand totals reconcile with that report. Each ticket's persisted
+  // Discount / SC / Tax are allocated across its item lines proportionally,
+  // respecting the bill rules (no SC on cigarettes; GST only on food + NAB
+  // value + the full SC of SC-carrying items) — so category totals always sum
+  // to the bills' recorded money, never a parallel recompute.
+  const downloadItemwiseCsv = async () => {
+    if (itemBusy) return;
+    let s = start, e = end;
+    if (s > e) { const tmp = s; s = e; e = tmp; }
+    setItemBusy(true); setErr("");
+    try {
+      const raw = await fetchVenueRange(s, e);
+      const tickets = buildSalesTickets(raw);
+      const normName = (n: string) => n.toLowerCase().replace(/\s+/g, " ").trim();
+      type Agg = { name: string; cls: Exclude<ItemCat, "all">; qty: number; base: number; disc: number; sc: number; tax: number };
+      const byItem = new Map<string, Agg>();
+      for (const tk of tickets) {
+        const items = tk.items || [];
+        if (items.length === 0) continue;
+        // classify each line (stored tags first, effective-menu fallback, then
+        // billing defaults: untagged drink = alcoholic)
+        const lines = items.map((it) => {
+          const name = String(it.n || "—");
+          const norm = normName(name);
+          const menu = menuInfo.get(norm);
+          let cls: Exclude<ItemCat, "all">;
+          const isFood = it.t === "food" || (it.t == null && (menu?.group === "food" || foodNames.has(norm)));
+          if (isFood) cls = "food";
+          else if (isHodItemTobacco({ n: name, cat: it.cat })) cls = "smoke";
+          else if (it.alc === false || (it.alc == null && menu && !menu.isAlcohol)) cls = "nab";
+          else cls = "liquor";
+          return { name, norm, cls, qty: it.qty, line: it.line };
+        });
+        const S = lines.reduce((a, l) => a + l.line, 0);
+        if (S <= 0) continue;
+        // proportional discount (mirrors computeHodBreakdownAdjusted)
+        const disc = lines.map((l) => tk.discount * (l.line / S));
+        // Aggregator bills carry a POST-TAX platform discount — their SC/GST
+        // were charged on the GROSS lines, so weight SC/tax on the
+        // UN-discounted line for those (the Discount column still shows the
+        // platform reduction). In-house discounts are pre-tax → discounted line.
+        const wLine = (l: { line: number }, i: number) =>
+          tk.postTaxDiscount ? l.line : Math.max(0, l.line - disc[i]);
+        // SC weights: everything except cigarettes
+        const scW = lines.map((l, i) => (l.cls === "smoke" ? 0 : wLine(l, i)));
+        const scWS = scW.reduce((a, w) => a + w, 0);
+        const sc = scW.map((w) => (scWS > 0 ? tk.serviceCharge * (w / scWS) : 0));
+        // GST weights: food + NAB → (value + own SC); liquor → own SC only; smokes → 0
+        const txW = lines.map((l, i) =>
+          l.cls === "smoke" ? 0
+          : l.cls === "liquor" ? sc[i]
+          : wLine(l, i) + sc[i]);
+        const txWS = txW.reduce((a, w) => a + w, 0);
+        const tax = txW.map((w) => (txWS > 0 ? tk.tax * (w / txWS) : 0));
+        lines.forEach((l, i) => {
+          // key by name AND class so the same name stamped differently over time
+          // (old untagged rows, menu edits) can never leak into the wrong category
+          const key = `${l.norm}|${l.cls}`;
+          const cur = byItem.get(key) || { name: l.name, cls: l.cls, qty: 0, base: 0, disc: 0, sc: 0, tax: 0 };
+          cur.qty += l.qty; cur.base += l.line; cur.disc += disc[i]; cur.sc += sc[i]; cur.tax += tax[i];
+          byItem.set(key, cur);
+        });
+      }
+      const meta = ITEM_CAT_META.find((m) => m.id === itemCat) || ITEM_CAT_META[0];
+      const rows = Array.from(byItem.values())
+        .filter((r) => itemCat === "all" || r.cls === itemCat)
+        .sort((a, b) => a.name.localeCompare(b.name));
+      const money = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const esc = (v: unknown) => { const str = v == null ? "" : String(v); return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str; };
+      const rowVals = (r: Agg) => {
+        const net = Math.max(0, r.base - r.disc);
+        const taxable = net + r.sc;
+        return [r.qty, money(r.base), money(r.disc), money(net), money(r.sc), money(taxable), money(r.tax), money(taxable + r.tax)];
+      };
+      const sum = rows.reduce((a, r) => {
+        a.qty += r.qty; a.base += r.base; a.disc += r.disc; a.sc += r.sc; a.tax += r.tax; return a;
+      }, { qty: 0, base: 0, disc: 0, sc: 0, tax: 0 });
+      const sumNet = Math.max(0, sum.base - sum.disc);
+      const totalVals = [sum.qty, money(sum.base), money(sum.disc), money(sumNet), money(sum.sc), money(sumNet + sum.sc), money(sum.tax), money(sumNet + sum.sc + sum.tax)];
+      const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const now = new Date();
+      const p2 = (x: number) => String(x).padStart(2, "0");
+      const h12 = now.getHours() % 12 || 12;
+      const genOn = `${p2(now.getDate())}-${MON[now.getMonth()]}-${now.getFullYear()} ${p2(h12)}:${p2(now.getMinutes())} ${now.getHours() >= 12 ? "PM" : "AM"}`;
+      const dmy = (night: string) => { const [y, m, d] = night.split("-"); return `${d}/${m}/${y}`; };
+      const L: string[] = [];
+      L.push(["MenuItem Report", "House of Dopamine", `From : ${dmy(s)}  To : ${dmy(e)}`, `Generated On : ${genOn}`, meta.file].map(esc).join(","));
+      L.push(["Name", "Serving Size", "PLU Code", "Total Quantity", "Base Price", "Discount", "Net Sales", "Total Charges", "Taxable Amount", "Total Tax", "Total"].map(esc).join(","));
+      L.push(["House of Dopamine", "", "", ...totalVals].map(esc).join(","));
+      for (const r of rows) L.push([r.name, "", "", ...rowVals(r)].map(esc).join(","));
+      L.push(["Total", "", "", ...totalVals].map(esc).join(","));
+      const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `HOD_Itemwise_${meta.file}_${s}_to_${e}.csv`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      setErr("Could not build the item-wise report. Please try again.");
+    } finally {
+      setItemBusy(false);
     }
   };
 
@@ -687,6 +820,27 @@ export default function SalesTab() {
               style={{ padding: "11px 22px", borderRadius: 8, background: ticketBusy ? C.grey : C.accent, border: `2px solid ${C.ink}`, color: "#fff", fontSize: 13, fontWeight: 900, letterSpacing: 0.6, cursor: ticketBusy ? "wait" : "pointer", boxShadow: SHADOW_SM }}>
               {ticketBusy ? "BUILDING…" : "🧾 SALES REPORT (per-ticket)"}
             </button>
+          </div>
+
+          {/* 🆕 2026-07-03 (Khushi) — ITEM-WISE REPORT download (Digitory MenuItem
+              Report format). Pick a category chip, then download for the selected
+              date range above (Today / This Month / Last Month / Custom). */}
+          <div style={{ marginTop: 14, padding: 16, borderRadius: 14, border: `2px solid ${C.ink}`, background: C.card, boxShadow: SHADOW_SM }}>
+            <div style={{ fontSize: 12, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey, marginBottom: 10 }}>
+              📊 Item-wise Report <span style={{ fontWeight: 700, textTransform: "none", letterSpacing: 0 }}>— per-item quantity &amp; sales for the dates above</span>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              {ITEM_CAT_META.map((m) => (
+                <button key={m.id} onClick={() => setItemCat(m.id)}
+                  style={{ padding: "8px 14px", borderRadius: 8, background: itemCat === m.id ? C.ink : C.bg, color: itemCat === m.id ? "#fff" : C.ink, border: `2px solid ${C.ink}`, fontSize: 12.5, fontWeight: 800, letterSpacing: 0.3, cursor: "pointer", whiteSpace: "nowrap" }}>
+                  {m.label}
+                </button>
+              ))}
+              <button onClick={downloadItemwiseCsv} disabled={itemBusy}
+                style={{ padding: "11px 22px", borderRadius: 8, background: itemBusy ? C.grey : C.pink, border: `2px solid ${C.ink}`, color: "#000", fontSize: 13, fontWeight: 900, letterSpacing: 0.6, cursor: itemBusy ? "wait" : "pointer", boxShadow: SHADOW_SM }}>
+                {itemBusy ? "BUILDING…" : "⬇ DOWNLOAD ITEM-WISE"}
+              </button>
+            </div>
           </div>
         </>
       ) : null}
