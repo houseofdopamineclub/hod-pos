@@ -7479,6 +7479,10 @@ export async function updateTablePricingSettings(
 // ═══════════════════════════════════════════════════════════════════════════
 
 const KDS_COL = "posKDSItems";
+/** Max un-bumped (pending) KDS rows the live kitchen queue can hold. Exported
+ *  so KitchenMode can warn the team to bump BEFORE the window saturates
+ *  (2026-07-03 live incident: tickets silently stopped appearing at the cap). */
+export const KDS_PENDING_CAP = 1000;
 
 export type HodKDSStatus = "pending" | "ready" | "picked_up" | "voided";
 
@@ -7649,7 +7653,10 @@ export function subscribeToActiveKDSItems(
         collection(db, KDS_COL),
         where("status", "==", "pending"),
         where("opNight", "==", currentNight),
-        limit(400)
+        // 🆕 2026-07-03 (weekend headroom) — 1500-pax Fri/Sat: even if the
+        // kitchen falls badly behind on bumping, a whole night's un-bumped
+        // tickets fit. limit() costs NOTHING unless that many docs exist.
+        limit(KDS_PENDING_CAP)
       ),
       (snap) => {
         const items: HodKDSItem[] = [];
@@ -7700,7 +7707,7 @@ export function subscribeToReadyKDSItems(
         collection(db, KDS_COL),
         where("status", "==", "ready"),
         where("opNight", "==", currentNight),
-        limit(200)
+        limit(500)
       ),
       (snap) => {
         const items: HodKDSItem[] = [];

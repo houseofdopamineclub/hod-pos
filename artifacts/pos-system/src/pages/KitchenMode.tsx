@@ -18,6 +18,7 @@ import {
   bumpKDSItem,
   bumpKDSGroup,
   printRunnerKOT,
+  KDS_PENDING_CAP,
   getRunnerKOTPrintStatus,
   getTabletFloor,
   fetchBumpedKDSItemsTonight,
@@ -516,6 +517,15 @@ export default function KitchenMode() {
           </div>
         </div>
       </div>
+
+      {/* 🔴 2026-07-03 — near-cap early warning (live incident: new tickets
+          silently stop appearing once un-bumped rows saturate the query cap).
+          Counts ALL stations (the cap is global, the view filter is not). */}
+      {items.length >= KDS_PENDING_CAP * 0.8 && (
+        <div style={{ background: "#DC341E", border: "2px solid #000", borderRadius: 8, padding: "12px 16px", marginBottom: 12, color: "#fff", fontWeight: 900, fontSize: 15, letterSpacing: 0.5 }}>
+          ⚠️ QUEUE ALMOST FULL — {items.length} un-bumped tickets (max {KDS_PENDING_CAP}). BUMP finished dishes NOW on every station or NEW tickets will stop appearing!
+        </div>
+      )}
 
       {/* 🆕 2026-07-02 (Khushi) — GROUP KOTS / TABLE KOTS sub-tabs. Same data,
           two ways to read it. Big chunky chips for greasy kitchen fingers. */}
