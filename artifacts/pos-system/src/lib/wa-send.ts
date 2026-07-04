@@ -79,3 +79,26 @@ export async function sendWhatsAppViaMetaShared(opts: {
     return { ok: false, error: e?.message || "Network error" };
   }
 }
+
+// 🆕 2026-07-04 (Khushi) — 📲 DEVICE/SIM WhatsApp send (wa.me click-to-chat).
+// Opens the phone's OWN WhatsApp app (personal / WhatsApp Business on the SIM)
+// with the guest's number + message pre-filled; staff just taps SEND. This
+// bypasses the Meta Cloud API + the 24h customer-service window ENTIRELY, so it
+// works even when the automated Cloud-API send isn't reaching guests. Only use
+// on a device that HAS WhatsApp installed (a SIM phone), not a bare tablet.
+// Returns false if the phone number is unusable (caller can toast/QR fallback).
+export function openWhatsAppOnDevice(phone: string, message: string): boolean {
+  let digits = (phone || "").replace(/\D/g, "");
+  if (digits.length === 10) digits = "91" + digits;
+  if (digits.length < 10) return false;
+  const url = `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+  try {
+    const w = window.open(url, "_blank", "noopener");
+    if (w) return true;
+    // popup blocked → navigate current tab as a fallback
+    window.location.href = url;
+    return true;
+  } catch {
+    try { window.location.href = url; return true; } catch { return false; }
+  }
+}

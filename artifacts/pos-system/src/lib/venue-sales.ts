@@ -177,6 +177,12 @@ export interface VenueSales {
   openNet: number;    // net (subtotal − disc) of non-cancelled tables still OPEN
   openGross: number;  // gross (subtotal+SC+tax) of the same open tables
   openOrders: number; // count of those open tables with a bill value
+  // 🆕 2026-07-04 (Khushi) — RECONCILIATION bridge: the two accrual-only slices
+  // that live in Net but are EXCLUDED from settledNet (net/subtotal basis so the
+  // Sales-tab Reconciliation panel adds up exactly to settledNet).
+  compNet: number;      // net (subtotal − disc) of COMP tables (in tableNet, NOT in settledNet)
+  compGross: number;    // gross (subtotal+SC+tax) of COMP tables — SAME basis tableGross used, so it cancels exactly
+  ncBillDueNet: number; // net (subtotal) of NC bill-due rounds punched this night (in barNet, NOT in settledNet)
 
   // 🆕 2026-07-03 (Khushi) — SETTLED-BILLS slice: the same figures the
   // downloadable Sales Report / Account Summary shows (buildSalesTickets:
@@ -254,6 +260,7 @@ const zeroSales = (night: string): VenueSales => ({
   netSales: 0, grossSales: 0,
   tableNet: 0, tableGross: 0, barNet: 0, barGross: 0,
   openNet: 0, openGross: 0, openOrders: 0,
+  compNet: 0, compGross: 0, ncBillDueNet: 0,
   settledOrders: 0, settledBase: 0, settledDiscount: 0, settledNet: 0, settledTotal: 0,
   serviceCharge: 0, tax: 0,
   discount: 0, inhouseDiscount: 0, aggregatorDiscount: 0,
@@ -427,6 +434,8 @@ export function aggregateNight(
     if (comp) {
       const compVal = num((r as { complimentaryValue?: number }).complimentaryValue) || (subtotal + sc + tax - disc);
       out.pay.comp += compVal;
+      out.compNet += Math.max(0, subtotal - disc); // 🆕 reconciliation slice (net basis)
+      out.compGross += grossHere;                  // 🆕 SAME gross basis tableGross uses → cancels exactly
       gt.comp += grossHere;
       // 🆕 2026-07-02 — lite row for the NC tab's "Captain Comp Bills" list.
       // All fields defaulted to ""/0 (never undefined) so the summary-cache
@@ -618,6 +627,7 @@ export function aggregateNight(
       const items = rd.items || [];
       const rb = computeChargeBill(items);
       out.barNet += rb.subtotal;
+      out.ncBillDueNet += rb.subtotal; // 🆕 reconciliation slice (net basis)
       out.barGross += rb.total;
       out.serviceCharge += rb.serviceCharge;
       out.tax += rb.gst;
@@ -720,6 +730,7 @@ function sumSales(nights: VenueSales[]): VenueSales {
     t.tableNet += n.tableNet; t.tableGross += n.tableGross;
     t.barNet += n.barNet; t.barGross += n.barGross;
     t.openNet += n.openNet; t.openGross += n.openGross; t.openOrders += n.openOrders;
+    t.compNet += n.compNet; t.compGross += n.compGross; t.ncBillDueNet += n.ncBillDueNet;
     t.settledOrders += n.settledOrders; t.settledBase += n.settledBase;
     t.settledDiscount += n.settledDiscount; t.settledNet += n.settledNet; t.settledTotal += n.settledTotal;
     t.serviceCharge += n.serviceCharge; t.tax += n.tax;
@@ -1328,7 +1339,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 9; // 9 = 🆕 settled-bills slice (2026-07-03); 8 = open/running slice; 7 = compBills; 6 = grossTally
+export const SUMMARY_SCHEMA = 11; // 11 = 🆕 compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
 /** Inclusive list of YYYY-MM-DD nights from `start` to `end` (calendar days). */
@@ -1361,6 +1372,7 @@ function summaryFromDoc(night: string, data: Record<string, unknown>): VenueSale
     tableNet: n("tableNet"), tableGross: n("tableGross"),
     barNet: n("barNet"), barGross: n("barGross"),
     openNet: n("openNet"), openGross: n("openGross"), openOrders: n("openOrders"),
+    compNet: n("compNet"), compGross: n("compGross"), ncBillDueNet: n("ncBillDueNet"),
     settledOrders: n("settledOrders"), settledBase: n("settledBase"),
     settledDiscount: n("settledDiscount"), settledNet: n("settledNet"), settledTotal: n("settledTotal"),
     serviceCharge: n("serviceCharge"), tax: n("tax"),

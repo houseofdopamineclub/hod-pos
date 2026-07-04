@@ -7313,6 +7313,20 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       const isAgg = _isAggBooking || /swiggy|zomato|eazydiner|eazydinner|payeazy|aggregator/.test(_payMode);
       const _rComp = r as { complimentary?: boolean; complimentaryValue?: number };
       const isComp = !!_rComp.complimentary || _payMode === "complimentary" || (_rComp.complimentaryValue || 0) > 0;
+      // 🆕 2026-07-04 (Khushi) — a COMPLIMENTARY table collects ₹0, so "BILLED ₹0"
+      // hid the value that was actually given away. Surface the FULL PRICE that was
+      // comped. PREFER the authoritative `complimentaryValue` persisted at settle
+      // time (markTablePaid stamps it = the exact comped amount, honours any SC
+      // waiver / adjustment); fall back to the reconstructed gross bill (subtotal −
+      // discount + SC + GST), then the standard computed total, for legacy rows that
+      // predate the stamp. Display only — no money write. Feeds the card, the detail
+      // line, and the "TOTAL COMP GIVEN" header on the COMP tab.
+      const _compGrossHere = subtotal - discount + serviceCharge + tax;
+      const compValue = isComp
+        ? Math.round((_rComp.complimentaryValue || 0) > 0
+            ? (_rComp.complimentaryValue as number)
+            : _compGrossHere > 0 ? _compGrossHere : std.grandTotal)
+        : 0;
       // 🆕 2026-07-01 (Khushi) — the CAPTAIN handling this table, so the panel logs
       // "who is doing what".
       // 🔴 2026-07-02 FIX (Khushi: "FD18/TVIP4 say RAGINI but PRITAM is handling"):
@@ -7333,7 +7347,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       return {
         r, rounds, allItems, billed, subtotal, discount, discountPct, serviceCharge, tax,
         isPaid, amountPaid, walletPaid, estimated, override, inhouseDiscOnAgg, released, cleared,
-        isVoided, isAgg, isComp, isBillDue, captain: _captain,
+        isVoided, isAgg, isComp, compValue, isBillDue, captain: _captain,
         status: r.paymentStatus || "open", ms,
       };
     })
@@ -7349,6 +7363,13 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   const txVoidedCount = txRows.filter((r) => r.isVoided).length;
   const txAggCount = txRows.filter((r) => r.isAgg).length;
   const txCompCount = txRows.filter((r) => r.isComp).length;
+  // 🆕 2026-07-04 (Khushi) — total value comped tonight (sum of every comp table's
+  // full price), shown on top of the COMP tab so it's easy to know the total given.
+  const txCompTotal = txRows.filter((r) => r.isComp).reduce((s, r) => s + r.compValue, 0);
+  // 🆕 2026-07-04 (Khushi) — total (estimated) value of every OPEN table, shown on
+  // top of the OPEN tab so the running total is easy to see at a glance. Uses the
+  // SAME per-row `billed` (EST. BILL) shown on each open card. Display only.
+  const txOpenTotal = txRows.filter((r) => !r.cleared).reduce((s, r) => s + r.billed, 0);
   const txFiltered =
     txFilter === "open" ? txRows.filter((r) => !r.cleared)
     : txFilter === "cleared" ? txRows.filter((r) => r.cleared)
@@ -8016,6 +8037,24 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                       ⬇ Download
                     </button>
                   </div>
+                  {/* 🆕 2026-07-04 (Khushi) — TOTAL COMP GIVEN banner on the COMP tab:
+                      the sum of every complimentary table's full price, so the total
+                      given away tonight is obvious at a glance. Display only. */}
+                  {txFilter === "complimentary" && txCompCount > 0 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6, background: "#FF90E8", border: "2px solid #000", borderRadius: 10, padding: "10px 12px", marginBottom: 10, boxShadow: "3px 3px 0px #000" }}>
+                      <span style={{ fontSize: 12, fontWeight: 900, color: "#000", letterSpacing: 0.4 }}>🎁 TOTAL COMP GIVEN ({txCompCount} table{txCompCount === 1 ? "" : "s"})</span>
+                      <span style={{ fontSize: 20, fontWeight: 900, color: "#000" }}>₹{Math.round(txCompTotal)}</span>
+                    </div>
+                  )}
+                  {/* 🆕 2026-07-04 (Khushi) — TOTAL OPEN (running) value banner on the OPEN
+                      tab: sum of every open table's EST. BILL, so the running total is
+                      easy to see. It's an ESTIMATE (bills aren't settled yet). Display only. */}
+                  {txFilter === "open" && txOpenCount > 0 && (
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6, background: "#FFC900", border: "2px solid #000", borderRadius: 10, padding: "10px 12px", marginBottom: 10, boxShadow: "3px 3px 0px #000" }}>
+                      <span style={{ fontSize: 12, fontWeight: 900, color: "#000", letterSpacing: 0.4 }}>⏳ TOTAL OPEN — EST. ({txOpenCount} table{txOpenCount === 1 ? "" : "s"})</span>
+                      <span style={{ fontSize: 20, fontWeight: 900, color: "#000" }}>₹{Math.round(txOpenTotal)}</span>
+                    </div>
+                  )}
                   <div style={{ fontSize: 12, fontWeight: 900, color: "#000", background: "#EAF7F5", border: "1.5px solid #000", borderRadius: 8, padding: "9px 11px", marginBottom: 10, lineHeight: 1.5 }}>
                     🔒 VIEW ONLY — the real numbers can't be changed here.
                   </div>
@@ -8117,8 +8156,9 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                             </div>
                           </div>
                           <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                            <div style={{ fontSize: 11, fontWeight: 800, color: "#6B6B6B", letterSpacing: 0.3 }}>{row.estimated ? "EST. BILL" : "BILLED"}</div>
-                            <div style={{ fontSize: 22, fontWeight: 900, color: "#000" }}>₹{Math.round(row.billed)}</div>
+                            <div style={{ fontSize: 11, fontWeight: 800, color: "#6B6B6B", letterSpacing: 0.3 }}>{row.isComp ? "COMP VALUE" : row.estimated ? "EST. BILL" : "BILLED"}</div>
+                            <div style={{ fontSize: 22, fontWeight: 900, color: "#000" }}>₹{Math.round(row.isComp ? row.compValue : row.billed)}</div>
+                            {row.isComp && <div style={{ fontSize: 10, fontWeight: 800, color: "#C026D3", marginTop: 1 }}>given free · ₹0 collected</div>}
                             <div style={{ fontSize: 13, fontWeight: 800, color: "#23A094", marginTop: 2 }}>{open ? "▲" : "▼ details"}</div>
                           </div>
                         </button>
@@ -8155,7 +8195,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                               </div>
                             </div>
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, fontWeight: 800, color: "#000", marginTop: 6, paddingTop: 6, borderTop: "1px solid #000" }}>
-                              <span>{row.estimated ? "Estimated bill (not settled)" : "Amount billed"}</span><span>₹{Math.round(row.billed)}</span>
+                              <span>{row.isComp ? "Full price (complimentary)" : row.estimated ? "Estimated bill (not settled)" : "Amount billed"}</span><span>₹{Math.round(row.isComp ? row.compValue : row.billed)}</span>
                             </div>
                             {row.walletPaid > 0 && (
                               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, fontWeight: 800, color: "#000", marginTop: 4 }}>

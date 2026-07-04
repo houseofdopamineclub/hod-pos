@@ -172,7 +172,7 @@ const EMAIL_CF_URL = "https://us-central1-hod-tickets.cloudfunctions.net/sendBoo
 import { ToastAction } from "@/components/ui/toast";
 import { QrScanner } from "@/components/QrScanner";
 import { centeredAlert, centeredPinPrompt, centeredBusy, centeredConfirm, closeOnBackdrop } from "@/lib/centered-ui";
-import { sendWhatsAppTextMessage } from "@/lib/wa-send";
+import { sendWhatsAppTextMessage, openWhatsAppOnDevice } from "@/lib/wa-send";
 
 // 🔄 2026-05-24 (Khushi) — REVERTED per-staff login back to shared name+password.
 // Khushi is rebuilding the staff/attendance module separately tonight, so the
@@ -7154,6 +7154,35 @@ function UnifiedWalkInModal({
       setShowQrModal({ url: walletUrl, title: "📷 SCAN WALLET" });
     };
 
+    // 🆕 2026-07-04 (Khushi) — 📲 SEND VIA WHATSAPP (THIS DEVICE): when the auto
+    // Cloud-API WhatsApp isn't reaching guests, staff tap this to open the
+    // door phone's OWN WhatsApp (SIM) with the guest's number + the SAME wallet
+    // message pre-filled, then hit SEND. Bypasses the Cloud API + 24h window
+    // entirely. Fail-open: no valid phone → tell staff to use SHOW QR instead.
+    const sendViaDevice = () => {
+      const synthetic: HodBooking = {
+        id: done.ref,
+        ref: done.ref,
+        name: name || "Guest",
+        phone: done.phone,
+        eventId: eventId || "",
+        eventTitle: eventTitle || "Tonight at H.O.D",
+        tier: "",
+        type: kind === "guestlist" ? "stag" : "cover",
+        total: Math.max(0, Math.round(Number(done.coverAmount) || 0)),
+        guests: Math.max(1, guests),
+        date: TODAY_STR(),
+        paymentId: Number(done.coverAmount) > 0 ? `pay_walkin_${done.ref}` : "",
+        isWalkIn: true,
+        _isGuestList: kind === "guestlist",
+      } as any;
+      const text = buildBookingWhatsAppText(synthetic, walletUrl);
+      const ok = openWhatsAppOnDevice(done.phone, text);
+      setActionMsg(ok
+        ? "📲 Opening WhatsApp on THIS device — confirm the guest chat and tap SEND."
+        : "⚠ No valid phone on file — use 📷 SHOW QR instead.");
+    };
+
     // 🆕 2026-06-02 (Khushi) — the wallet is ALREADY created + activated in
     // submit() (cover credited, ₹0 minted for guest list, table linked, QR/
     // WhatsApp fired). This screen just confirms + offers RESEND / QR / NEXT.
@@ -7242,6 +7271,7 @@ function UnifiedWalkInModal({
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
               <button onClick={sendMenu}     style={_actionBtn("#23A094")}>📲 RESEND WALLET</button>
               <button onClick={showMenuQr}   style={_actionBtn("#FFD700")}>📷 SHOW QR</button>
+              <button onClick={sendViaDevice} style={{ ..._actionBtn("#25D366"), gridColumn: "1 / span 2" }}>📲 SEND VIA WHATSAPP (THIS DEVICE)</button>
               <button onClick={resetForNext} style={{ ..._actionBtn("#FF90E8"), gridColumn: "1 / span 2" }}>+ NEXT WALK-IN</button>
             </div>
 

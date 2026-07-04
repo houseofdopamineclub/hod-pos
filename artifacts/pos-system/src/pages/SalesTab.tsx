@@ -16,6 +16,7 @@ import { getOperationalNightStr } from "@/lib/utils-pos";
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
 import {
   getVenueSalesCached, fetchVenueRange, buildSalesTickets,
+  buildRunningTickets, buildAccountSummary,
   type VenueSalesResult, type VenueSales, type PaymentMix,
 } from "@/lib/venue-sales";
 import { resetTonightData, sha256, isHodItemTobacco, type ResetTonightReport } from "@/lib/firestore-hod";
@@ -146,6 +147,17 @@ export default function SalesTab() {
   const [ticketBusy, setTicketBusy] = useState(false);
   const [itemBusy, setItemBusy] = useState(false);
   const [itemCat, setItemCat] = useState<ItemCat>("all");
+  // 🆕 2026-07-04 (Khushi) — DETAILED-SALES RECONCILE bridge. On-demand (button)
+  // so idle Boss Mode pays ZERO reads; when tapped it fetches the loaded range
+  // ONCE and computes the EXACT same Account Summary the Detailed Sales report
+  // shows (buildSalesTickets + buildRunningTickets + buildAccountSummary), so the
+  // anchor figures tie to that report to the rupee. Display-only.
+  const [reconBusy, setReconBusy] = useState(false);
+  const [showRecon, setShowRecon] = useState(false); // breakdown panel open (opened by the "+" under Net/Gross)
+  const [recon, setRecon] = useState<null | {
+    net: number; total: number; discount: number;
+    closedNet: number; closedTotal: number;
+  }>(null);
   // norm-name → menu info, for classifying stored round items whose t/alc tags
   // are missing (old rows). Fail-open: unknown name → billing defaults.
   const menuInfo = useMemo(() => {
@@ -204,7 +216,7 @@ export default function SalesTab() {
     autoLoaded.current = true; // any load (auto, manual, or refresh) cancels the pending auto-load fallback
     let s = start, e = end;
     if (s > e) { const t = s; s = e; e = t; setStart(s); setEnd(e); }
-    setLoading(true); setErr("");
+    setLoading(true); setErr(""); setRecon(null); setShowRecon(false); // a new range invalidates the reconcile bridge
     try {
       const res = await getVenueSalesCached(s, e, today, foodNames);
       setResult(res);
@@ -379,6 +391,34 @@ export default function SalesTab() {
     }
   };
 
+  // 🆕 2026-07-04 (Khushi) — DETAILED-SALES RECONCILE: compute the EXACT numbers
+  // the Detailed Sales report shows for the loaded range (its own pipeline), so
+  // the Net / Gross bridges below tie to that report to the rupee. One-shot fetch
+  // of the LOADED bounds only, on tap — idle Boss Mode pays zero reads.
+  const loadReconcile = async () => {
+    if (reconBusy) return;
+    const b = loadedBounds;
+    if (!b) return;
+    setReconBusy(true); setErr("");
+    try {
+      const raw = await fetchVenueRange(b.s, b.e);
+      const closedT = buildSalesTickets(raw);
+      const runningT = buildRunningTickets(raw);
+      const closed = buildAccountSummary(closedT, foodNames);
+      const cons = buildAccountSummary([...closedT, ...runningT], foodNames);
+      setRecon({
+        net: cons.netSales, total: cons.total, discount: cons.discount,
+        closedNet: closed.netSales, closedTotal: closed.total,
+      });
+    } catch {
+      setErr("Could not build the reconciliation. Please try again.");
+    } finally {
+      setReconBusy(false);
+    }
+  };
+  // Open the breakdown panel from the "+" under a tile; fetch once if not cached.
+  const openRecon = () => { setShowRecon(true); if (!recon && !reconBusy) loadReconcile(); };
+
   // ── 🆕 2026-07-03 (Khushi) — ITEM-WISE SALES REPORT (Digitory "MenuItem
   // Report" columns), downloadable per category (ALL / FOOD / LIQUOR / NAB /
   // SMOKES) for any date range (Today / This Month / Last Month presets).
@@ -495,11 +535,12 @@ export default function SalesTab() {
       {label}
     </button>
   );
-  const Tile = ({ label, value, accent, sub }: { label: string; value: string; accent?: string; sub?: string }) => (
+  const Tile = ({ label, value, accent, sub, footer }: { label: string; value: string; accent?: string; sub?: string; footer?: React.ReactNode }) => (
     <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, minWidth: 0 }}>
       <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey }}>{label}</div>
       <div style={{ fontSize: 26, fontWeight: 900, fontFamily: NUM_FONT, color: accent || C.ink, marginTop: 6, lineHeight: 1.1, wordBreak: "break-word" }}>{value}</div>
       {sub ? <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 3 }}>{sub}</div> : null}
+      {footer ?? null}
     </div>
   );
 
@@ -624,8 +665,10 @@ export default function SalesTab() {
           {/* TILES */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12, marginBottom: 20 }}>
             <Tile label="Net Sales" value={inr(t.netSales)} accent={C.accent}
-              sub={`Tables ${inr(t.tableNet)} · Bar ${inr(t.barNet)}${t.openNet > 0 ? ` · ⏳ incl ${inr(Math.round(t.openNet))} still RUNNING (${t.openOrders} open table${t.openOrders === 1 ? "" : "s"}, not settled yet)` : ""}`} />
-            <Tile label="Gross Sales" value={inr(t.grossSales)} sub={`incl. SC + tax${t.openGross > 0 ? ` · ⏳ incl ${inr(Math.round(t.openGross))} still RUNNING` : ""}`} />
+              sub={`Tables ${inr(t.tableNet)} · Bar ${inr(t.barNet)}${t.openNet > 0 ? ` · ⏳ incl ${inr(Math.round(t.openNet))} still RUNNING (${t.openOrders} open table${t.openOrders === 1 ? "" : "s"}, not settled yet)` : ""}`}
+              footer={<ReconPlus busy={reconBusy && !recon} onClick={openRecon} />} />
+            <Tile label="Gross Sales" value={inr(t.grossSales)} sub={`incl. SC + tax${t.openGross > 0 ? ` · ⏳ incl ${inr(Math.round(t.openGross))} still RUNNING` : ""}`}
+              footer={<ReconPlus busy={reconBusy && !recon} onClick={openRecon} />} />
             <Tile label="Total Orders" value={String(t.orders)} />
             <Tile label="Total Guests" value={String(t.guests)} />
             <Tile label="Cover Charges at Door" value={inr(t.coverChargesAtDoor)} />
@@ -656,6 +699,64 @@ export default function SalesTab() {
             <Tile label="Food / Drink" value={`${inr(t.foodSales)} / ${inr(t.drinkSales)}`} />
           </div>
 
+          {/* 🆕 2026-07-04 (Khushi) — RECONCILE TO DETAILED SALES. Her ask: show a
+              "+" breakdown under Net Sales AND Gross Sales that ties down to the
+              Detailed Sales report's Net / Total, so it's obvious where the extra
+              money comes from (comps / NC / how running & settled tabs are counted).
+              On-demand button → zero reads until tapped; anchor figures are computed
+              with the Detailed report's OWN pipeline so they match to the rupee.
+              Each line is real; the last "+" line balances the equation exactly.
+              NOTHING here changes any existing number or the Detailed report. */}
+          {showRecon ? (
+          <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, marginBottom: 20 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+              <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>🔎 Why is this different from Detailed Sales?</div>
+              <div style={{ display: "flex", gap: 8 }}>
+                {recon ? (
+                  <button onClick={loadReconcile} disabled={reconBusy}
+                    style={{ padding: "8px 12px", borderRadius: 10, border: `2px solid ${C.ink}`, background: reconBusy ? C.bg : C.card, color: reconBusy ? C.grey : C.ink, fontWeight: 900, fontSize: 12, letterSpacing: 0.4, textTransform: "uppercase", cursor: reconBusy ? "wait" : "pointer", boxShadow: SHADOW_SM, whiteSpace: "nowrap" }}>
+                    {reconBusy ? "…" : "↻ Refresh"}
+                  </button>
+                ) : null}
+                <button onClick={() => setShowRecon(false)}
+                  style={{ padding: "8px 12px", borderRadius: 10, border: `2px solid ${C.ink}`, background: C.ink, color: "#fff", fontWeight: 900, fontSize: 12, letterSpacing: 0.4, textTransform: "uppercase", cursor: "pointer", boxShadow: SHADOW_SM, whiteSpace: "nowrap" }}>
+                  ✕ Hide
+                </button>
+              </div>
+            </div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginTop: 6 }}>
+              This Venue Sales tab counts every tab the moment it's ordered (accrual). The Detailed Sales report counts only settled &amp; running checks and leaves out comps &amp; NC staff tabs. Below is exactly where the extra ₹ comes from — nothing here changes any number.
+            </div>
+            {reconBusy && !recon ? (
+              <div style={{ padding: "20px 0", textAlign: "center", color: C.grey, fontWeight: 800, fontSize: 13 }}>Building breakdown…</div>
+            ) : recon ? (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 18, marginTop: 14 }}>
+                {/* NET */}
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 900, textTransform: "uppercase", color: C.grey, marginBottom: 2 }}>Net Sales</div>
+                  <BridgeLine label="Detailed Sales — Net (consolidated)" value={recon.net} anchor />
+                  <BridgeLine additive label="Comp tables (Detailed leaves out)" value={t.compNet} />
+                  <BridgeLine additive label="NC staff tabs (Detailed leaves out)" value={t.ncBillDueNet} />
+                  <BridgeLine additive label="Settled bills counted differently" value={t.settledNet - recon.closedNet} />
+                  <BridgeLine additive label="Open tables — counted differently (live vs report)" value={t.netSales - recon.net - t.compNet - t.ncBillDueNet - (t.settledNet - recon.closedNet)} />
+                  <BridgeLine eq label="Venue Sales — Net (this tab)" value={t.netSales} strong />
+                  <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 6 }}>Detailed Net already has the {inr(recon.discount)} discount removed.</div>
+                </div>
+                {/* GROSS */}
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 900, textTransform: "uppercase", color: C.grey, marginBottom: 2 }}>Gross Sales</div>
+                  <BridgeLine label="Detailed Sales — Total (consolidated)" value={recon.total} anchor />
+                  <BridgeLine additive label="Comp tables (Detailed leaves out)" value={t.compGross} />
+                  <BridgeLine additive label="NC staff tabs (Detailed leaves out)" value={t.ncBillDueBilled} />
+                  <BridgeLine additive label="Settled bills counted differently" value={t.settledTotal - recon.closedTotal} />
+                  <BridgeLine additive label="Open tables — counted differently (live vs report)" value={t.grossSales - recon.total - t.compGross - t.ncBillDueBilled - (t.settledTotal - recon.closedTotal)} />
+                  <BridgeLine eq label="Venue Sales — Gross (this tab)" value={t.grossSales} strong />
+                </div>
+              </div>
+            ) : null}
+          </div>
+          ) : null}
+
           {/* 🆕 2026-07-03 (Khushi) — SETTLED BILLS strip: the SAME numbers the
               downloadable Sales Report / Account Summary shows (settled bills
               only; running tables, NC tabs & comp bills excluded). Computed from
@@ -680,6 +781,84 @@ export default function SalesTab() {
               ))}
             </div>
           </div>
+
+          {/* 🆕 2026-07-04 (Khushi) — RECONCILIATION panel: bridges the accrual NET
+              (all sales tonight) down to the settled TOTAL COLLECTED, showing the
+              exact rupee split of the gap (running + comp + NC bill-due + unprinted
+              bar tabs). Adds up to settledNet by construction: the "unprinted bar"
+              line is the remainder so the bridge always balances. Display-only. */}
+          {(() => {
+            const accrualNet = Math.round(t.netSales);
+            const running = Math.round(t.openNet);
+            const compNet = Math.round(t.compNet);
+            const ncBillDue = Math.round(t.ncBillDueNet);
+            const settledNet = Math.round(t.settledNet);
+            const barUnprinted = accrualNet - running - compNet - ncBillDue - settledNet; // remainder → always balances
+            const scGst = Math.round(t.settledTotal) - settledNet;
+            const totalCollected = Math.round(t.settledTotal);
+            // 🆕 2026-07-04 (Khushi) — "if EVERY bar tab is a printed bill (KOT+BILL)"
+            // view: fold the unbilled-bar remainder back into settled. Still leaves
+            // out running tables, comps (₹0) and NC bill-due (owed later). Both bases:
+            // compGross uses the SAME subtotal+SC+tax basis grossSales added for comp
+            // tables (venue-sales out.compGross), so it cancels exactly — NOT compBills.value.
+            const allBilledNet = accrualNet - running - compNet - ncBillDue; // = settledNet + barUnprinted
+            const allBilledGross = Math.round(t.grossSales) - Math.round(t.openGross) - Math.round(t.compGross) - Math.round(t.ncBillDueBilled);
+            const rows: { l: string; v: number; sign: "" | "−" | "+" | "="; strong?: boolean; c?: string }[] = [
+              { l: "Accrual NET — everything sold", v: accrualNet, sign: "", strong: true, c: C.ink },
+              { l: "Tables still running (not billed yet)", v: running, sign: "−", c: "#B45309" },
+              { l: "Table comp bills (₹0 collected)", v: compNet, sign: "−", c: "#B45309" },
+              { l: "NC bill-due (tonight's rounds, paid later)", v: ncBillDue, sign: "−", c: "#B45309" },
+              { l: "Bar tabs not closed as a printed bill (+ adjustments)", v: Math.abs(barUnprinted), sign: barUnprinted >= 0 ? "−" : "+", c: "#B45309" },
+              { l: "Settled NET (closed bills)", v: settledNet, sign: "=", strong: true, c: C.accent },
+              { l: "Service charge + GST on closed bills", v: scGst, sign: "+", c: C.ink },
+              { l: "TOTAL COLLECTED", v: totalCollected, sign: "=", strong: true, c: C.accent },
+            ];
+            return (
+              <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, marginBottom: 20 }}>
+                <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>🧮 Reconciliation — Accrual → Collected</div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 12 }}>
+                  Exactly why the top NET is bigger than what you collected. Each line is real rupees for the selected range. "Unprinted bar tabs" = money spent from wallets with no final bar bill printed; it also absorbs small rounding.
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {rows.map((x) => (
+                    <div key={x.l} style={{
+                      display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12,
+                      padding: "8px 12px", borderRadius: 10,
+                      background: x.sign === "=" ? "rgba(0,0,0,0.04)" : "transparent",
+                      border: x.sign === "=" ? `2px solid ${C.ink}` : `1px dashed ${C.grey}`,
+                    }}>
+                      <div style={{ fontSize: x.strong ? 13 : 12, fontWeight: x.strong ? 900 : 700, color: x.c || C.ink, minWidth: 0 }}>
+                        <span style={{ display: "inline-block", width: 16, color: C.grey }}>{x.sign}</span>{x.l}
+                      </div>
+                      <div style={{ fontSize: x.strong ? 20 : 16, fontWeight: 900, fontFamily: NUM_FONT, color: x.c || C.ink, whiteSpace: "nowrap" }}>
+                        {x.sign === "−" ? "−" : x.sign === "+" ? "+" : ""}{inr(Math.abs(x.v))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div style={{ marginTop: 12, background: "rgba(16,185,129,0.08)", border: `2px solid ${C.accent}`, borderRadius: 12, padding: 14 }}>
+                  <div style={{ fontSize: 12, fontWeight: 900, letterSpacing: 0.4, textTransform: "uppercase", color: C.accent }}>✅ If every bar tab is a printed bill (KOT + BILL)</div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 10 }}>
+                    Counts the "bar tabs not closed" line as settled too. Still leaves OUT running tables (not done), comp bills (₹0), and NC bill-due (paid later).
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12 }}>
+                    {[
+                      { l: "NET", v: allBilledNet },
+                      { l: "GROSS (collected)", v: allBilledGross },
+                    ].map((x) => (
+                      <div key={x.l} style={{ border: `2px solid ${C.accent}`, borderRadius: 10, padding: "10px 12px", background: C.card }}>
+                        <div style={{ fontSize: 10, fontWeight: 900, letterSpacing: 0.5, textTransform: "uppercase", color: C.grey }}>{x.l}</div>
+                        <div style={{ fontSize: 22, fontWeight: 900, fontFamily: NUM_FONT, color: C.accent, marginTop: 4, lineHeight: 1.1, wordBreak: "break-word" }}>{inr(x.v)}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 10 }}>
+                  For the exact per-bill comp &amp; NC lines, open <b>📊 Detailed Sales</b>.
+                </div>
+              </div>
+            );
+          })()}
 
           {/* CHARTS */}
           <div style={{ display: "grid", gridTemplateColumns: trendData.length > 1 ? "minmax(0,1fr) minmax(0,1.4fr)" : "minmax(0,1fr)", gap: 16, marginBottom: 20 }}>
@@ -1183,6 +1362,49 @@ function NcDashboard({
           />
         )}
       </Section>
+    </div>
+  );
+}
+
+// 🆕 2026-07-04 (Khushi) — the "+" affordance shown right under the Net & Gross
+// tile numbers. Tapping it opens the reconcile breakdown that ties the tile down
+// to the Detailed Sales report. On-demand (no reads until tapped).
+function ReconPlus({ onClick, busy }: { onClick: () => void; busy?: boolean }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={busy}
+      style={{
+        marginTop: 8, padding: "5px 10px", borderRadius: 8, border: `2px solid ${C.ink}`,
+        background: busy ? C.bg : C.accent, color: busy ? C.grey : "#fff",
+        fontWeight: 900, fontSize: 11, letterSpacing: 0.3, cursor: busy ? "wait" : "pointer",
+        boxShadow: SHADOW_SM, whiteSpace: "nowrap", lineHeight: 1.1,
+      }}
+    >
+      {busy ? "…" : "＋ why more than Detailed Sales?"}
+    </button>
+  );
+}
+
+// 🆕 2026-07-04 (Khushi) — one line of the Detailed-Sales reconcile bridge.
+// `anchor` = the Detailed figure the bridge starts from (teal); `additive` = a
+// "+"/"−" delta line (sign follows the value); `eq`/`strong` = the "=" total.
+function BridgeLine({ label, value, additive, anchor, eq, strong }: {
+  label: string; value: number; additive?: boolean; anchor?: boolean; eq?: boolean; strong?: boolean;
+}) {
+  const sign = eq ? "=" : additive ? (value < 0 ? "−" : "+") : "";
+  const shown = additive ? inr(Math.abs(value)) : inr(value);
+  const col = anchor || eq ? C.accent : C.ink;
+  return (
+    <div style={{
+      display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12,
+      padding: "7px 0", borderTop: strong ? `2px solid ${C.ink}` : "1px solid #E5E5E5",
+    }}>
+      <div style={{ fontSize: 13, fontWeight: strong ? 900 : 700, color: col }}>
+        <span style={{ display: "inline-block", width: 16, fontWeight: 900, color: C.grey }}>{sign}</span>
+        {label}
+      </div>
+      <div style={{ fontSize: strong ? 15 : 13, fontWeight: strong ? 900 : 800, fontFamily: NUM_FONT, whiteSpace: "nowrap", color: col }}>{shown}</div>
     </div>
   );
 }
