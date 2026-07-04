@@ -9,6 +9,7 @@ import type { StaffMember, MenuOverride, StaffRole } from "@/lib/types";
 import {
   subscribeToMenuOverrides, setMenuOverride, menuOverrideKey,
   upsertStaffMember, updateStaffMember, deleteStaffMember,
+  healOwnerStaffDoc, type OwnerHealStatus,
   logAudit,
   subscribeToEdcDefaultVendor, setEdcDefaultVendor, type EdcDefaultVendor,
 } from "@/lib/firestore";
@@ -148,6 +149,220 @@ function ManagerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; 
             <>
               <div className="text-xs font-semibold mb-2" style={{ color: "#444" }}>
                 This changes the Manager PIN on EVERY tablet (discounts, voids, NC, resets…). A WhatsApp code is required to confirm.
+              </div>
+              <div className="flex gap-2 flex-wrap items-center">
+                <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} placeholder="New 4-digit PIN"
+                  value={p1} onChange={(e) => setP1(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  className="px-3 py-2 text-sm w-40 font-mono" style={inp} />
+                <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} placeholder="Repeat new PIN"
+                  value={p2} onChange={(e) => setP2(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  className="px-3 py-2 text-sm w-40 font-mono" style={inp} />
+                <button onClick={startOtp} disabled={busy}
+                  className="px-4 py-2 text-sm font-black uppercase"
+                  style={{ background: busy ? "#ccc" : "#23A094", color: "#fff", border: "2px solid #000", boxShadow: "3px 3px 0px #000", cursor: busy ? "wait" : "pointer" }}>
+                  {busy ? "Sending…" : "Send WhatsApp Code"}
+                </button>
+                <button onClick={() => { setOpen(false); setP1(""); setP2(""); resetFlow(); }} disabled={busy}
+                  className="px-3 py-2 text-xs font-black uppercase"
+                  style={{ background: "#F4F4F0", color: "#000", border: "2px solid #000", cursor: "pointer" }}>
+                  Cancel
+                </button>
+              </div>
+            </>
+          )}
+          {stage === "otp" && (
+            <>
+              {msg && <div className="text-xs font-bold mb-2" style={{ color: "#23A094" }}>{msg}</div>}
+              <div className="flex gap-2 flex-wrap items-center">
+                <input inputMode="numeric" pattern="[0-9]*" maxLength={6} placeholder="6-digit WhatsApp code"
+                  value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  className="px-3 py-2 text-sm w-48 font-mono tracking-widest" style={inp} />
+                <button onClick={confirmOtp} disabled={busy}
+                  className="px-4 py-2 text-sm font-black uppercase"
+                  style={{ background: busy ? "#ccc" : "#FF90E8", color: "#000", border: "2px solid #000", boxShadow: "3px 3px 0px #000", cursor: busy ? "wait" : "pointer" }}>
+                  {busy ? "Verifying…" : "Confirm & Change PIN"}
+                </button>
+                <button onClick={() => { resetFlow(); setMsg(""); }} disabled={busy}
+                  className="px-3 py-2 text-xs font-black uppercase"
+                  style={{ background: "#F4F4F0", color: "#000", border: "2px solid #000", cursor: "pointer" }}>
+                  Cancel
+                </button>
+              </div>
+            </>
+          )}
+          {err && <div className="text-xs font-bold mt-2" style={{ color: "#FF5733" }}>{err}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// 🆕 2026-07-04 (Khushi) — ROTATING BOSS / OWNER PIN, owner card (Staff tab).
+// The Boss-Mode login PIN was the hard-coded OWNER111 seed pin (0000) in
+// staff-context FALLBACK_STAFF. posStaff FIELD-MERGES over that seed
+// (Firestore wins), so writing posStaff/OWNER111 {pin} rotates the Boss
+// login on every ONLINE tablet instantly (live subscribeToStaff listener).
+// Same strict WhatsApp-OTP gate as the Manager PIN card: no OTP → no change,
+// old PIN keeps working (fail-open). NOTE (accepted tradeoff, same as the
+// whole roster): a tablet whose Firestore roster never loads falls back to
+// the in-app seed (0000) — identical to every other seeded staff PIN.
+// ════════════════════════════════════════════════════════════════════════
+const OWNER_PIN_OTP_KEY = "owner-pin-change";
+const OWNER_STAFF_ID = "OWNER111";
+function OwnerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; ownerId: string; ownerRole: StaffRole }) {
+  const { allStaff } = useStaff();
+  const [open, setOpen] = useState(false);
+  const [p1, setP1] = useState("");
+  const [p2, setP2] = useState("");
+  const [stage, setStage] = useState<"pin" | "otp">("pin");
+  const [otpId, setOtpId] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [msg, setMsg] = useState("");
+
+  const ownerRow = allStaff.find((s) => s.id === OWNER_STAFF_ID);
+  const isDefault = (ownerRow?.pin || "0000") === "0000";
+
+  // 🩹 SELF-HEAL + STATUS (live bug 2026-07-04): an earlier rotation wrote a
+  // {pin}-only posStaff/OWNER111 doc; subscribeToStaff orderBy("name")
+  // excludes docs missing `name`, so no tablet ever saw the new PIN and seed
+  // 0000 kept logging in. healOwnerStaffDoc (awaits authReady — a pre-auth
+  // read silently failed before) patches name/role/active in; it ALSO runs at
+  // app boot via StaffProvider. Here we additionally surface the cloud truth
+  // on the card so "did my change actually take?" is answerable at a glance.
+  const [cloudStatus, setCloudStatus] = useState<OwnerHealStatus | "checking">("checking");
+  useEffect(() => {
+    let cancelled = false;
+    healOwnerStaffDoc(OWNER_STAFF_ID)
+      .then((st) => { if (!cancelled) setCloudStatus(st); })
+      .catch(() => { if (!cancelled) setCloudStatus("error"); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const inp: React.CSSProperties = {
+    background: "#F4F4F0", border: "2px solid #000", color: "#000",
+    borderRadius: 8, outline: "none",
+  };
+
+  const resetFlow = () => { setStage("pin"); setOtpId(null); setCode(""); setErr(""); };
+
+  const startOtp = async () => {
+    setErr(""); setMsg("");
+    if (!/^\d{4}$/.test(p1)) { setErr("New PIN must be exactly 4 digits."); return; }
+    if (p1 !== p2) { setErr("The two PINs don't match."); return; }
+    if (p1 === "0000") { setErr("0000 is the old default — pick a different PIN."); return; }
+    // Boss login is PIN-ONLY, so the owner PIN must not collide with ANY other
+    // staff PIN (a clash would log the boss tile in as that staffer instead).
+    const clash = allStaff.find((s) => s.id !== OWNER_STAFF_ID && s.active !== false && s.pin === p1);
+    if (clash) { setErr(`That PIN is already used by ${clash.name} (${clash.id || "?"}) — pick another.`); return; }
+    setBusy(true);
+    try {
+      const res = await getManagerDiscountOtp({ by: ownerName, tableId: OWNER_PIN_OTP_KEY });
+      if (!res.ok || !res.otpId) {
+        setErr("⚠ Couldn't send the WhatsApp code — check network and try again. PIN NOT changed.");
+        return;
+      }
+      setOtpId(res.otpId);
+      setStage("otp");
+      setMsg(res.sentTo > 0
+        ? `📲 Code sent to ${res.sentTo} manager phone${res.sentTo > 1 ? "s" : ""} on WhatsApp.`
+        : "📲 Code sent — check the manager WhatsApp.");
+    } finally { setBusy(false); }
+  };
+
+  const confirmOtp = async () => {
+    setErr("");
+    if (!otpId) { resetFlow(); return; }
+    const c = code.trim();
+    if (c.length < 4) { setErr("Enter the code from WhatsApp."); return; }
+    setBusy(true);
+    try {
+      const okv = await verifyManagerDiscountOtp(otpId, c);
+      if (!okv) { setErr("❌ Wrong or expired code. PIN NOT changed — tap CANCEL to start over, or re-enter the code."); setCode(""); return; }
+      // Final collision recheck against the LIVE roster right before the write
+      // (a staff PIN could have changed while the OTP was in flight).
+      const lateClash = allStaff.find((s) => s.id !== OWNER_STAFF_ID && s.active !== false && s.pin === p1);
+      if (lateClash) { setErr(`⚠ That PIN is now used by ${lateClash.name} — PIN NOT changed. Pick another.`); resetFlow(); return; }
+      // ⚠ MUST include `name` — subscribeToStaff orders by name and Firestore
+      // orderBy SILENTLY EXCLUDES docs missing that field. A {pin}-only doc is
+      // invisible to every tablet's roster listener → seed 0000 keeps working
+      // (live bug 2026-07-04). role/active included so the doc stands alone.
+      await updateStaffMember(OWNER_STAFF_ID, {
+        pin: p1,
+        name: ownerRow?.name || "Owner",
+        role: ownerRow?.role || "admin",
+        active: true,
+      });
+      clearManagerDiscountOtp(OWNER_PIN_OTP_KEY);
+      try {
+        await logAudit({
+          action: "owner_pin_rotated",
+          staffId: ownerId, staffName: ownerName, staffRole: ownerRole,
+          details: { otpVerified: true },
+        });
+      } catch { /* audit is best-effort — the rotation itself succeeded */ }
+      setMsg("✅ BOSS PIN CHANGED — every online tablet uses the new PIN immediately. Don't forget it: this is the Boss-Mode login.");
+      setCloudStatus("ok"); // the write just landed with name/role/active included
+      setOpen(false); setP1(""); setP2(""); resetFlow();
+    } catch (e) {
+      setErr(`⚠ Couldn't save the new PIN — ${e instanceof Error ? e.message : "write failed"}. The OLD PIN is still active.`);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="mb-4 p-4" style={{ background: "#fff", border: "2px solid #000", boxShadow: "4px 4px 0px #000" }}>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div>
+          <h3 className="text-sm font-black uppercase">🗝 Boss / Owner PIN</h3>
+          <div className="text-xs font-semibold mt-1" style={{ color: "#444" }}>
+            {isDefault
+              ? "Default PIN (0000) — anyone who knows it can open Boss Mode. Change it."
+              : "Custom Boss PIN active (Boss-Mode login on every tablet)."}
+          </div>
+          {/* 🩹 Cloud-truth line (2026-07-04 live bug) — shows whether a rotated
+              PIN is actually saved AND visible to the tablets' staff list. */}
+          <div className="text-[11px] font-bold mt-1" style={{
+            color: cloudStatus === "ok" || cloudStatus === "healed" ? "#23A094"
+              : cloudStatus === "checking" ? "#777" : "#B54708",
+          }}>
+            {cloudStatus === "checking" && "Checking saved PIN record…"}
+            {cloudStatus === "ok" && "✓ Custom PIN saved & active on all online tablets."}
+            {cloudStatus === "healed" && "✓ Repaired an incomplete PIN record — your changed PIN is now active on all online tablets (0000 no longer works)."}
+            {cloudStatus === "missing" && "No custom PIN saved yet — the default 0000 is still the Boss PIN."}
+            {cloudStatus === "error" && "⚠ Couldn't check the saved PIN record (network) — will retry next time this page opens."}
+          </div>
+          {/* 🚨 2026-07-05 live bug — a seeded "Admin" staff row ALSO had PIN
+              0000, so 0000 kept opening Boss Mode even after the Owner PIN was
+              rotated & saved. Surface ANY other active staffer holding 0000 so
+              a leftover backdoor row is impossible to miss. */}
+          {(() => {
+            const other0000 = allStaff.filter((s) => s.active && s.pin === "0000" && s.id !== OWNER_STAFF_ID);
+            if (other0000.length === 0) return null;
+            return (
+              <div className="text-[11px] font-black mt-1" style={{ color: "#DC2626" }}>
+                🚨 {other0000.map((s) => s.name || s.id).join(", ")} also has PIN 0000 and can open admin screens — turn that staffer OFF in the list below (Active toggle) to fully block 0000.
+              </div>
+            );
+          })()}
+        </div>
+        {!open && (
+          <button onClick={() => { setOpen(true); setMsg(""); setErr(""); }}
+            className="px-4 py-2 text-sm font-black uppercase"
+            style={{ background: "#F2C744", color: "#000", border: "2px solid #000", boxShadow: "3px 3px 0px #000", cursor: "pointer" }}>
+            Change PIN
+          </button>
+        )}
+      </div>
+      {msg && !open && <div className="text-xs font-bold mt-2" style={{ color: "#23A094" }}>{msg}</div>}
+
+      {open && (
+        <div className="mt-3 pt-3" style={{ borderTop: "2px dashed #000" }}>
+          {stage === "pin" && (
+            <>
+              <div className="text-xs font-semibold mb-2" style={{ color: "#444" }}>
+                This changes the Boss-Mode LOGIN PIN on every tablet. A WhatsApp code is required to confirm.
               </div>
               <div className="flex gap-2 flex-wrap items-center">
                 <input type="password" inputMode="numeric" pattern="[0-9]*" maxLength={4} placeholder="New 4-digit PIN"
@@ -518,7 +733,7 @@ export default function AdminPage() {
     setStaffMsg("");
     const name = editStaff.name.trim();
     if (!name) { setStaffMsg("❌ ENTER NAME"); return; }
-    const newPin = (editStaff.pin || "").trim();
+    const newPin = editStaff.id === OWNER_STAFF_ID ? "" : (editStaff.pin || "").trim();
     if (newPin && newPin.length !== 5) { setStaffMsg("❌ PIN MUST BE 5 DIGITS (OR LEAVE BLANK TO KEEP)"); return; }
     const role = editStaff.role;
     const roles = buildRoles(role, editStaff.roles || []);
@@ -707,11 +922,18 @@ export default function AdminPage() {
         {tab === "staff" && (
           <div>
             {hasRole("admin") && currentStaff && (
-              <ManagerPinCard
-                ownerName={currentStaff.name}
-                ownerId={currentStaff.id || ""}
-                ownerRole={currentStaff.role}
-              />
+              <>
+                <OwnerPinCard
+                  ownerName={currentStaff.name}
+                  ownerId={currentStaff.id || ""}
+                  ownerRole={currentStaff.role}
+                />
+                <ManagerPinCard
+                  ownerName={currentStaff.name}
+                  ownerId={currentStaff.id || ""}
+                  ownerRole={currentStaff.role}
+                />
+              </>
             )}
             {hasRole("admin") && (
               <div className="mb-4 p-4" style={{ background: "#fff", border: "2px dashed #F2C744" }}>
@@ -854,7 +1076,10 @@ export default function AdminPage() {
                           className="text-xs px-2 py-1 font-bold"
                           style={{ background: "#FFFBEB", color: "#000", border: "2px solid #F2C744", boxShadow: SHADOW_SM }}>Edit</button>
                       )}
-                      {(hasRole("admin") || !isEffectivelyElevated(s)) && (
+                      {/* 🆕 2026-07-04 — never allow deactivating the OWNER row:
+                          login() requires active, so toggling it off would kill the
+                          Boss-Mode PIN on every tablet (delete is already blocked). */}
+                      {(hasRole("admin") || !isEffectivelyElevated(s)) && s.id !== OWNER_STAFF_ID && (
                         <button onClick={() => s.id && updateStaffMember(s.id, { active: !s.active })}
                           className="text-xs px-2 py-1 font-bold"
                           style={{ background: s.active ? "#E8FFF5" : "#FFF0EE", color: s.active ? "#23A094" : "#FF5733", border: `2px solid ${s.active ? "#23A094" : "#FF5733"}`, boxShadow: SHADOW_SM }}>
@@ -926,9 +1151,20 @@ export default function AdminPage() {
                         </div>
                       );
                     })()}
-                    <input placeholder="New 5-digit PIN (leave blank to keep)" value={editStaff.pin} inputMode="numeric"
-                      onChange={(e) => setEditStaff(p => p && ({...p, pin: e.target.value.replace(/\D/g, "").slice(0,5)}))} maxLength={5}
-                      className="w-full px-3 py-2 text-sm font-mono" style={inpStyle} />
+                    {/* 🆕 2026-07-04 — the Boss/Owner PIN can ONLY be changed via the
+                        OTP-gated 🗝 card at the top of the Staff tab; this plain edit
+                        path would bypass the WhatsApp verification (also it enforces
+                        5 digits while the Boss login PIN is 4). handleSaveEdit strips
+                        the pin for OWNER111 as a second guard. */}
+                    {editStaff.id === OWNER_STAFF_ID ? (
+                      <div className="text-[11px] font-bold px-3 py-2" style={{ background: "#FFFBEB", color: "#856404", border: "2px solid #F2C744" }}>
+                        🗝 The Boss PIN is changed from the "Boss / Owner PIN" card at the top of this tab (WhatsApp code required).
+                      </div>
+                    ) : (
+                      <input placeholder="New 5-digit PIN (leave blank to keep)" value={editStaff.pin} inputMode="numeric"
+                        onChange={(e) => setEditStaff(p => p && ({...p, pin: e.target.value.replace(/\D/g, "").slice(0,5)}))} maxLength={5}
+                        className="w-full px-3 py-2 text-sm font-mono" style={inpStyle} />
+                    )}
                     <select value={editStaff.role} onChange={(e) => setEditStaff(p => { if (!p) return p; const next = e.target.value as StaffRole; return {...p, role: next, roles: (p.roles || []).filter(r => r !== next && r !== p.role)}; })}
                       className="w-full px-3 py-2 text-sm font-semibold" style={inpStyle}>
                       {roleChoices.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}

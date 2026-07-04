@@ -738,7 +738,10 @@ export default function SalesTab() {
                   <BridgeLine additive label="Comp tables (Detailed leaves out)" value={t.compNet} />
                   <BridgeLine additive label="NC staff tabs (Detailed leaves out)" value={t.ncBillDueNet} />
                   <BridgeLine additive label="Settled bills counted differently" value={t.settledNet - recon.closedNet} />
-                  <BridgeLine additive label="Open tables — counted differently (live vs report)" value={t.netSales - recon.net - t.compNet - t.ncBillDueNet - (t.settledNet - recon.closedNet)} />
+                  <BridgeLine additive label="Open tables — extra not already in Detailed" value={t.netSales - recon.net - t.compNet - t.ncBillDueNet - (t.settledNet - recon.closedNet)} />
+                  <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 6, lineHeight: 1.45 }}>
+                    ℹ️ This is NOT the full value of your open tables. Your live floor has {inr(Math.round(t.openNet))} net across {t.openOrders} open table{t.openOrders === 1 ? "" : "s"} (Captain → Table Transactions). The Detailed Net above ALREADY includes most of that — only the leftover difference is added here, so this line won't match the floor's open total. Adding the full amount would double-count.
+                  </div>
                   <BridgeLine eq label="Venue Sales — Net (this tab)" value={t.netSales} strong />
                   <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 6 }}>Detailed Net already has the {inr(recon.discount)} discount removed.</div>
                 </div>
@@ -749,7 +752,10 @@ export default function SalesTab() {
                   <BridgeLine additive label="Comp tables (Detailed leaves out)" value={t.compGross} />
                   <BridgeLine additive label="NC staff tabs (Detailed leaves out)" value={t.ncBillDueBilled} />
                   <BridgeLine additive label="Settled bills counted differently" value={t.settledTotal - recon.closedTotal} />
-                  <BridgeLine additive label="Open tables — counted differently (live vs report)" value={t.grossSales - recon.total - t.compGross - t.ncBillDueBilled - (t.settledTotal - recon.closedTotal)} />
+                  <BridgeLine additive label="Open tables — extra not already in Detailed" value={t.grossSales - recon.total - t.compGross - t.ncBillDueBilled - (t.settledTotal - recon.closedTotal)} />
+                  <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 6, lineHeight: 1.45 }}>
+                    ℹ️ This is NOT the full value of your open tables. Your live floor shows {inr(Math.round(t.openGross))} est. bill across {t.openOrders} open table{t.openOrders === 1 ? "" : "s"} (Captain → Table Transactions "TOTAL OPEN — EST."). The Detailed Total above ALREADY includes most of that — only the leftover difference ({inr(Math.round(t.grossSales - recon.total - t.compGross - t.ncBillDueBilled - (t.settledTotal - recon.closedTotal)))}) is added here. Adding the full open amount would double-count.
+                  </div>
                   <BridgeLine eq label="Venue Sales — Gross (this tab)" value={t.grossSales} strong />
                 </div>
               </div>

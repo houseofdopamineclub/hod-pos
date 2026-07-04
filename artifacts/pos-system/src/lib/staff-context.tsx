@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { StaffMember, StaffRole } from "./types";
-import { subscribeToStaff, logAudit } from "./firestore";
+import { subscribeToStaff, logAudit, healOwnerStaffDoc } from "./firestore";
 
 // 🆕 2026-05-25 (Khushi) — Per-staff login v2:
 //   • 10-hour absolute session (was 9hr) — auto-logout 10h after first login.
@@ -54,7 +54,11 @@ function clearSession() {
  * grant in hasRole().
  */
 const FALLBACK_STAFF: StaffMember[] = [
-  // 🔴 Owner — universal backdoor, PIN 0000. Rotate via Admin → Staff.
+  // 🔴 Owner — universal backdoor. Seed default 0000; the LIVE pin is rotated
+  // via Boss → Staff → "Boss / Owner PIN" card (OTP-gated) which writes
+  // posStaff/OWNER111 {pin} — Firestore FIELD-MERGES over this seed, so the
+  // Firestore pin wins on every online tablet. This seed only applies when
+  // the roster can't load (fail-open, same as every seeded staffer).
   { id: "OWNER111", name: "Owner", pin: "0000", role: "admin", active: true },
   // 🔴 Admin tier — full access to every mode + admin dashboard.
   { id: "HOD001", name: "Muniraju N", pin: "4729", role: "admin", active: true },
@@ -171,6 +175,13 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     if (!s) return;
     logAudit({ action, staffId: s.id || "", staffName: s.name, staffRole: s.role, details: { ...(extra || {}) } }).catch(() => {});
   }, []);
+
+  // 🩹 2026-07-04 (Boss PIN live bug) — heal an orphaned {pin}-only OWNER111
+  // doc AT APP BOOT on every tablet, not just when the Boss→Staff card mounts:
+  // subscribeToStaff orderBy("name") can't see a doc without `name`, so a
+  // half-written rotation leaves seed 0000 live everywhere. One tiny read per
+  // boot; fail-open inside the helper.
+  useEffect(() => { healOwnerStaffDoc("OWNER111").catch(() => {}); }, []);
 
   useEffect(() => {
     let receivedData = false;

@@ -27,7 +27,7 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
   return out as T;
 }
 
-import { db } from "./firebase";
+import { db, authReady } from "./firebase";
 import type {
   POSOrder, POSBill, KOTTicket, TableReservation, OrderItem,
   POSShift, PaymentMethod, StaffMember, AuditLogEntry, CompRecord,
@@ -336,6 +336,33 @@ export async function upsertStaffMember(
 // someone edits them. `updateDoc` throws "No document to update" on those rows, so
 // editing a never-saved staffer's PIN/role/access failed. `setDoc(..., {merge:true})`
 // creates the doc on first edit and merges on subsequent edits.
+// 🆕 2026-07-04 (Boss PIN live bug) — raw single-doc read of a posStaff row.
+// subscribeToStaff orderBy("name") SILENTLY EXCLUDES docs that lack a `name`
+// field, so a partial setDoc (e.g. {pin} only) creates a doc the roster
+// listener never sees. This getter lets callers detect + heal such orphans.
+export async function getStaffDocRaw(id: string): Promise<Record<string, unknown> | null> {
+  await authReady; // reads before anonymous sign-in completes get permission-denied
+  const snap = await getDoc(doc(db, STAFF_COL, id));
+  return snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+}
+
+// 🩹 One-shot heal for the OWNER row: if a previous Boss-PIN rotation left a
+// {pin}-only doc (invisible to the orderBy("name") roster query), patch in
+// name/role/active so every tablet's listener picks the rotated PIN up.
+// Returns a status so UIs can surface the truth. Fail-open on error.
+export type OwnerHealStatus = "ok" | "healed" | "missing" | "error";
+export async function healOwnerStaffDoc(ownerId: string): Promise<OwnerHealStatus> {
+  try {
+    const raw = await getStaffDocRaw(ownerId);
+    if (!raw || typeof raw.pin !== "string" || !raw.pin) return "missing";
+    if ("name" in raw) return "ok";
+    await updateStaffMember(ownerId, { name: "Owner", role: "admin", active: true });
+    return "healed";
+  } catch {
+    return "error";
+  }
+}
+
 export async function updateStaffMember(id: string, data: Partial<StaffMember>): Promise<void> {
   await setDoc(
     doc(db, STAFF_COL, id),
@@ -893,7 +920,11 @@ export async function seedDefaultStaff(): Promise<void> {
   if (!snap.empty) return;
 
   const defaultStaff: Array<Omit<StaffMember, "id">> = [
-    { name: "Admin", pin: "0000", role: "admin", active: true },
+    // ⚠️ 2026-07-05 — REMOVED the seeded { name:"Admin", pin:"0000" } row: it
+    // was a SECOND 0000 admin login that survived the Boss-PIN rotation (the
+    // rotation only rewrites OWNER111). The live doc it once created was
+    // deactivated the same day. Boss access = OWNER111 (rotatable via the
+    // Boss→Staff card); never re-seed a generic 0000 admin.
     { name: "Manjunatha (GM)", pin: "1001", role: "manager", active: true },
     { name: "Satish (GM)", pin: "1002", role: "manager", active: true },
     { name: "Sumith (Manager)", pin: "1003", role: "manager", active: true },

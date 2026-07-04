@@ -467,6 +467,13 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   // earlier in the night. Mirrors the customer's wallet history view.
   const [historyOpen, setHistoryOpen] = useState(false);
   const rechargeRowRef = useRef<HTMLDivElement | null>(null);
+  // 🆕 2026-07-04 (Khushi) — the tender(s) a WALK-IN was just collected on
+  // (cash/upi/card, or split parts), captured deterministically in doRecharge
+  // BEFORE the rcSplit UI state is cleared. doActivate reads it to print
+  // "Paid by CASH/CARD/UPI" on the walk-in chit, and it's RETAINED here so a
+  // send-fail retry (green PRINT KOT+BILL CTA) still prints the same lines.
+  // Reset on every cover open so it can never bleed onto an unrelated bill.
+  const pendingWalkInTendersRef = useRef<Array<{ method: string; amount: number }> | null>(null);
 
   // 🆕 2026-05-26 (Khushi big-night batch) — BAR-SIDE DISCOUNT + SC TOGGLE.
   // Applied to the PRINTED bill chit only (cosmetic). Wallet debit math is
@@ -497,6 +504,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   useEffect(() => {
     setBarDiscPct(0);
     setScOn(true);
+    pendingWalkInTendersRef.current = null; // fresh cover open → never carry a prior walk-in's tender onto this bill
     // 🆕 2026-06-30 (Khushi) — PREFILL the bartender's kitchen-note box with any
     // note the CUSTOMER typed on their own bar self-order (parked as a
     // 'preparing' round on the cover). Without this the customer's "extra spicy"
@@ -1048,6 +1056,20 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       // visibly stays behind/around the popup and confuses the bartender.
       setRechargeOpen(false);
       if (walkin) {
+        // 🆕 2026-07-04 (Khushi) — capture the tender(s) JUST collected so the
+        // walk-in chit prints "Paid by CASH/CARD/UPI". Built from rcMethod +
+        // splitArg (the validated split parts), NOT the rcSplit UI state which
+        // was already cleared above. Stashed in a ref so a send-fail RETRY (the
+        // green PRINT KOT+BILL CTA) reprints the same lines. Sums to `amt`.
+        const collectTenders: Array<{ method: string; amount: number }> = [];
+        if (rcMethod === "split" && splitArg) {
+          if (splitArg.cash) collectTenders.push({ method: "cash", amount: splitArg.cash });
+          if (splitArg.upi) collectTenders.push({ method: "upi", amount: splitArg.upi });
+          if (splitArg.card) collectTenders.push({ method: "card", amount: splitArg.card });
+        } else {
+          collectTenders.push({ method: rcMethod, amount: amt });
+        }
+        pendingWalkInTendersRef.current = collectTenders.length ? collectTenders : null;
         // 🆕 v3.275 — collected → SEND the order + print KOT+BILL in the same tap. The
         // cover is now credited (newBal), so the server activate txn passes; pass
         // balanceOverride so the stale client-side `bal` closure (still 0 this render)
@@ -1056,7 +1078,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         // boolean: false ⇒ money was collected but the SEND failed. The cover is
         // already credited, so the normal green PRINT KOT+BILL CTA will send this
         // exact order — warn the bartender NOT to collect again.
-        const sent = await doActivate(true, newBal);
+        const sent = await doActivate(true, newBal, collectTenders.length ? collectTenders : undefined);
         if (!sent) {
           showToast(`✅ ₹${amt.toLocaleString("en-IN")} COLLECTED — tap PRINT KOT+BILL to send. DO NOT charge again.`);
         }
@@ -1202,7 +1224,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     setBillBusy(false);
   };
 
-  const doActivate = async (alsoBill: boolean = false, balanceOverride?: number) => {
+  const doActivate = async (alsoBill: boolean = false, balanceOverride?: number, tendersOverride?: Array<{ method: string; amount: number }>) => {
     const allItems: HodOrderItem[] = [];
     // Carry tax class `t` end-to-end so wallet debit matches what the customer was shown.
     preOrderItems.forEach((it) => allItems.push({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc, v: it.v }));
@@ -1391,6 +1413,17 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
               printNumberB = allocatedB || optBillNumberB; // fail-open
             }
           }
+          // 🆕 2026-07-04 (Khushi) — WALK-IN payment method on the paper bill.
+          // A bar/cashier walk-in COLLECTS the exact bill at SEND time; the
+          // collected tender(s) come from doRecharge (tendersOverride) or, on a
+          // send-fail RETRY via the green PRINT KOT+BILL CTA, from the retained
+          // ref. print-server formatBill then prints "Paid by CASH/CARD/UPI
+          // Rs.X" at the bottom. Scoped to walk-ins so a normal wallet cash-&-
+          // carry bill (settled from pre-loaded balance) is never mislabelled.
+          // Fail-open: no tender → the chit simply omits the line.
+          const walkInTenders = isWalkinCover
+            ? (tendersOverride && tendersOverride.length ? tendersOverride : (pendingWalkInTendersRef.current || undefined))
+            : undefined;
           const okB = await printBill({
             tableId: cv.tableId || cv.ref || "WALLET",
             floorLabel: cv.floorLabel || "Wallet",
@@ -1405,8 +1438,12 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             isDuplicate: false,
             tabletFloor: floorB,
             token: tokenForActivate,
+            tenders: walkInTenders,
           });
           if (okB) {
+            // Walk-in bill printed with its tender → clear so it can't reprint
+            // on a later unrelated bill for the same mounted cover.
+            pendingWalkInTendersRef.current = null;
             // Success overlay reflects the PRINTED chit (this round), not the cumulative tab.
             setBillDone({ billNumber: printNumberB, total: paperAmts.total, itemCount: allItems.length, isDuplicate: false, withKot: true });
           } else {
