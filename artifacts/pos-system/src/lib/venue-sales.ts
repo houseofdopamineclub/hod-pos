@@ -1459,6 +1459,21 @@ async function readSummaryCache(start: string, end: string): Promise<Map<string,
   return m;
 }
 
+/** 🛠 2026-07-06 (FIX PAYMENT MODE) — invalidate ONE past night's cached
+ *  summary so the next Boss→Sales load recomputes it from raw (tender pie
+ *  reflects the corrected method). Overwrites the doc with a stale _schema
+ *  (readSummaryCache treats a schema mismatch as a miss) instead of deleting —
+ *  rules may not allow deletes. Fail-open: an offline miss here just means the
+ *  cache stays stale until the fix is retried / schema next bumps. */
+export async function invalidateNightSummary(night: string): Promise<void> {
+  if (!night) return;
+  try {
+    await setDoc(doc(db, SUMMARY_COL, night), { night, _schema: 0, _invalidatedAt: Date.now() });
+  } catch {
+    /* 🛟 offline / rules → recompute happens on next schema bump instead */
+  }
+}
+
 /** Write one night's summary (fire-and-forget, fail-open). */
 async function writeSummaryCache(night: string, s: VenueSales): Promise<void> {
   try {

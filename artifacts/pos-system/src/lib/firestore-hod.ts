@@ -1,7 +1,7 @@
 import {
   collection, doc, getDoc, getDocs, setDoc, updateDoc, addDoc, deleteDoc,
   onSnapshot, query, where, orderBy, limit, increment, arrayUnion,
-  serverTimestamp, runTransaction, Timestamp, type Unsubscribe,
+  serverTimestamp, runTransaction, Timestamp, deleteField, type Unsubscribe,
 } from "firebase/firestore";
 import { db, authReady, storage } from "./firebase";
 import { ref as _storageRef, uploadString as _uploadString, getDownloadURL as _getDownloadURL } from "firebase/storage";
@@ -8217,4 +8217,199 @@ export async function upsertDigitoryMapping(
 export async function deleteDigitoryMapping(hodSlug: string): Promise<void> {
   if (!hodSlug) return;
   await deleteDoc(doc(db, DIGITORY_MAP_COL, hodSlug));
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// 🛠 FIX PAYMENT MODE (2026-07-06, Khushi) — staff sometimes settle a bill or
+// collect a wallet recharge under the WRONG payment method (e.g. tapped CASH
+// when the guest paid UPI). This tool RELABELS the method on an already-
+// settled record. AMOUNT NEVER CHANGES — only how it was paid. Manager
+// WhatsApp OTP (PIN fallback) is gated CLIENT-side in FixPaymentModal.
+//   • BAR side — a `${method}_topup` / `split_topup` entry in a cover's
+//     transactions[] (recharges + walk-in collections). `online_topup`
+//     (Razorpay) is NEVER fixable — the gateway is the source of truth.
+//   • TABLE side — a settled tableReservations / tableHistory doc's
+//     paymentMode (+paymentSplits). Aggregator / comp / bill-due settles are
+//     excluded (different money semantics — reclassifying those is a
+//     different, bigger operation).
+// Every fix stamps an immutable trail on the doc (fixedFrom/fixedBy/fixedAt)
+// AND writes a posAuditLog row. If the fixed night is a PAST operational
+// night the caller must also invalidate that night's daily_summaries cache
+// (venue-sales.invalidateNightSummary) so Boss→Sales recomputes the tender
+// pie. Fetches are ONE-SHOT and on-demand only (zero standing read cost).
+// ════════════════════════════════════════════════════════════════════════
+
+export type FixablePayMethod = "cash" | "upi" | "card";
+
+export interface FixableCoverTxRow {
+  kind: "cover";
+  coverId: string;
+  coverRef: string;
+  coverName: string;
+  coverPhone: string;
+  night: string;          // cover.date (operational night)
+  txTimestamp: string;    // ISO — identifies the tx inside transactions[]
+  txType: string;         // e.g. "cash_topup" / "split_topup"
+  amount: number;
+  staff: string;
+  note: string;
+  split?: { cash?: number; upi?: number; card?: number };
+}
+
+export interface FixableTableRow {
+  kind: "table";
+  docId: string;
+  col: "tableReservations" | "tableHistory";
+  tableId: string;
+  name: string;
+  phone: string;
+  night: string;          // doc.date (operational night)
+  amountPaid: number;
+  paymentMode: string;
+  paymentSplits?: Array<{ method?: string; amount?: number }>;
+  paidAt: string;
+  captainName: string;
+}
+
+export type FixablePayRow = FixableCoverTxRow | FixableTableRow;
+
+const FIXABLE_TX_RE = /^(cash|upi|card|split)_topup$/;
+
+/** Is a table settle's mode a plain cash/upi/card (or split of those)?
+ *  Aggregator names ("Zomato"), "wallet", "complimentary" etc. → NOT fixable. */
+function isFixableTableMode(mode: string): boolean {
+  const m = (mode || "").toLowerCase();
+  return m === "cash" || m === "upi" || m === "card" || m.startsWith("split");
+}
+
+/** One-shot fetch of everything fixable for the given operational nights
+ *  (normally [tonight, yesterday]). Throws on failure — the modal shows the
+ *  error + RETRY (this is a deliberate admin action, not a floor-blocking
+ *  path, so we surface failures instead of silently returning []). */
+export async function fetchFixablePayments(nights: string[]): Promise<FixablePayRow[]> {
+  await authReady;
+  const rows: FixablePayRow[] = [];
+  for (const night of nights) {
+    // ── covers: recharge / walk-in topup transactions ──
+    const cvSnap = await getDocs(query(collection(db, COVERS_COL), where("date", "==", night)));
+    cvSnap.forEach((d) => {
+      const cv = d.data() as HodCover & { date?: string };
+      for (const tx of cv.transactions || []) {
+        const t = String(tx.type || "");
+        if (!FIXABLE_TX_RE.test(t)) continue; // skips online_topup + redemptions
+        const amt = Number(tx.amount) || 0;
+        if (amt <= 0) continue;
+        rows.push({
+          kind: "cover", coverId: d.id,
+          coverRef: cv.ref || d.id, coverName: cv.name || "", coverPhone: cv.phone || "",
+          night, txTimestamp: String(tx.timestamp || ""), txType: t,
+          amount: amt, staff: tx.staff || "", note: tx.note || "",
+          ...(tx.split ? { split: tx.split } : {}),
+        });
+      }
+    });
+    // ── settled table bills: live + released archive ──
+    for (const col of [TABLE_RES_COL, TABLE_HISTORY_COL] as const) {
+      const snap = await getDocs(query(collection(db, col), where("date", "==", night)));
+      snap.forEach((d) => {
+        const r = d.data() as Record<string, unknown>;
+        if ((String(r.paymentStatus || "")).toLowerCase() !== "paid") return;
+        if (r.complimentary || r.movedToBillDue) return;
+        const amt = Number(r.amountPaid) || 0;
+        if (amt <= 0) return;
+        const mode = String(r.paymentMode || "");
+        if (!isFixableTableMode(mode)) return; // aggregator / wallet / unknown
+        rows.push({
+          kind: "table", docId: d.id,
+          col: col as "tableReservations" | "tableHistory",
+          tableId: String(r.tableId || d.id), name: String(r.name || r.customerName || ""),
+          phone: String(r.phone || r.customerPhone || ""),
+          night, amountPaid: amt, paymentMode: mode,
+          ...(Array.isArray(r.paymentSplits) && r.paymentSplits.length
+            ? { paymentSplits: r.paymentSplits as Array<{ method?: string; amount?: number }> } : {}),
+          paidAt: String(r.paidAt || ""), captainName: String(r.captainName || ""),
+        });
+      });
+    }
+  }
+  // Latest first — cover txs by their tx time, tables by paidAt.
+  rows.sort((a, b) => {
+    const ta = a.kind === "cover" ? a.txTimestamp : a.paidAt;
+    const tb = b.kind === "cover" ? b.txTimestamp : b.paidAt;
+    return tb.localeCompare(ta);
+  });
+  return rows;
+}
+
+const FIX_METHOD_LABEL: Record<FixablePayMethod, string> = { cash: "Cash", upi: "UPI", card: "Card" };
+
+/** Relabel ONE cover topup transaction's method. Amount untouched. Race-safe
+ *  (runTransaction re-reads the live transactions[]). Throws with a readable
+ *  message if the tx vanished / was already fixed under this identity. */
+export async function fixCoverTopupMethod(opts: {
+  coverId: string; txTimestamp: string; txType: string;
+  newMethod: FixablePayMethod; by: string;
+}): Promise<void> {
+  const { coverId, txTimestamp, txType, newMethod, by } = opts;
+  if (!FIXABLE_TX_RE.test(txType)) throw new Error("This transaction's method can't be changed here.");
+  const newType = `${newMethod}_topup`;
+  if (newType === txType) throw new Error("That's already the recorded method.");
+  const ref = doc(db, COVERS_COL, coverId);
+  await runTransaction(db, async (txn) => {
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error("Wallet not found — it may have been removed.");
+    const cv = snap.data() as HodCover;
+    const txs = Array.isArray(cv.transactions) ? [...cv.transactions] : [];
+    const idx = txs.findIndex((t) => String(t.timestamp || "") === txTimestamp && String(t.type || "") === txType);
+    if (idx < 0) throw new Error("Transaction not found — it may already have been fixed. Re-open the tool to refresh.");
+    const old = txs[idx] as HodTransaction & {
+      split?: { cash?: number; upi?: number; card?: number };
+      fixedFrom?: string; fixedBy?: string; fixedAt?: string;
+    };
+    const oldLabel = txType === "split_topup" ? "Split" : FIX_METHOD_LABEL[txType.replace("_topup", "") as FixablePayMethod] || txType;
+    // Rebuild the entry: new type + note, split dropped (a corrected tx is a
+    // single method), immutable fixed* trail appended (keeps any prior trail's
+    // ORIGINAL source in fixedFrom by only stamping it the first time).
+    const { split: _dropSplit, ...rest } = old;
+    txs[idx] = {
+      ...rest,
+      type: newType,
+      note: `${FIX_METHOD_LABEL[newMethod]} recharge (payment mode fixed from ${oldLabel} by ${by})`,
+      fixedFrom: old.fixedFrom || txType,
+      fixedBy: by,
+      fixedAt: new Date().toISOString(),
+    } as HodTransaction;
+    txn.update(ref, { transactions: txs });
+  });
+}
+
+/** Relabel a settled table bill's payment mode. Amount untouched. Clears any
+ *  paymentSplits (a corrected settle is a single method) and stamps the
+ *  original mode in paymentModeFixedFrom (first fix only). */
+export async function fixTablePaymentMode(opts: {
+  docId: string; col: "tableReservations" | "tableHistory";
+  newMethod: FixablePayMethod; by: string;
+}): Promise<void> {
+  const { docId, col, newMethod, by } = opts;
+  const ref = doc(db, col, docId);
+  await runTransaction(db, async (txn) => {
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error("Bill not found — the table may have just been released. Re-open the tool to refresh.");
+    const r = snap.data() as Record<string, unknown>;
+    if ((String(r.paymentStatus || "")).toLowerCase() !== "paid") throw new Error("This bill isn't settled yet.");
+    const oldMode = String(r.paymentMode || "");
+    if (!isFixableTableMode(oldMode)) throw new Error("This bill's method can't be changed here (aggregator/comp settles are excluded).");
+    if (oldMode.toLowerCase() === newMethod && !Array.isArray(r.paymentSplits)) {
+      throw new Error("That's already the recorded method.");
+    }
+    const oldSplits = Array.isArray(r.paymentSplits) && r.paymentSplits.length
+      ? JSON.stringify(r.paymentSplits) : "";
+    txn.update(ref, {
+      paymentMode: newMethod,
+      paymentSplits: deleteField(),
+      paymentModeFixedFrom: (r.paymentModeFixedFrom as string) || (oldSplits ? `${oldMode} ${oldSplits}` : oldMode),
+      paymentModeFixedBy: by,
+      paymentModeFixedAt: new Date().toISOString(),
+    });
+  });
 }

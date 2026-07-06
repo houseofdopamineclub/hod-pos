@@ -222,6 +222,7 @@ function VoidWalletBillModal({ tableId, customerName, refundAmount, walletBalanc
 }
 import { subscribeToMenuOverrides } from "@/lib/firestore";
 import { QrScanner } from "@/components/QrScanner";
+import FixPaymentModal from "@/components/FixPaymentModal";
 
 // Min gap between two wallet-bill prints. Below this, bartender gets a confirm
 // prompt — prevents double-print fraud / paper waste from accidental re-tap.
@@ -3406,6 +3407,9 @@ function ParkedCard({ cover, onOpen, onDismiss }: {
 
 function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => void }) {
   const [scanning, setScanning] = useState(false);
+  // 🛠 2026-07-06 (Khushi) — FIX PAYMENT MODE tool (relabel a settled payment's
+  // cash/UPI/card, manager OTP/PIN gated; amount never changes).
+  const [fixPayOpen, setFixPayOpen] = useState(false);
   // 🆕 2026-05-26 (Khushi big-night batch) — NC + BILL DUE.
   const [ncOpen, setNcOpen] = useState(false);
   // 🆕 v3.114 (Khushi LIVE): in-app modal for no-wallet-found scans (replaces tiny top toast).
@@ -3968,6 +3972,15 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
             {searching ? "..." : "Search"}
           </button>
         </div>
+
+        {/* 🛠 2026-07-06 (Khushi) — FIX PAYMENT MODE: relabel a settled payment's
+            cash/UPI/card when staff picked the wrong tender. Manager OTP/PIN
+            gated inside the modal; amount never changes. Zero reads until tapped. */}
+        <button onClick={() => setFixPayOpen(true)}
+          style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, letterSpacing: 0.3, cursor: "pointer", marginBottom: 16 }}>
+          🛠 FIX PAYMENT MODE <span style={{ fontWeight: 700, color: "#6B6B6B" }}>— wrong cash/UPI/card on a settled payment</span>
+        </button>
+        {fixPayOpen && <FixPaymentModal staffName={staffName} onClose={() => setFixPayOpen(false)} />}
 
         {/* 🆕 2026-06-12 v3.259 (Khushi) — RECENT TRANSACTIONS panel. Sits in the
             white area below the search box. Collapsed by default (zero read cost);

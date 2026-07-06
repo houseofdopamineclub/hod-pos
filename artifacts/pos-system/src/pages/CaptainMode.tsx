@@ -53,6 +53,7 @@ import { HOD_TABLES, TABLET_FLOOR_TO_FLOORKEY, type FloorKey, type FloorTable } 
 import { DOOR_TABLE_OPTIONS, doorVisibleProxySet, doorTableCapacity, doorTableOccupantAt, doorProxyLabel, doorFloorForTable } from "@/lib/door-tables";
 import { subscribeToMenuOverrides } from "@/lib/firestore";
 import { QrScanner } from "@/components/QrScanner";
+import FixPaymentModal from "@/components/FixPaymentModal";
 // Captain's picker reads the EFFECTIVE menu via useEffectiveMenu() — the
 // editable Menu Editor (venueMenu) merged over the canonical static baseline
 // (hod-menu.ts) — so it matches Menu CRM / Bar / customer wallet exactly,
@@ -6952,6 +6953,9 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   const [txOpen, setTxOpen] = useState(false);
   const [txFull, setTxFull] = useState(false);
   const [txExpanded, setTxExpanded] = useState<Record<string, boolean>>({});
+  // 🛠 2026-07-06 (Khushi) — FIX PAYMENT MODE tool (relabel a settled bill's
+  // cash/UPI/card, manager OTP/PIN gated; amount never changes).
+  const [fixPayOpen, setFixPayOpen] = useState(false);
   // 🆕 2026-06-27 (Khushi) — RELEASED tables must STILL show in TABLE
   // TRANSACTIONS (they were vanishing the instant a captain tapped Release,
   // because releaseTable archives to `tableHistory` and DELETES the live doc).
@@ -8042,6 +8046,15 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                   Showing night of {_txNightLabel(txEffNight)} ({txEffNight})
                 </div>
               )}
+              {/* 🛠 2026-07-06 (Khushi) — FIX PAYMENT MODE: relabel a settled
+                  bill's cash/UPI/card when a captain picked the wrong tender.
+                  Manager OTP/PIN gated inside the modal; amount never changes.
+                  Zero reads until tapped. */}
+              <button onClick={() => setFixPayOpen(true)}
+                style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, letterSpacing: 0.3, cursor: "pointer", marginBottom: 10, fontFamily: "'Space Grotesk',sans-serif" }}>
+                🛠 FIX PAYMENT MODE <span style={{ fontWeight: 700, color: "#6B6B6B" }}>— wrong cash/UPI/card on a settled bill</span>
+              </button>
+              {fixPayOpen && <FixPaymentModal staffName={captainName} onClose={() => setFixPayOpen(false)} />}
               {txRows.length === 0 ? (
                 <div style={{ padding: "18px 8px", textAlign: "center", fontSize: 13, color: "#6B6B6B", fontWeight: 700 }}>
                   {txPastMode ? `No table transactions found for ${_txNightLabel(txEffNight)}.` : "No table transactions yet tonight."}
