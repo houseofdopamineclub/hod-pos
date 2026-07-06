@@ -10,6 +10,7 @@ import { printBill as printBillThermal } from "@/lib/firestore-hod";
 import { getTableById } from "@/lib/tables-config";
 import { calcBillAmounts, formatINR, formatINRDecimal, formatTime, formatDate, nanoid, GSTIN, VENUE_NAME, VENUE_ADDRESS, COMP_MAX_PER_NIGHT, COMP_LIMIT_PER_CAPTAIN, DISCOUNT_PIN_THRESHOLD, SERVICE_CHARGE_RATE } from "@/lib/utils-pos";
 import { useStaff } from "@/lib/staff-context";
+import { STAFF_AUTH_ENABLED, serverVerifyManagerPin } from "@/lib/staff-auth";
 import type { POSOrder, PaymentMethod, BillPayment, OrderItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -86,6 +87,20 @@ export default function BillView() {
   }, []);
 
   const handleManagerPinSubmit = () => {
+    // 🆕 Path A (VITE_STAFF_AUTH=1) — the roster carries no PINs, so manager
+    // approval is verified by the staffLogin cloud function (requireManager).
+    // The server tells us WHO approved (name goes on the audit trail).
+    if (STAFF_AUTH_ENABLED) {
+      void serverVerifyManagerPin(managerPinInput).then((res) => {
+        if (res.ok && res.staff) {
+          managerPinModal?.onSuccess(res.staff.name);
+        } else {
+          setManagerPinError(res.reason === "locked" ? "Locked — too many wrong PINs" : res.reason === "network" ? "Network error — try again" : "Invalid manager PIN");
+          setManagerPinInput("");
+        }
+      });
+      return;
+    }
     const manager = verifyManagerPin(managerPinInput);
     if (manager) {
       managerPinModal?.onSuccess(manager.name);

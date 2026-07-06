@@ -4,6 +4,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { useStaff, DOOR_STAFF_SEED } from "@/lib/staff-context";
+import { STAFF_AUTH_ENABLED, serverSetStaffPin } from "@/lib/staff-auth";
 import { HOD_MENU_ITEMS, HOD_CATEGORY_LABELS } from "@/lib/hod-menu";
 import type { StaffMember, MenuOverride, StaffRole } from "@/lib/types";
 import {
@@ -289,12 +290,29 @@ function OwnerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; ow
       // orderBy SILENTLY EXCLUDES docs missing that field. A {pin}-only doc is
       // invisible to every tablet's roster listener → seed 0000 keeps working
       // (live bug 2026-07-04). role/active included so the doc stands alone.
-      await updateStaffMember(OWNER_STAFF_ID, {
-        pin: p1,
-        name: ownerRow?.name || "Owner",
-        role: ownerRow?.role || "admin",
-        active: true,
-      });
+      if (STAFF_AUTH_ENABLED) {
+        // 🆕 Path A — the roster doc NEVER carries a plaintext pin (v9 rules
+        // reject the `pin` key). The PIN goes to the setStaffPin cloud
+        // function, which hashes it server-side.
+        await updateStaffMember(OWNER_STAFF_ID, {
+          name: ownerRow?.name || "Owner",
+          role: ownerRow?.role || "admin",
+          active: true,
+        });
+        const pr = await serverSetStaffPin(OWNER_STAFF_ID, p1);
+        if (!pr.ok) {
+          setErr("❌ SERVER REJECTED THE PIN CHANGE — Boss PIN NOT changed. Check WiFi and try again.");
+          resetFlow();
+          return;
+        }
+      } else {
+        await updateStaffMember(OWNER_STAFF_ID, {
+          pin: p1,
+          name: ownerRow?.name || "Owner",
+          role: ownerRow?.role || "admin",
+          active: true,
+        });
+      }
       clearManagerDiscountOtp(OWNER_PIN_OTP_KEY);
       try {
         await logAudit({
@@ -710,8 +728,22 @@ export default function AdminPage() {
       setStaffMsg("❌ ONLY OWNERS CAN ASSIGN MANAGER / OWNER ACCESS"); return;
     }
     try {
-      const res = await upsertStaffMember(empId, { name, phone, pin: newStaff.pin, role: newStaff.role, roles, active: true });
+      // 🆕 Path A (VITE_STAFF_AUTH=1) — the roster doc is written WITHOUT the
+      // plaintext pin (v9 rules reject the `pin` key); the PIN is hashed and
+      // stored server-side via the setStaffPin cloud function afterwards.
+      const rosterDoc = {
+        name, phone, role: newStaff.role, roles, active: true,
+        ...(STAFF_AUTH_ENABLED ? {} : { pin: newStaff.pin }),
+      } as Omit<StaffMember, "id">;
+      const res = await upsertStaffMember(empId, rosterDoc);
       if (res === "existed") { setStaffMsg(`❌ EMPLOYEE ID ${empId} ALREADY EXISTS — USE EDIT`); return; }
+      if (STAFF_AUTH_ENABLED) {
+        const pr = await serverSetStaffPin(empId, newStaff.pin);
+        if (!pr.ok) {
+          setStaffMsg(`⚠ ADDED ${name} (${empId}) BUT THE PIN WAS NOT SET — edit them and set the PIN again.`);
+          return;
+        }
+      }
       if (currentStaff) {
         try {
           await logAudit({
@@ -741,9 +773,18 @@ export default function AdminPage() {
       setStaffMsg("❌ ONLY OWNERS CAN ASSIGN MANAGER / OWNER ACCESS"); return;
     }
     const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null } as Partial<StaffMember>;
-    if (newPin) patch.pin = newPin;
+    // 🆕 Path A (VITE_STAFF_AUTH=1) — PIN changes go to the setStaffPin cloud
+    // function (hashed server-side); the roster doc never carries plaintext.
+    if (newPin && !STAFF_AUTH_ENABLED) patch.pin = newPin;
     try {
       await updateStaffMember(editStaff.id, patch);
+      if (newPin && STAFF_AUTH_ENABLED) {
+        const pr = await serverSetStaffPin(editStaff.id, newPin);
+        if (!pr.ok) {
+          setStaffMsg(`⚠ SAVED ${name}, BUT THE PIN CHANGE FAILED — try setting the PIN again.`);
+          return;
+        }
+      }
       if (currentStaff) {
         try {
           await logAudit({
@@ -950,9 +991,17 @@ export default function AdminPage() {
                     let created = 0, existed = 0;
                     const failures: string[] = [];
                     for (const s of DOOR_STAFF_SEED) {
-                      const { id, ...rest } = s;
+                      const { id, pin: seedPin, ...rest } = s;
+                      // 🆕 Path A — never write plaintext pins to the roster.
+                      // The advertised default PIN (100+last3) is instead set
+                      // server-side via the setStaffPin cloud function below.
+                      const seedDoc = (STAFF_AUTH_ENABLED ? rest : { ...rest, pin: seedPin }) as Omit<StaffMember, "id">;
                       try {
-                        const result = await upsertStaffMember(id!, rest);
+                        const result = await upsertStaffMember(id!, seedDoc);
+                        if (result === "created" && STAFF_AUTH_ENABLED && seedPin) {
+                          const pr = await serverSetStaffPin(id!, seedPin);
+                          if (!pr.ok) failures.push(`${id} (pin not set — edit them and set a PIN)`);
+                        }
                         if (result === "created") {
                           created++;
                           if (currentStaff) {

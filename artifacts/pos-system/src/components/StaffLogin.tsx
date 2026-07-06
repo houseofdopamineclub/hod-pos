@@ -1,6 +1,7 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { Link } from "wouter";
 import { useStaff } from "@/lib/staff-context";
+import { STAFF_AUTH_ENABLED } from "@/lib/staff-auth";
 import type { StaffMember, StaffRole } from "@/lib/types";
 
 // 🆕 2026-05-25 — Per-staff login v2 (Khushi):
@@ -47,7 +48,7 @@ function staffAllowed(s: StaffMember, allowed: Set<StaffRole>): boolean {
 }
 
 export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSuccess, brutalist = false }: Props) {
-  const { allStaff, loginByStaffId } = useStaff();
+  const { allStaff, loginByStaffId, loginByStaffIdServer, logout } = useStaff();
   // Admin + manager are auto-allowed as override (revenue never blocked).
   const effectiveRoles = useMemo<Set<StaffRole>>(() => {
     const set = new Set<StaffRole>(allowedRoles);
@@ -70,6 +71,7 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
   const [error, setError] = useState("");
   const [fails, setFails] = useState(() => parseInt(sessionStorage.getItem(failKey) || "0"));
   const [lockUntil, setLockUntil] = useState(() => parseInt(sessionStorage.getItem(lockKey) || "0"));
+  const [busy, setBusy] = useState(false);
 
   const [, force] = useState(0);
   useEffect(() => {
@@ -82,6 +84,92 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
     if (!s) return false;
     const own = s.roles && s.roles.length > 0 ? s.roles : [s.role];
     return own.includes("admin") || own.includes("manager");
+  };
+
+  const registerLocalFail = (msgPrefix: string) => {
+    const f = fails + 1;
+    setFails(f);
+    sessionStorage.setItem(failKey, String(f));
+    if (f >= 5) {
+      const lock = Date.now() + 5 * 60 * 1000;
+      sessionStorage.setItem(lockKey, String(lock));
+      setLockUntil(lock);
+      setError("Too many attempts. Locked for 5 minutes. Get a manager (they can still log in).");
+    } else {
+      setError(`${msgPrefix} (${5 - f} left)`);
+    }
+    setPin("");
+  };
+
+  // Synchronous in-flight guard — `busy` state updates async, so two rapid
+  // Enter/tap events could both see busy=false and double-fire the request.
+  const inFlightRef = useRef(false);
+
+  // 🆕 2026-07-07 Path A (VITE_STAFF_AUTH=1) — server-verified login. The
+  // typed EmpID goes STRAIGHT to the cloud function (never gated on the local
+  // roster, which may be unreadable pre-login under the v9 rules — and new
+  // staff added after this build must still be able to log in). The server
+  // enforces its own 5-fails/10-min lockout on top of the local counter.
+  const tryLoginServer = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      await doLoginServer();
+    } finally {
+      inFlightRef.current = false;
+    }
+  };
+
+  const doLoginServer = async () => {
+    const normalizedId = staffId.trim().toUpperCase();
+    const selected = allStaff.find((s) => !!s.id && s.id.toUpperCase() === normalizedId);
+    const isOverride = isOverrideStaff(selected);
+
+    const currentLock = parseInt(sessionStorage.getItem(lockKey) || "0");
+    if (!isOverride && currentLock > Date.now()) {
+      setLockUntil(currentLock);
+      const min = Math.ceil((currentLock - Date.now()) / 60000);
+      setError(`Too many attempts. Locked for ${min} min. (Manager/admin can still log in.)`);
+      return;
+    }
+    if (!normalizedId) { setError("Enter your Employee ID (e.g. HOD001)."); return; }
+    if (pin.length < MIN_PIN) { setError("Enter your PIN (4–6 digits)."); return; }
+
+    setBusy(true);
+    try {
+      const res = await loginByStaffIdServer(normalizedId, pin);
+      if (res.ok && res.staff) {
+        // Role-gate for THIS mode (server logs in any valid staffer).
+        if (!staffAllowed(res.staff, effectiveRoles) || res.staff.active === false) {
+          logout();
+          registerLocalFail("Wrong ID or PIN");
+          return;
+        }
+        sessionStorage.removeItem(failKey);
+        sessionStorage.removeItem(lockKey);
+        setError("");
+        onSuccess?.();
+        return;
+      }
+      if (res.reason === "locked") {
+        const min = Math.ceil((res.retryAfterSec || 600) / 60);
+        setError(`Too many attempts. Locked for ${min} min (server). Get a manager.`);
+        setPin("");
+        return;
+      }
+      if (res.reason === "network") {
+        setError("Network error — check WiFi and try again.");
+        return;
+      }
+      registerLocalFail("Wrong ID or PIN");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitLogin = () => {
+    if (STAFF_AUTH_ENABLED) { void tryLoginServer(); return; }
+    tryLogin();
   };
 
   const tryLogin = () => {
@@ -144,7 +232,7 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
   const isLocked = lockUntil > Date.now();
   const lockMinLeft = Math.ceil((lockUntil - Date.now()) / 60000);
   const selectedStaff = allStaff.find((s) => !!s.id && s.id.toUpperCase() === staffId.trim().toUpperCase());
-  const buttonDisabled = isLocked && !isOverrideStaff(selectedStaff);
+  const buttonDisabled = (isLocked && !isOverrideStaff(selectedStaff)) || busy;
 
   // 🎨 2026-06-25 (Khushi) — ONE Gumroad theme for EVERY staff login. The old
   // dark-gold theme is removed entirely: Bar/Captain/Kitchen/Admin used to fall
@@ -176,7 +264,7 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
       {/* form with autoComplete=off + a hidden honeypot field block the "save password" prompt across Chrome/Safari/Edge */}
       <form
         autoComplete="off"
-        onSubmit={(e) => { e.preventDefault(); tryLogin(); }}
+        onSubmit={(e) => { e.preventDefault(); submitLogin(); }}
         style={{ background: t.formBg, border: t.formBorder, borderRadius: t.formRadius, padding: "32px 28px", width: "100%", maxWidth: 380, textAlign: "center", fontFamily: t.titleFont }}
       >
         {/* hidden honeypot — diverts browser password manager autofill */}
@@ -187,7 +275,7 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
         <div style={{ fontFamily: t.titleFont, fontSize: 22, fontWeight: 900, color: t.titleColor, marginBottom: 6 }}>{title}</div>
         <div style={{ fontSize: 12, color: t.subColor, marginBottom: 24 }}>{subtitle || "HOD — House of Dopamine"}</div>
 
-        {eligibleStaff.length === 0 ? (
+        {eligibleStaff.length === 0 && !STAFF_AUTH_ENABLED ? (
           <div style={{ fontSize: 13, color: t.loadingColor, padding: "20px 0" }}>
             Loading staff list...<br />
             <span style={{ fontSize: 11, opacity: .6 }}>If this stays stuck, ask admin to add staff in Admin → Staff tab.</span>
@@ -201,7 +289,7 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
               type="text"
               value={staffId}
               onChange={(e) => { setStaffId(e.target.value.toUpperCase().slice(0, 12)); setError(""); }}
-              onKeyDown={(e) => e.key === "Enter" && tryLogin()}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitLogin(); } }}
               disabled={isLocked}
               name="hodempid"
               autoComplete="off"
@@ -228,7 +316,7 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
               data-form-type="other"
               value={pin}
               onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, MAX_PIN))}
-              onKeyDown={(e) => e.key === "Enter" && tryLogin()}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitLogin(); } }}
               disabled={isLocked && !isOverrideStaff(selectedStaff)}
               placeholder="Enter your PIN"
               style={{
@@ -248,7 +336,7 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
               disabled={buttonDisabled}
               style={{ width: "100%", padding: 14, borderRadius: 6, background: buttonDisabled ? t.btnOff : t.btnOn, border: t.btnBorder, color: buttonDisabled ? t.btnOffColor : t.btnOnColor, fontSize: 15, fontWeight: 900, cursor: buttonDisabled ? "not-allowed" : "pointer" }}
             >
-              {buttonDisabled ? `🔒 LOCKED (${lockMinLeft} MIN)` : (isLocked && isOverrideStaff(selectedStaff) ? "🔓 ENTER (MGR OVERRIDE)" : "ENTER")}
+              {busy ? "⏳ CHECKING..." : buttonDisabled ? `🔒 LOCKED (${lockMinLeft} MIN)` : (isLocked && isOverrideStaff(selectedStaff) ? "🔓 ENTER (MGR OVERRIDE)" : "ENTER")}
             </button>
 
             <div style={{ fontSize: 10, color: t.footColor, marginTop: 16 }}>

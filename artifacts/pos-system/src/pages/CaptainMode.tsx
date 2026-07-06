@@ -7005,7 +7005,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
     return () => { dead = true; };
   }, [txOpen, txPastMode, txEffNight]);
   // 🆕 2026-06-12 v3.268 (Khushi) — OPEN / CLEARED tables filter for the panel.
-  const [txFilter, setTxFilter] = useState<"all" | "open" | "cleared" | "voided" | "aggregator" | "complimentary">("all");
+  const [txFilter, setTxFilter] = useState<"all" | "open" | "cleared" | "voided" | "items_voided" | "aggregator" | "complimentary">("all");
 
   // 🆕 2026-07-01 (Khushi) — CAPTAIN BILL DUE panel. Staff friends & family tabs
   // (opened via the captain settle "BILL DUE (STAFF F&F)" option — identified by
@@ -7327,6 +7327,18 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       // settled via an app tender (paymentMode). Complimentary = comped whole bill.
       const _payMode = (r.paymentMode || "").toLowerCase();
       const isVoided = (r.paymentStatus || "").toLowerCase() === "voided" || (r as { status?: string }).status === "voided" || !!(r as { voided?: boolean }).voided;
+      // 🆕 2026-07-06 (Khushi) — ITEMS-VOIDED sub-filter. Distinct from a whole-bill
+      // void: here individual KOT items were struck off (recordKotVoid) while the
+      // table itself may still be OPEN or later CLEARED. Two truth sources: the
+      // round-level `voidedItems` snapshot (what the card renders) and the
+      // table-level voidLog audit entries with kind "items-void". Either → the
+      // table had items voided. Count the struck items for the header/CSV.
+      const _voidLog = ((r as { voidLog?: Array<{ kind?: string }> }).voidLog) || [];
+      const voidedItemsList = rounds.flatMap((rd) =>
+        (((rd as { voidedItems?: Array<{ n?: string; qty?: number; p?: number; voidedBy?: string }> }).voidedItems) || [])
+          .map((vi) => ({ n: vi.n || "", qty: Number(vi.qty) || 0, p: Number(vi.p) || 0, by: vi.voidedBy || "" })));
+      const itemsVoidedCount = voidedItemsList.length;
+      const isItemsVoided = itemsVoidedCount > 0 || _voidLog.some((e) => e && e.kind === "items-void");
       const isAgg = _isAggBooking || /swiggy|zomato|eazydiner|eazydinner|payeazy|aggregator/.test(_payMode);
       const _rComp = r as { complimentary?: boolean; complimentaryValue?: number };
       const isComp = !!_rComp.complimentary || _payMode === "complimentary" || (_rComp.complimentaryValue || 0) > 0;
@@ -7364,7 +7376,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       return {
         r, rounds, allItems, billed, subtotal, discount, discountPct, serviceCharge, tax,
         isPaid, amountPaid, walletPaid, estimated, override, inhouseDiscOnAgg, released, cleared,
-        isVoided, isAgg, isComp, compValue, isBillDue, captain: _captain,
+        isVoided, isItemsVoided, itemsVoidedCount, voidedItemsList, isAgg, isComp, compValue, isBillDue, captain: _captain,
         status: r.paymentStatus || "open", ms,
       };
     })
@@ -7378,6 +7390,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   const txOpenCount = txRows.filter((r) => !r.cleared).length;
   const txClearedCount = txRows.filter((r) => r.cleared).length;
   const txVoidedCount = txRows.filter((r) => r.isVoided).length;
+  const txItemsVoidedCount = txRows.filter((r) => r.isItemsVoided).length;
   const txAggCount = txRows.filter((r) => r.isAgg).length;
   const txCompCount = txRows.filter((r) => r.isComp).length;
   // 🆕 2026-07-04 (Khushi) — total value comped tonight (sum of every comp table's
@@ -7391,6 +7404,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
     txFilter === "open" ? txRows.filter((r) => !r.cleared)
     : txFilter === "cleared" ? txRows.filter((r) => r.cleared)
     : txFilter === "voided" ? txRows.filter((r) => r.isVoided)
+    : txFilter === "items_voided" ? txRows.filter((r) => r.isItemsVoided)
     : txFilter === "aggregator" ? txRows.filter((r) => r.isAgg)
     : txFilter === "complimentary" ? txRows.filter((r) => r.isComp)
     : txRows;
@@ -8065,7 +8079,8 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                     <div style={{ fontSize: 11, fontWeight: 800, color: "#6B6B6B" }}>
                       {txFilter === "open" ? `${txFiltered.length} OPEN table${txFiltered.length === 1 ? "" : "s"}`
                         : txFilter === "cleared" ? `${txFiltered.length} CLEARED table${txFiltered.length === 1 ? "" : "s"}`
-                        : txFilter === "voided" ? `${txFiltered.length} VOIDED table${txFiltered.length === 1 ? "" : "s"}`
+                        : txFilter === "voided" ? `${txFiltered.length} table${txFiltered.length === 1 ? "" : "s"} with VOIDED BILLS`
+                        : txFilter === "items_voided" ? `${txFiltered.length} table${txFiltered.length === 1 ? "" : "s"} with VOIDED ITEMS`
                         : txFilter === "aggregator" ? `${txFiltered.length} AGGREGATOR table${txFiltered.length === 1 ? "" : "s"}`
                         : txFilter === "complimentary" ? `${txFiltered.length} COMPLIMENTARY table${txFiltered.length === 1 ? "" : "s"}`
                         : txFull ? `All ${txRows.length} tonight`
@@ -8106,7 +8121,8 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                       { key: "all", label: `ALL (${txRows.length})` },
                       { key: "open", label: `🟡 OPEN (${txOpenCount})` },
                       { key: "cleared", label: `✅ CLEARED (${txClearedCount})` },
-                      { key: "voided", label: `🚫 VOIDED (${txVoidedCount})` },
+                      { key: "voided", label: `🚫 VOIDED BILLS (${txVoidedCount})` },
+                      { key: "items_voided", label: `✂️ VOIDED ITEMS (${txItemsVoidedCount})` },
                       { key: "aggregator", label: `📦 AGGREGATOR (${txAggCount})` },
                       { key: "complimentary", label: `🎁 COMP (${txCompCount})` },
                     ] as const).map((t) => {
@@ -8126,7 +8142,8 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                     <div style={{ padding: "16px 8px", textAlign: "center", fontSize: 13, color: "#6B6B6B", fontWeight: 700 }}>
                       {txFilter === "open" ? "No open tables right now."
                         : txFilter === "cleared" ? "No cleared tables yet tonight."
-                        : txFilter === "voided" ? "No voided tables tonight."
+                        : txFilter === "voided" ? "No voided bills tonight."
+                        : txFilter === "items_voided" ? "No tables with voided items tonight."
                         : txFilter === "aggregator" ? "No aggregator tables tonight."
                         : txFilter === "complimentary" ? "No complimentary tables tonight."
                         : "No table transactions yet tonight."}
@@ -8213,6 +8230,22 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                                   <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: 15, color: "#000", fontWeight: 700, padding: "3px 0" }}>
                                     <span>{it.qty}× {it.n}</span>
                                     <span>₹{Math.round((it.p || 0) * (it.qty || 0))}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {/* 🆕 2026-07-06 (Khushi) — VOIDED ITEMS subsection: the KOT
+                                items that were struck off this table (recordKotVoid).
+                                Shown struck-through + red so on the "VOIDED ITEMS" tab you
+                                can SEE exactly what was voided, not just the active items.
+                                Display only — never part of the bill math. */}
+                            {row.voidedItemsList.length > 0 && (
+                              <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px dashed #FF4D4D" }}>
+                                <div style={{ fontSize: 13, fontWeight: 900, color: "#B91C1C", letterSpacing: 0.4, marginBottom: 6 }}>✂️ VOIDED ITEMS ({row.voidedItemsList.length})</div>
+                                {row.voidedItemsList.map((vi, vi_i) => (
+                                  <div key={vi_i} style={{ display: "flex", justifyContent: "space-between", fontSize: 15, fontWeight: 700, color: "#B91C1C", padding: "3px 0" }}>
+                                    <span style={{ textDecoration: "line-through" }}>{vi.qty}× {vi.n}{vi.by ? ` · by ${vi.by}` : ""}</span>
+                                    <span style={{ textDecoration: "line-through" }}>₹{Math.round((vi.p || 0) * (vi.qty || 0))}</span>
                                   </div>
                                 ))}
                               </div>

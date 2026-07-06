@@ -92,6 +92,8 @@ export interface TallyRow {
   tableId: string;
   floor: string;
   customerName: string;
+  bookingRef: string;             // human booking ref (HODTAB… / HOD-…) for search
+  phone: string;                  // customer phone for search
   captain: string;
   paymentStatus: string;          // "paid" | "voided" | etc.
   paidAt: string;
@@ -266,6 +268,8 @@ export function computeTallyRow(
     tableId: r.tableId || "",
     floor: r.floorLabel || r.floor || "",
     customerName: r.customerName || "",
+    bookingRef: String((r as any).bookingRef || "").trim(),
+    phone: String((r as any).phone || "").trim(),
     captain: r.captainName || "",
     paymentStatus: r.paymentStatus || "open",
     paidAt: r.paidAt || "",

@@ -1,0 +1,155 @@
+// ════════════════════════════════════════════════════════════════════════
+// HOD — Server-side staff auth client (Path A, 2026-07-07)
+//
+// Talks to the `staffLogin` / `setStaffPin` cloud functions in the separate
+// hod-tickets Firebase project (source: cloud-functions/staff-auth/).
+//
+// FEATURE FLAG: VITE_STAFF_AUTH=1 (mirrors the VITE_EDC pattern).
+//   OFF (default) → nothing in this file is ever called; the legacy
+//   roster-compare login keeps working byte-identically.
+//   ON → StaffLogin / LoginPage / idle-unlock / manager approvals all verify
+//   PINs server-side and the tablet signs in with a per-staff custom token
+//   whose claims the v9 Firestore rules enforce.
+// ════════════════════════════════════════════════════════════════════════
+
+import { signInWithCustomToken } from "firebase/auth";
+import { auth } from "./firebase";
+import type { StaffMember } from "./types";
+
+export const STAFF_AUTH_ENABLED: boolean =
+  (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_STAFF_AUTH === "1";
+
+const CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
+const TIMEOUT_MS = 15000;
+
+export type StaffAuthFailure = "bad_credentials" | "locked" | "invalid_input" | "network" | "error";
+
+export interface ServerLoginResult {
+  ok: boolean;
+  staff?: StaffMember;
+  reason?: StaffAuthFailure;
+  /** Seconds until the server lockout lifts (reason === "locked"). */
+  retryAfterSec?: number;
+}
+
+type WireStaff = {
+  id: string; name: string; role: string; roles?: string[];
+  active?: boolean; canSettle?: boolean; canRedeem?: boolean;
+  kdsAccess?: string; phone?: string;
+};
+
+function toStaffMember(w: WireStaff): StaffMember {
+  return {
+    id: w.id,
+    name: w.name,
+    pin: "", // never present client-side under server auth
+    role: (w.role || "hostess") as StaffMember["role"],
+    roles: w.roles as StaffMember["roles"],
+    active: w.active !== false,
+    canSettle: w.canSettle === true,
+    canRedeem: w.canRedeem === true,
+    kdsAccess: w.kdsAccess as StaffMember["kdsAccess"],
+    phone: w.phone,
+  } as StaffMember;
+}
+
+async function post(path: string, body: Record<string, unknown>, idToken?: string): Promise<{
+  status: number;
+  json: Record<string, unknown> | null;
+}> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(`${CF_BASE}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    let json: Record<string, unknown> | null = null;
+    try { json = (await res.json()) as Record<string, unknown>; } catch { /* non-JSON */ }
+    return { status: res.status, json };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function failureFrom(status: number, json: Record<string, unknown> | null): ServerLoginResult {
+  const reason = (json?.reason as StaffAuthFailure) || (status === 429 ? "locked" : "error");
+  return {
+    ok: false,
+    reason: ["bad_credentials", "locked", "invalid_input", "error"].includes(reason) ? reason : "error",
+    retryAfterSec: typeof json?.retryAfterSec === "number" ? (json.retryAfterSec as number) : undefined,
+  };
+}
+
+/** Full login: EmpID + PIN → server check → Firebase custom-token session. */
+export async function serverStaffLogin(empId: string, pin: string): Promise<ServerLoginResult> {
+  try {
+    const { status, json } = await post("/staffLogin", { empId, pin });
+    if (!json?.ok || typeof json.token !== "string" || !json.staff) return failureFrom(status, json);
+    await signInWithCustomToken(auth, json.token as string);
+    return { ok: true, staff: toStaffMember(json.staff as WireStaff) };
+  } catch (e) {
+    console.warn("[staff-auth] login failed (network)", e);
+    return { ok: false, reason: "network" };
+  }
+}
+
+/** Boss-tile PIN-only login (manager/admin roster staff only). */
+export async function serverPinOnlyManagerLogin(pin: string): Promise<ServerLoginResult> {
+  try {
+    const { status, json } = await post("/staffLogin", { pin, pinOnlyManager: true });
+    if (!json?.ok || typeof json.token !== "string" || !json.staff) return failureFrom(status, json);
+    await signInWithCustomToken(auth, json.token as string);
+    return { ok: true, staff: toStaffMember(json.staff as WireStaff) };
+  } catch (e) {
+    console.warn("[staff-auth] pin-only login failed (network)", e);
+    return { ok: false, reason: "network" };
+  }
+}
+
+/** Re-verify the CURRENT staffer's PIN (idle unlock) — no session change. */
+export async function serverVerifyPin(empId: string, pin: string): Promise<ServerLoginResult> {
+  try {
+    const { status, json } = await post("/staffLogin", { empId, pin, verifyOnly: true });
+    if (!json?.ok || !json.staff) return failureFrom(status, json);
+    return { ok: true, staff: toStaffMember(json.staff as WireStaff) };
+  } catch (e) {
+    console.warn("[staff-auth] verify failed (network)", e);
+    return { ok: false, reason: "network" };
+  }
+}
+
+/** Manager-approval check (PIN only): venue Manager PIN OR any active
+ *  manager/admin staffer's personal PIN. Returns who approved. */
+export async function serverVerifyManagerPin(pin: string): Promise<ServerLoginResult> {
+  try {
+    const { status, json } = await post("/staffLogin", { pin, requireManager: true });
+    if (!json?.ok || !json.staff) return failureFrom(status, json);
+    const s = json.staff as { id: string; name: string; role: string };
+    return { ok: true, staff: toStaffMember({ id: s.id, name: s.name, role: s.role, active: true }) };
+  } catch (e) {
+    console.warn("[staff-auth] manager verify failed (network)", e);
+    return { ok: false, reason: "network" };
+  }
+}
+
+/** Staff-CRM: set/reset a staffer's PIN (server hashes it; never stored
+ *  in plaintext anywhere). Caller must be a logged-in manager/boss. */
+export async function serverSetStaffPin(targetEmpId: string, newPin: string): Promise<{ ok: boolean; reason?: StaffAuthFailure | "forbidden" }> {
+  try {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, reason: "error" };
+    const idToken = await user.getIdToken();
+    const { json } = await post("/setStaffPin", { targetEmpId, newPin }, idToken);
+    if (json?.ok) return { ok: true };
+    return { ok: false, reason: (json?.reason as StaffAuthFailure | "forbidden") || "error" };
+  } catch (e) {
+    console.warn("[staff-auth] setStaffPin failed", e);
+    return { ok: false, reason: "network" };
+  }
+}

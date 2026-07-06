@@ -25,6 +25,12 @@
 import { doc, getDoc, setDoc, serverTimestamp, Timestamp } from "firebase/firestore";
 import { db } from "./firebase";
 import { sha256 } from "./firestore-hod";
+// 🆕 2026-07-07 Path A — under VITE_STAFF_AUTH=1 every manager-PIN check is
+// verified SERVER-SIDE (staffLogin cloud function, requireManager mode) and
+// the check becomes FAIL-CLOSED: no server confirmation → no approval. The
+// server accepts the venue-wide Manager PIN *or* any active manager/admin
+// staffer's personal PIN (superset of the legacy behaviour).
+import { STAFF_AUTH_ENABLED, serverVerifyManagerPin } from "./staff-auth";
 
 // sha256("8888") — the historical hard-coded Manager PIN.
 export const DEFAULT_MANAGER_PIN_HASH =
@@ -95,10 +101,19 @@ export async function checkManagerPinHash(h: string): Promise<boolean> {
   return false;
 }
 
-/** Verify a raw typed PIN against the active Manager PIN. Never throws. */
+/** Verify a raw typed PIN against the active Manager PIN. Never throws.
+ *  Path A (VITE_STAFF_AUTH=1): server-verified + fail-closed. */
 export async function checkManagerPin(pin: string): Promise<boolean> {
   const v = (pin || "").trim();
   if (!v) return false;
+  if (STAFF_AUTH_ENABLED) {
+    try {
+      const res = await serverVerifyManagerPin(v);
+      return res.ok;
+    } catch {
+      return false; // fail-closed under server auth
+    }
+  }
   try {
     return await checkManagerPinHash(await sha256(v));
   } catch {

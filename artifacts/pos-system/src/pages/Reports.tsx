@@ -1124,7 +1124,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
     } else if (tallyVerdictFilter !== "all" && r.verdict !== tallyVerdictFilter) return false;
     if (search.trim()) {
       const q = search.toLowerCase();
-      if (!`${r.tableId} ${r.customerName} ${r.captain} ${r.floor}`.toLowerCase().includes(q)) return false;
+      if (!`${r.tableId} ${r.customerName} ${r.captain} ${r.floor} ${r.bookingRef} ${r.phone} ${r.reservationId}`.toLowerCase().includes(q)) return false;
     }
     return true;
   }), [tallyRows, tallyVerdictFilter, search]);
@@ -1592,7 +1592,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
           REPORT view, which has its own range picker + export) */}
       {view !== "sales" && (
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12, alignItems: "center" }}>
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="🔍 Search name / phone / table / captain / event"
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="🔍 Search name / phone / table / captain / ref / event"
           style={{ flex: "1 1 240px", padding: "8px 12px", borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 12 }} />
         <button onClick={() => setShowFilters(!showFilters)}
           title="Show / hide source + ambiguity filters"

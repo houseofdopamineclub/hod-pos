@@ -1,6 +1,17 @@
 import { createContext, useContext, useState, useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { StaffMember, StaffRole } from "./types";
 import { subscribeToStaff, logAudit, healOwnerStaffDoc } from "./firestore";
+// 🆕 2026-07-07 Path A — server-side login (VITE_STAFF_AUTH=1). Flag off →
+// none of these are ever called and the legacy roster-compare path is
+// byte-identical.
+import {
+  STAFF_AUTH_ENABLED,
+  serverStaffLogin,
+  serverPinOnlyManagerLogin,
+  serverVerifyPin,
+  type ServerLoginResult,
+} from "./staff-auth";
+import { auth, resetToAnonymous } from "./firebase";
 
 // 🆕 2026-05-25 (Khushi) — Per-staff login v2:
 //   • 10-hour absolute session (was 9hr) — auto-logout 10h after first login.
@@ -106,6 +117,15 @@ interface StaffContextValue {
    * success so the caller can decide if a mode-picker is needed.
    */
   loginByStaffId: (staffId: string, pin: string, preferMode?: StaffRole | null) => StaffMember | null;
+  /**
+   * 🆕 Path A (VITE_STAFF_AUTH=1) — server-verified login. The PIN is checked
+   * by the staffLogin cloud function (hashed, throttled) and the tablet signs
+   * in with a per-staff custom token. Returns the failure reason so the UI
+   * can show server lockout timers.
+   */
+  loginByStaffIdServer: (staffId: string, pin: string, preferMode?: StaffRole | null) => Promise<ServerLoginResult>;
+  /** 🆕 Path A — Boss-tile PIN-only server login (manager/admin staff only). */
+  loginPinOnlyServer: (pin: string, preferMode?: StaffRole | null) => Promise<ServerLoginResult>;
   logout: () => void;
   isLoggedIn: boolean;
   /**
@@ -130,6 +150,8 @@ interface StaffContextValue {
   isIdleLocked: boolean;
   /** Attempt to clear idle lock by re-entering currentStaff's PIN. */
   unlockIdle: (pin: string) => boolean;
+  /** 🆕 Path A — server-verified idle unlock (VITE_STAFF_AUTH=1). */
+  unlockIdleServer: (pin: string) => Promise<boolean>;
 }
 
 const StaffContext = createContext<StaffContextValue | null>(null);
@@ -230,6 +252,15 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     if (currentStaff || allStaff.length === 0) return;
     const s = readSession();
     if (!s) return;
+    // 🆕 Path A — under server auth the Firebase session IS the identity
+    // (custom-token uid === staffId). Only restore the local session when the
+    // matching Firebase session also survived; a stale/anonymous Firebase
+    // session means Firestore would deny every staff write anyway.
+    if (STAFF_AUTH_ENABLED) {
+      const uid = auth.currentUser?.uid;
+      if (!uid) return;               // Firebase still restoring — retry on next roster tick
+      if (uid !== s.staffId) { clearSession(); return; }
+    }
     const found = allStaff.find((m) => m.id === s.staffId && m.active);
     if (found) {
       setCurrentStaff(found);
@@ -334,6 +365,30 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     return null;
   }, [allStaff, auditAuth]);
 
+  // 🆕 Path A — shared session-commit for the server login paths.
+  const commitServerLogin = useCallback((found: StaffMember, preferMode: StaffRole | null, via: string): void => {
+    setCurrentStaff(found);
+    const exp = Date.now() + SESSION_TTL_MS;
+    const chosen = resolveActiveMode(found, preferMode);
+    if (found.id) writeSession(found.id, exp, chosen);
+    setSessionExpiresAt(exp);
+    setActiveModeState(chosen);
+    setIsIdleLocked(false);
+    auditAuth("login", found, { via });
+  }, [auditAuth]);
+
+  const loginByStaffIdServer = useCallback(async (staffId: string, pin: string, preferMode: StaffRole | null = null): Promise<ServerLoginResult> => {
+    const res = await serverStaffLogin(staffId.trim().toUpperCase(), pin);
+    if (res.ok && res.staff) commitServerLogin(res.staff, preferMode, "server-id-pin");
+    return res;
+  }, [commitServerLogin]);
+
+  const loginPinOnlyServer = useCallback(async (pin: string, preferMode: StaffRole | null = null): Promise<ServerLoginResult> => {
+    const res = await serverPinOnlyManagerLogin(pin);
+    if (res.ok && res.staff) commitServerLogin(res.staff, preferMode, "server-pin-only");
+    return res;
+  }, [commitServerLogin]);
+
   const setActiveMode = useCallback((mode: StaffRole | null) => {
     setActiveModeState(mode);
     if (currentStaff?.id && sessionExpiresAt) {
@@ -361,6 +416,9 @@ export function StaffProvider({ children }: { children: ReactNode }) {
       ];
       for (const k of keys) sessionStorage.removeItem(k);
     } catch {}
+    // 🆕 Path A — drop the per-staff custom-token Firebase session and fall
+    // back to anonymous so public reads keep working on the login screen.
+    if (STAFF_AUTH_ENABLED) resetToAnonymous().catch(() => {});
   }, [auditAuth]);
   logoutRef.current = logout;
 
@@ -389,6 +447,15 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     return false;
   }, [currentStaff]);
 
+  // 🆕 Path A — idle unlock verified by the server (roster no longer carries
+  // PINs under VITE_STAFF_AUTH=1).
+  const unlockIdleServer = useCallback(async (pin: string): Promise<boolean> => {
+    if (!currentStaff?.id) return false;
+    const res = await serverVerifyPin(currentStaff.id, pin);
+    if (res.ok) { setIsIdleLocked(false); return true; }
+    return false;
+  }, [currentStaff]);
+
   // Derived values for mode picker.
   // 🔄 2026-05-25 (Khushi fix) — Picker fires ONLY when the user has 2+
   // EXPLICIT mode roles (hostess/captain/bartender). Admin universality is
@@ -407,6 +474,8 @@ export function StaffProvider({ children }: { children: ReactNode }) {
         allStaff,
         login,
         loginByStaffId,
+        loginByStaffIdServer,
+        loginPinOnlyServer,
         logout,
         isLoggedIn: !!currentStaff,
         hasRole,
@@ -417,6 +486,7 @@ export function StaffProvider({ children }: { children: ReactNode }) {
         needsModePicker,
         isIdleLocked,
         unlockIdle,
+        unlockIdleServer,
       }}
     >
       {children}

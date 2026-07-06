@@ -48,12 +48,32 @@ type AuditEvent =
 
 type Filter = "tonight" | "duplicates" | "voids" | "overrides" | "kots" | "bills" | "silent-edits";
 
+/** Everything about one audit row that should be searchable: ref, table,
+ *  customer, phone, staff, AND item names (so "sex on the beach" finds the
+ *  exact KOT it was punched on — the FD5-leakage trace). */
+function auditSearchText(ev: AuditEvent): string {
+  const parts: Array<string | undefined> = [];
+  if (ev.kind === "bill") {
+    parts.push(ev.row.ref, ev.row.customerName, ev.row.billNumber, ev.row.invoiceNumber, ev.row.by);
+  } else if (ev.kind === "kot") {
+    parts.push(ev.tableId, ev.customerName, ev.staff, ev.punchedBy, ...(ev.items || []).map((it) => it.n));
+  } else if (ev.kind === "void") {
+    parts.push(ev.tableId, ev.customerName, ev.customerPhone, ev.by, ...(ev.voided || []).map((v) => v.n));
+  } else if (ev.kind === "override") {
+    parts.push(ev.tableId, ev.by, ev.overrideKind);
+  } else if (ev.kind === "silent-edit") {
+    parts.push(ev.tableId, ev.customerName, ev.by, ...(ev.removed || []).map((v) => v.n));
+  }
+  return parts.filter(Boolean).join(" ").toLowerCase();
+}
+
 export default function AuditPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<Filter>("tonight");
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<AuditEvent | null>(null);
+  const [search, setSearch] = useState("");
   // 📅 Download date range — defaults to tonight's operational night. Picking
   // wider dates pulls that exact range from the permanent cloud log.
   const todayNight = useMemo(() => getOperationalNightStr(), []);
@@ -94,17 +114,22 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   // ⬇ Download KOTs + Bills export (already-loaded data → 0 extra reads).
   const nightStart = operationalNightStartMs();
   const isTonight = (ev: AuditEvent) => new Date(ev.at).getTime() >= nightStart;
+  const q = search.trim().toLowerCase();
   const filtered = useMemo(() => events.filter((ev) => {
     if (new Date(ev.at).getTime() < nightStart) return false; // every tab = TONIGHT only (history is via ⬇ Download)
-    if (filter === "tonight") return true;
-    if (filter === "duplicates") return (ev.kind === "bill" && ev.row.isDuplicate) || (ev.kind === "kot" && ev.isDuplicate);
-    if (filter === "voids") return ev.kind === "void";
-    if (filter === "overrides") return ev.kind === "override";
-    if (filter === "kots") return ev.kind === "kot";
-    if (filter === "bills") return ev.kind === "bill";
-    if (filter === "silent-edits") return ev.kind === "silent-edit";
+    let tabOk: boolean;
+    if (filter === "tonight") tabOk = true;
+    else if (filter === "duplicates") tabOk = (ev.kind === "bill" && ev.row.isDuplicate) || (ev.kind === "kot" && ev.isDuplicate);
+    else if (filter === "voids") tabOk = ev.kind === "void";
+    else if (filter === "overrides") tabOk = ev.kind === "override";
+    else if (filter === "kots") tabOk = ev.kind === "kot";
+    else if (filter === "bills") tabOk = ev.kind === "bill";
+    else if (filter === "silent-edits") tabOk = ev.kind === "silent-edit";
+    else tabOk = true;
+    if (!tabOk) return false;
+    if (q && !auditSearchText(ev).includes(q)) return false;
     return true;
-  }), [events, filter, nightStart]);
+  }), [events, filter, nightStart, q]);
 
   const tonightEvents = events.filter(isTonight);
   const counts = {
@@ -397,6 +422,28 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         </div>
       </div>
 
+      {/* 🔍 Search — ref / table / name / phone / staff / item name. Filters the
+          on-screen tonight list (all tabs). For past dates use the Download above. */}
+      <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center", flexWrap: "wrap" }}>
+        <input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="🔍 Search ref / table / name / phone / staff / item"
+          style={{ flex: "1 1 240px", padding: "10px 14px", background: "#fff", border: "2px solid #000", boxShadow: "2px 2px 0px rgba(0,0,0,.35)", color: "#000", fontSize: 13, fontWeight: 600 }}
+        />
+        {q && (
+          <span style={{ fontSize: 12, fontWeight: 800, color: "#000", background: "#F2C744", border: "2px solid #000", padding: "6px 10px", whiteSpace: "nowrap" }}>
+            {filtered.length} found
+          </span>
+        )}
+        {q && (
+          <button onClick={() => setSearch("")}
+            style={{ padding: "8px 12px", fontSize: 12, fontWeight: 800, cursor: "pointer", background: "#fff", color: "#000", border: "2px solid #000", boxShadow: "2px 2px 0px rgba(0,0,0,.35)" }}>
+            ✕ Clear
+          </button>
+        )}
+      </div>
+
       {/* Filter tab bar */}
       <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
         {([
@@ -427,7 +474,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
       {!loading && !error && filtered.length === 0 && (
         <div style={{ textAlign: "center", padding: 40, color: "#444", border: "2px dashed #999", fontWeight: 600 }}>
-          Nothing for tonight yet. Use 📥 Download Bills + KOTs above to pull any past dates.
+          {q
+            ? `No matches for "${search.trim()}" in tonight's log. Try a different ref, table, name, or item — or use 📥 Download Bills + KOTs above for past dates.`
+            : "Nothing for tonight yet. Use 📥 Download Bills + KOTs above to pull any past dates."}
         </div>
       )}
 

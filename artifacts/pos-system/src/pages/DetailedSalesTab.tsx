@@ -6,8 +6,10 @@
 //  PRICE, DISCOUNT, NET SALES, CHARGE, TAX, ROUND OFF, TOTAL, TOTAL WITHOUT
 //  SERVICE CHARGE, TIPS, APC, NC and VOID rows + a DEPARTMENTS block.
 //
-//  DATA — one-shot fetchVenueRange for TONIGHT only (no live listeners; the
-//  owner taps 🔄 REFRESH to update — idle Boss Mode pays ZERO reads):
+//  DATA — one-shot fetchVenueRange for the SELECTED business date (default
+//  tonight; 📅 calendar picks any past night — RUNNING is tonight-only). No
+//  live listeners; the owner taps 🔄 REFRESH to update — idle Boss pays ZERO
+//  reads:
 //   • CLOSED       = buildSalesTickets (settled bills — the SAME rows the
 //                    Sales Report CSV / Account Summary use, to the rupee).
 //   • RUNNING      = buildRunningTickets (open tables + never-printed bar
@@ -54,21 +56,30 @@ export default function DetailedSalesTab() {
   const [cons, setCons] = useState<AccountSummary | null>(null);
   const [nc, setNc] = useState<CountAmt>({ checks: 0, amount: 0 });
   const [voids, setVoids] = useState<CountAmt>({ checks: 0, amount: 0 });
+  // 🆕 calendar — null = live "tonight" mode; a date string = history mode.
+  const [pickedDate, setPickedDate] = useState<string | null>(null);
   const autoLoaded = useRef(false);
 
-  const load = async () => {
+  // 🆕 2026-07-07 (Khushi) — calendar: pass a target night to view ANY past
+  // date. No target = tonight (recomputed at tap time — the tab may stay open
+  // across the 7AM rollover).
+  const load = async (target?: string) => {
     if (loading) return;
     autoLoaded.current = true;
     setLoading(true); setErr("");
     try {
-      // recompute at tap time — the tab may stay open across the 7AM rollover
-      const n = getOperationalNightStr();
+      const tonight = getOperationalNightStr();
+      const n = target || tonight;
+      const isTonight = n === tonight;
       setNight(n);
       const raw = await fetchVenueRange(n, n);
       const closedT: SalesTicketRow[] = buildSalesTickets(raw).filter((t) => !t.night || t.night === n);
-      const runningT: SalesTicketRow[] = buildRunningTickets(raw).filter((t) => !t.night || t.night === n);
+      // RUNNING only makes sense for TONIGHT — a past night has no open tables.
+      const runningT: SalesTicketRow[] = isTonight
+        ? buildRunningTickets(raw).filter((t) => !t.night || t.night === n)
+        : [];
       setClosed(buildAccountSummary(closedT, foodNames));
-      setRunning(buildAccountSummary(runningT, foodNames));
+      setRunning(isTonight ? buildAccountSummary(runningT, foodNames) : null);
       setCons(buildAccountSummary([...closedT, ...runningT], foodNames));
 
       // ── NC checks/amount TONIGHT (comp + bill-due + owner tabs) ──
@@ -205,13 +216,40 @@ export default function DetailedSalesTab() {
           <div className="text-lg font-black">📊 DETAILED SALES — LIVE DASHBOARD</div>
           <div className="text-xs font-bold" style={{ color: "#555" }}>
             BUSINESS DATE : {night}{" "}
-            <span className="px-1.5 py-0.5 text-[10px] font-black"
-              style={{ background: "#23A094", color: "#fff", border: "1px solid #000" }}>OPEN</span>
+            {pickedDate ? (
+              <span className="px-1.5 py-0.5 text-[10px] font-black"
+                style={{ background: "#555", color: "#fff", border: "1px solid #000" }}>HISTORY</span>
+            ) : (
+              <span className="px-1.5 py-0.5 text-[10px] font-black"
+                style={{ background: "#23A094", color: "#fff", border: "1px solid #000" }}>OPEN</span>
+            )}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {asOf && <span className="text-xs font-bold" style={{ color: "#555" }}>LAST UPDATED : {asOf}</span>}
-          <button onClick={() => void load()} disabled={loading}
+          {/* 🆕 calendar — pick any past business date */}
+          <input
+            type="date"
+            value={pickedDate || night}
+            max={getOperationalNightStr()}
+            disabled={loading}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (!v) return;
+              if (v === getOperationalNightStr()) { setPickedDate(null); void load(); }
+              else { setPickedDate(v); void load(v); }
+            }}
+            className="px-2 py-1.5 text-sm font-black"
+            style={{ background: "#fff", border: "2px solid #000", boxShadow: SHADOW_SM, fontFamily: "inherit" }}
+          />
+          {pickedDate && (
+            <button onClick={() => { setPickedDate(null); void load(); }} disabled={loading}
+              className="px-3 py-1.5 text-sm font-black"
+              style={{ background: loading ? "#ddd" : "#FFC900", border: "2px solid #000", boxShadow: SHADOW_SM }}>
+              ↩ TODAY
+            </button>
+          )}
+          <button onClick={() => void load(pickedDate || undefined)} disabled={loading}
             className="px-3 py-1.5 text-sm font-black"
             style={{ background: loading ? "#ddd" : "#FF90E8", border: "2px solid #000", boxShadow: SHADOW_SM }}>
             {loading ? "LOADING…" : "🔄 REFRESH"}
@@ -309,9 +347,10 @@ export default function DetailedSalesTab() {
 
       <div className="text-[11px] font-bold pb-6" style={{ color: "#666" }}>
         CLOSED = settled bills (same rows as the Sales Report CSV). RUNNING = open tables + bar tabs
-        not yet billed (SC/GST estimated from items). CONSOLIDATED = both together. NC + VOIDS are
-        tonight-wide. TIPS is always 0.00 (not captured as a tender). Numbers refresh only when you
-        tap 🔄 REFRESH — nothing auto-polls.
+        not yet billed (SC/GST estimated from items — only shown for tonight; past dates have no
+        running tables). CONSOLIDATED = both together. NC + VOIDS are for the selected night. TIPS is
+        always 0.00 (not captured as a tender). Use the 📅 calendar to view any past business date —
+        numbers refresh only when you pick a date or tap 🔄 REFRESH, nothing auto-polls.
       </div>
     </div>
   );

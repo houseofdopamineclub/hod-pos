@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
+import { STAFF_AUTH_ENABLED } from "@/lib/staff-auth";
 import { seedDefaultStaff, seedDefaultAggregatorSettings } from "@/lib/firestore";
 import { FEATURES } from "@/lib/feature-flags";
 import type { StaffRole } from "@/lib/types";
@@ -195,7 +196,7 @@ const ORB_CSS = `
 `;
 
 export default function LoginPage() {
-  const { login, loginByStaffId, allStaff, currentStaff, hasRole, isLoggedIn, logout, setActiveMode } = useStaff();
+  const { login, loginByStaffId, loginByStaffIdServer, loginPinOnlyServer, allStaff, currentStaff, hasRole, isLoggedIn, logout, setActiveMode } = useStaff();
   const [, setLocation] = useLocation();
   const [pin, setPin] = useState("");
   const [staffId, setStaffId] = useState("");
@@ -203,6 +204,7 @@ export default function LoginPage() {
   const [seeding, setSeeding] = useState(false);
   const [pendingMode, setPendingMode] = useState<PendingMode | null>(null);
   const idInputRef = useRef<HTMLInputElement>(null);
+  const loginInFlightRef = useRef(false);
 
   // 🆕 2026-06-05 v3.227 (Khushi) — WRONG-PIN LOCKOUT. 5 wrong attempts (across
   // Boss + any staff mode, this device/session) → 60s lockout before the LOGIN
@@ -317,8 +319,67 @@ export default function LoginPage() {
     setPin(""); setStaffId(""); setError("");
   };
 
+  // 🆕 2026-07-07 Path A (VITE_STAFF_AUTH=1) — server-verified login for both
+  // tile types. Boss tile (PIN-only) → pinOnlyManager mode (manager/admin
+  // roster staff only); staff tiles → EmpID+PIN. Server enforces hashing +
+  // 5-fails/10-min lockout on top of the local counter.
+  const tryLoginServer = async (fullPin: string) => {
+    if (!pendingMode) return;
+    // Synchronous in-flight guard — repeated keypad taps / Enter must never
+    // fire concurrent staffLogin calls (overlapping signInWithCustomToken +
+    // navigation is flaky-session territory).
+    if (loginInFlightRef.current) return;
+    if (lockUntil > Date.now()) {
+      flashError(`LOCKED — WAIT ${Math.ceil((lockUntil - Date.now()) / 1000)}S`);
+      return;
+    }
+    loginInFlightRef.current = true;
+    try {
+      await doLoginServer(fullPin);
+    } finally {
+      loginInFlightRef.current = false;
+    }
+  };
+
+  const doLoginServer = async (fullPin: string) => {
+    if (!pendingMode) return;
+    const target = pendingMode.href;
+    const flashFail = (reason?: string, retryAfterSec?: number) => {
+      if (reason === "locked") {
+        flashError(`LOCKED — WAIT ${Math.ceil((retryAfterSec || 600) / 60)} MIN (SERVER)`);
+        return;
+      }
+      if (reason === "network") { flashError("NETWORK ERROR — CHECK WIFI"); return; }
+      registerFail();
+      flashError(pendingMode.authMode === "pin" ? "WRONG PIN" : "WRONG ID OR PIN");
+    };
+    if (pendingMode.authMode === "pin") {
+      const res = await loginPinOnlyServer(fullPin, TILE_MODE[pendingMode.key]);
+      if (!res.ok) { flashFail(res.reason, res.retryAfterSec); return; }
+      clearFails();
+      navigateAndClear(target);
+      return;
+    }
+    const id = staffId.trim().toUpperCase();
+    if (!id) { flashError("ENTER EMPLOYEE ID"); return; }
+    const modeLabel = pendingMode.label;
+    const modeRoles = pendingMode.roles;
+    const res = await loginByStaffIdServer(id, fullPin, TILE_MODE[pendingMode.key]);
+    if (!res.ok || !res.staff) { flashFail(res.reason, res.retryAfterSec); return; }
+    const allowed = hasRoleOnStaff(res.staff.role, res.staff.roles, ["admin", ...modeRoles]);
+    if (!allowed) {
+      registerFail();
+      flashError(`NOT AUTHORISED FOR ${modeLabel.toUpperCase()}`);
+      logout();
+      return;
+    }
+    clearFails();
+    navigateAndClear(target);
+  };
+
   const tryLogin = (fullPin: string) => {
     if (!pendingMode) return;
+    if (STAFF_AUTH_ENABLED) { void tryLoginServer(fullPin); return; }
     // 🆕 v3.227 — hard stop while locked out after too many wrong PINs.
     if (lockUntil > Date.now()) {
       flashError(`LOCKED — WAIT ${Math.ceil((lockUntil - Date.now()) / 1000)}S`);

@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
+import { STAFF_AUTH_ENABLED } from "@/lib/staff-auth";
 import type { StaffRole } from "@/lib/types";
 
 // 🆕 2026-05-25 (Khushi) — Two app-level overlays:
@@ -164,7 +165,7 @@ export function ModePickerOverlay() {
 }
 
 export function IdleLockOverlay() {
-  const { isIdleLocked, currentStaff, unlockIdle, logout } = useStaff();
+  const { isIdleLocked, currentStaff, unlockIdle, unlockIdleServer, logout } = useStaff();
   const [pin, setPin] = useState("");
   const [err, setErr] = useState("");
   const [fails, setFails] = useState(0);
@@ -176,17 +177,27 @@ export function IdleLockOverlay() {
 
   if (!isIdleLocked || !currentStaff) return null;
 
+  const registerUnlockFail = () => {
+    const f = fails + 1;
+    setFails(f);
+    setErr(`Wrong PIN (${f} wrong)`);
+    setPin("");
+    // 5 wrong → force full logout for safety.
+    if (f >= 5) { logout(); }
+  };
+
   const submit = () => {
+    // 🆕 Path A (VITE_STAFF_AUTH=1) — the roster no longer carries PINs, so
+    // the unlock is re-verified by the staffLogin cloud function (verifyOnly).
+    // PINs are 4–6 digits under server auth (the Staff CRM issues 5-digit).
+    if (STAFF_AUTH_ENABLED) {
+      if (pin.length < 4) { setErr("Enter your PIN (4–6 digits)."); return; }
+      void unlockIdleServer(pin).then((ok) => { if (!ok) registerUnlockFail(); });
+      return;
+    }
     if (pin.length !== 4) { setErr("Enter your 4-digit PIN."); return; }
     const ok = unlockIdle(pin);
-    if (!ok) {
-      const f = fails + 1;
-      setFails(f);
-      setErr(`Wrong PIN (${f} wrong)`);
-      setPin("");
-      // 5 wrong → force full logout for safety.
-      if (f >= 5) { logout(); }
-    }
+    if (!ok) registerUnlockFail();
   };
 
   return (
@@ -222,14 +233,14 @@ export function IdleLockOverlay() {
           type="text"
           inputMode="numeric"
           pattern="[0-9]*"
-          maxLength={4}
+          maxLength={STAFF_AUTH_ENABLED ? 6 : 4}
           name="hodpin"
           autoComplete="off"
           data-form-type="other"
           value={pin}
-          onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, STAFF_AUTH_ENABLED ? 6 : 4))}
           autoFocus
-          placeholder="4-digit PIN"
+          placeholder={STAFF_AUTH_ENABLED ? "Enter your PIN" : "4-digit PIN"}
           style={{
             width: "100%", padding: "14px 16px", borderRadius: 12,
             background: "rgba(255,255,255,.06)", border: "1px solid rgba(255,255,255,.12)",
