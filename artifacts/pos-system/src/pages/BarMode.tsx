@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
-  sha256, searchCovers, searchBookingsAndGuestlist, subscribeToCover, rechargeCover, activateCoverOrder,
+  sha256, searchCovers, searchBookingsAndGuestlist, subscribeToCover, rechargeCover, activateCoverOrder, parkBarOrder, subscribeBarParkedCovers, healBarParkedFlag,
   logBarSession, printKOT, printBill, recordWalletBillPrint, runBillBookkeepingBg, voidWalletBill, voidWalletRound, printBillVoid, printKOTVoid,
   recordPendingPaymentScreenshot,
   getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, allocateInvoiceNumber,
@@ -392,6 +392,8 @@ function DiscountModal({ current, onApply, onClose }: {
 
 function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   cover: HodCover; staffName: string; onClose: () => void; openNonce?: number;
+  // (PARK & NEXT v2) — no onParked callback needed: the bar-home parked strip
+  // is now fed live by subscribeBarParkedCovers (barParked flag on the cover).
 }) {
   const [cv, setCv] = useState<HodCover>(cover);
   const [cart, setCart] = useState<Record<string, CartItem>>({});
@@ -421,6 +423,8 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   const [rcSplit, setRcSplit] = useState<{ cash: string; upi: string; card: string }>({ cash: "", upi: "", card: "" });
   const [rcBusy, setRcBusy] = useState(false);
   const [actBusy, setActBusy] = useState(false);
+  // 🆕 2026-07-06 (Khushi PARK & NEXT) — busy flag for parking the cart.
+  const [parkBusy, setParkBusy] = useState(false);
   const [billBusy, setBillBusy] = useState(false);
   const [billDone, setBillDone] = useState<{ billNumber: string; total: number; itemCount: number; isDuplicate: boolean; withKot?: boolean } | null>(null);
   const [actDone, setActDone] = useState(false);
@@ -505,6 +509,26 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     setBarDiscPct(0);
     setScOn(true);
     pendingWalkInTendersRef.current = null; // fresh cover open → never carry a prior walk-in's tender onto this bill
+    // 🆕 2026-07-06 (Khushi PARK & NEXT) — if THIS bartender previously PARKED
+    // an order on this wallet with a deliberate SC-off / discount setting, the
+    // guest was quoted THAT total. Restore the stamps from the newest parked
+    // round so the reopen total matches what the guest was told to pay — a
+    // default reset here would silently re-add SC / drop the discount and the
+    // activation would debit MORE than quoted. This does NOT weaken the
+    // "discount is deliberate" rule: the stamps were set deliberately (behind
+    // the same OTP/toggle gates) at park time; customer self-order rounds
+    // never carry these stamps, so defaults still apply to them.
+    try {
+      const rds = (cover?.tabRounds || []) as any[];
+      for (let i = rds.length - 1; i >= 0; i--) {
+        const rd = rds[i];
+        if (rd && rd.status === "preparing" && rd.source === "bar_parked") {
+          if (rd.scOn === false) setScOn(false);
+          if (Number(rd.discountPct) > 0) setBarDiscPct(Number(rd.discountPct));
+          break;
+        }
+      }
+    } catch {}
     // 🆕 2026-06-30 (Khushi) — PREFILL the bartender's kitchen-note box with any
     // note the CUSTOMER typed on their own bar self-order (parked as a
     // 'preparing' round on the cover). Without this the customer's "extra spicy"
@@ -623,7 +647,9 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     : Math.max(0, rcAmtNum);
 
   useEffect(() => {
-    const unsub = subscribeToCover(cover.id, (fresh) => { if (fresh) setCv(fresh); });
+    // (PARK & NEXT v2) healBarParkedFlag: wallets parked BEFORE the barParked
+    // flag existed get stamped on open so the bar-home card strip finds them.
+    const unsub = subscribeToCover(cover.id, (fresh) => { if (fresh) { setCv(fresh); healBarParkedFlag(fresh); } });
     return unsub;
   }, [cover.id]);
 
@@ -661,10 +687,22 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   // round prefill here as a bartender pre-order (showing in BOTH bar + captain).
   // Bar self-orders ('customer_self_order_bar'), recharge-at-bar
   // ('recharge_at_bar') and sourceless legacy rounds still surface as before.
-  const _preparing = (cv.tabRounds || []).find(
+  // 🆕 2026-07-06 (Khushi PARK & NEXT) — aggregate ALL eligible preparing
+  // rounds (was: first only). A wallet can now hold BOTH a bartender-parked
+  // round AND a customer bar self-order; the activation path merges every
+  // eligible round's items into ONE activated round (activateCoverOrder
+  // consolidates server-side), so the display + totals here must include all
+  // of them or the extra rounds' items would vanish from the bill (leakage).
+  const _eligiblePrepRounds = (cv.tabRounds || []).filter(
     (r) => r && r.status === "preparing" && String((r as any).source || "").toLowerCase() !== "customer_self_order",
   );
-  const preOrderItems: HodOrderItem[] = (_preparing?.items as HodOrderItem[] | undefined) || cv.pendingOrder?.items || [];
+  const _preparing = _eligiblePrepRounds[0];
+  // The −/+ out-of-stock editor writes back via updatePreparingRoundItems,
+  // which targets ONE round — only safe when exactly one eligible round exists.
+  const canEditPreOrder = _eligiblePrepRounds.length === 1;
+  const preOrderItems: HodOrderItem[] = _eligiblePrepRounds.length > 0
+    ? _eligiblePrepRounds.flatMap((r) => (r.items as HodOrderItem[] | undefined) || [])
+    : (cv.pendingOrder?.items || []);
   // Tax-inclusive totals so customer-app cart total === bartender screen === wallet debit.
   // 🆕 2026-06-30 (Khushi) — pre-order total honors the per-round SC toggle +
   // bar discount so the customer-pre-order card matches what actually gets billed.
@@ -842,6 +880,24 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   // 2026-05-11 (Khushi) — pre-fill MUST equal the EXACT shortfall.
   // Customers refuse to pay even ₹10 extra. No round-up to ₹50.
   const suggestedRecharge = deficit > 0 ? Math.ceil(deficit) : 0;
+  // 🆕 2026-07-06 (Khushi PARK & NEXT follow-up) — reopening a PARKED wallet
+  // must land back where the bartender left off: the RECHARGE screen, amount
+  // pre-set to the shortfall. Fires ONCE per wallet open (ref gate), only when
+  // the cover actually holds a bar_parked WAITING round and is still short.
+  // Fail-open: if anything is off, the wallet just opens normally.
+  const hasBarParkedRound = ((cv.tabRounds || []) as HodTabRound[]).some(
+    (r) => r && r.status === "preparing" && (r as unknown as { source?: string }).source === "bar_parked");
+  // 🆕 2026-07-06 (Khushi): walk-ins can be parked too — reopening a parked
+  // walk-in auto-opens the COLLECT PAYMENT modal (same rechargeOpen state;
+  // a walk-in's bal is ₹0 so deficit = the exact bill).
+  const parkedAutoRcRef = useRef(false);
+  useEffect(() => {
+    if (parkedAutoRcRef.current) return;
+    if (hasBarParkedRound && deficit > 0) {
+      parkedAutoRcRef.current = true;
+      setRechargeOpen(true);
+    }
+  }, [cv, deficit]); // eslint-disable-line react-hooks/exhaustive-deps
   // 🆕 2026-06-24 v3.382 (Khushi BUG FIX) — track the PREVIOUS suggested amount so
   // the "deficit grew" auto-bump below only fires when the deficit ACTUALLY
   // increased (new items added), NOT every time the bartender edits the field.
@@ -1222,6 +1278,34 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       }
     } catch (e: any) { showToast("❌ Bill print failed: " + e.message); }
     setBillBusy(false);
+  };
+
+  // 🆕 2026-07-06 (Khushi PARK & NEXT) — persist the in-progress cart as a
+  // "preparing" round (source bar_parked) and close the wallet so the
+  // bartender can serve the next guest while THIS guest finishes paying.
+  // ZERO money moves — the parked round is billed later via the normal
+  // PRINT KOT+BILL path (it surfaces through preOrderItems on reopen).
+  // Fail-open: on ANY error the cart stays on screen, nothing is lost.
+  const doPark = async () => {
+    if (parkBusy || rcBusy || actBusy || billBusy) return;
+    const items: HodOrderItem[] = Object.values(cart).map((ci) => {
+      const ciNote = (ci.note || "").trim();
+      return { n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ciNote ? { note: ciNote } : {}) };
+    });
+    if (items.length === 0) { showToast("Nothing to park — cart is empty"); return; }
+    setParkBusy(true);
+    try {
+      // Same adjusted math the PENDING ORDER card shows — the ₹ the guest was quoted.
+      const total = Math.round(cartBreakdown.grandTotal);
+      await parkBarOrder(cover.id, items, total, staffName, { scOn, discountPct: barDiscPct, note: roundNote.trim() });
+      setCart({});
+      setRoundNote("");
+      onClose();
+    } catch (e) {
+      showToast(`❌ Park failed — order kept on screen. ${(e as Error)?.message || "Try again."}`);
+    } finally {
+      setParkBusy(false);
+    }
   };
 
   const doActivate = async (alsoBill: boolean = false, balanceOverride?: number, tendersOverride?: Array<{ method: string; amount: number }>) => {
@@ -1872,11 +1956,15 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         return (
           <div style={{ padding: "0 12px 4px", background: "#fff", flexShrink: 0, fontFamily: "'Space Grotesk',sans-serif" }}>
             {waiting.map((rd, wi) => {
-              const rdBreak = computeHodBreakdown(rd.items || []);
+              // 🆕 2026-07-06 (PARK & NEXT) — honor the round's own stamped
+              // SC/discount (bar-parked rounds carry them); customer rounds have
+              // no stamps → defaults (0%, SC on) = same total as before.
+              const rdBreak = computeHodBreakdownAdjusted(rd.items || [], (rd as any).discountPct ?? 0, (rd as any).scOn !== false);
+              const isBarParked = (rd as unknown as { source?: string }).source === "bar_parked";
               return (
                 <div key={wi} style={{ border: "2px solid #F59E0B", borderRadius: 12, background: "#FFF7E6", padding: "8px 12px", marginTop: 8, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 12, fontWeight: 900, color: "#B45309", letterSpacing: 0.4 }}>🟠 WAITING ROUND {rd.roundNum || ""} · ₹{rdBreak.grandTotal.toLocaleString("en-IN")}</div>
+                    <div style={{ fontSize: 12, fontWeight: 900, color: "#B45309", letterSpacing: 0.4 }}>{isBarParked ? "📥 PARKED (BAR)" : "🟠 WAITING"} ROUND {rd.roundNum || ""} · ₹{rdBreak.grandTotal.toLocaleString("en-IN")}</div>
                     <div style={{ fontSize: 11, color: "#6B6B6B", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {(rd.items || []).map((it) => `${it.qty}× ${it.n}`).join(", ")}
                     </div>
@@ -1988,6 +2076,10 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                   </button>
                 </div>
               </details>
+              {/* 🆕 2026-07-06 (Khushi PARK & NEXT follow-up) — the amber PARK
+                  button was REMOVED from this PENDING ORDER card at her request:
+                  parking happens at the RECHARGE step (the button now lives
+                  inside the RECHARGE WALLET modal only). */}
             </div>
           </div>
         );
@@ -2039,16 +2131,27 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             return (
               <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 0", borderBottom: "2px solid #000"}}>
                 <div style={{ flex: 1, fontSize: 17, fontWeight: 800, color: "#000" }}>{it.n}</div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <button onClick={() => adjust(-1)} disabled={editBusy}
-                    style={{ width: 34, height: 34, borderRadius: 8, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 18, fontWeight: 900, cursor: editBusy ? "not-allowed" : "pointer" }}>−</button>
-                  <span style={{ fontSize: 18, fontWeight: 900, color: "#000", minWidth: 24, textAlign: "center" }}>{it.qty}</span>
-                  <button onClick={() => adjust(1)} disabled={editBusy}
-                    style={{ width: 34, height: 34, borderRadius: 8, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 18, fontWeight: 900, cursor: editBusy ? "not-allowed" : "pointer" }}>+</button>
-                </div>
+                {/* 🆕 2026-07-06 (PARK & NEXT) — the −/+/🗑 editor writes back via
+                    updatePreparingRoundItems which targets ONE round; with 2+
+                    eligible preparing rounds (parked + customer order) an edit
+                    would clobber the first round with the merged list. Read-only
+                    qty in that (rare) case — void a whole round instead. */}
+                {canEditPreOrder ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <button onClick={() => adjust(-1)} disabled={editBusy}
+                      style={{ width: 34, height: 34, borderRadius: 8, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 18, fontWeight: 900, cursor: editBusy ? "not-allowed" : "pointer" }}>−</button>
+                    <span style={{ fontSize: 18, fontWeight: 900, color: "#000", minWidth: 24, textAlign: "center" }}>{it.qty}</span>
+                    <button onClick={() => adjust(1)} disabled={editBusy}
+                      style={{ width: 34, height: 34, borderRadius: 8, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 18, fontWeight: 900, cursor: editBusy ? "not-allowed" : "pointer" }}>+</button>
+                  </div>
+                ) : (
+                  <span style={{ fontSize: 18, fontWeight: 900, color: "#000", minWidth: 24, textAlign: "center" }}>{it.qty}×</span>
+                )}
                 <div style={{ minWidth: 70, textAlign: "right", fontSize: 16, fontWeight: 900, color: "#000" }}>₹{computeHodBreakdown([it]).grandTotal}</div>
+                {canEditPreOrder && (
                 <button onClick={remove} disabled={editBusy} title="Out of stock — remove"
                   style={{ width: 34, height: 34, borderRadius: 8, background: "#FF5733", border: "2px solid #000", color: "#fff", fontSize: 15, fontWeight: 900, cursor: editBusy ? "not-allowed" : "pointer" }}>🗑</button>
+                )}
               </div>
             );
           })}
@@ -2708,6 +2811,26 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                 style={{ width: "100%", padding: "16px 14px", borderRadius: 14, background: isWalkinCover ? "#23A094" : "#FF90E8", border: "2px solid #000", color: isWalkinCover ? "#fff" : "#000", fontSize: 17, fontWeight: 900, cursor: rcBusy ? "not-allowed" : "pointer", letterSpacing: .6, boxShadow: "none"}}>
                 {rcBusy ? "PROCESSING..." : isWalkinCover ? `💳 COLLECT ₹${Math.round(activeTotal).toLocaleString("en-IN")} & PRINT KOT+BILL` : `➕ RECHARGE ₹${rcNet}`}
               </button>
+              {/* 🆕 2026-07-06 (Khushi PARK & NEXT v2 follow-up) — this SHORT-₹ recharge
+                  modal is exactly where the bar/cashier decides to park (guest steps
+                  aside to pay). Same doPark as the PENDING ORDER card: saves the cart
+                  as a WAITING round, ZERO ₹ moves, wallet closes for the next guest.
+                  Only when there IS a cart to park. 🆕 2026-07-06 (Khushi): walk-ins
+                  can park too — the guest steps aside to pay (UPI etc.), reopen the
+                  parked card later and COLLECT & PRINT as usual. The parked round
+                  has items, so _isEmptyWalkin protects the walk-in number from
+                  being reclaimed by + NEW WALK-IN. */}
+              {Object.keys(cart).length > 0 && (
+                <>
+                  <button onClick={doPark} disabled={parkBusy || rcBusy || actBusy || billBusy}
+                    style={{ width: "100%", marginTop: 10, padding: "13px 14px", borderRadius: 12, background: "#F59E0B", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: (parkBusy || rcBusy || actBusy || billBusy) ? "not-allowed" : "pointer", letterSpacing: .4, opacity: (parkBusy || rcBusy || actBusy || billBusy) ? 0.6 : 1 }}>
+                    {parkBusy ? "Parking…" : "📥 PARK & NEXT GUEST"}
+                  </button>
+                  <div style={{ fontSize: 10, color: "#6B6B6B", marginTop: 4, textAlign: "center" }}>
+                    Saves the order on this wallet — nothing is charged. Card appears on the bar screen; reopen when payment lands.
+                  </div>
+                </>
+              )}
             </div>
           </div>,
           document.body
@@ -2905,7 +3028,10 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
           wallet balance. OK dismisses and suppresses the inline disabled
           banner; the RECHARGE button below keeps pulsing red. Re-arms when
           cart goes back under balance. Fail-open: never blocks any action. */}
-      {activeTotal > bal && !overAck && !showAddOrder && !isWalkinCover && (
+      {/* 🆕 2026-07-06 (Khushi PARK & NEXT follow-up) — SUPPRESSED for wallets
+          holding a PARKED round: the recharge screen already auto-opened with
+          the shortfall, so this popup after ✕ was a redundant extra tap. */}
+      {activeTotal > bal && !overAck && !showAddOrder && !isWalkinCover && !hasBarParkedRound && (
         <div
           onClick={() => setOverAck(true)}
           style={{ position: "fixed", inset: 0, zIndex: 100, background: "rgba(0,0,0,.78)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, fontFamily: "'Space Grotesk',sans-serif" }}>
@@ -3239,6 +3365,45 @@ function BarBookingPreviewModal({ cover, onCancel, onOpen }: {
   );
 }
 
+// 🆕 2026-07-06 (Khushi PARK & NEXT v2) — LIVE parked-wallet card. Fed
+// directly from the shared subscribeBarParkedCovers snapshot (NO per-card
+// listener — v1's per-chip subscribeToCover is gone), so every bar tablet
+// shows the same cards and they vanish the instant the order is billed or
+// voided. ✕ hides the card on THIS tablet only, keyed by coverId+placedAt
+// so a fresh re-park makes it reappear.
+function ParkedCard({ cover, onOpen, onDismiss }: {
+  cover: HodCover;
+  onOpen: (cv: HodCover) => void;
+  onDismiss: (key: string) => void;
+}) {
+  const parked = ((cover.tabRounds || []) as HodTabRound[]).find(
+    (rd) => rd && rd.status === "preparing" && (rd as unknown as { source?: string }).source === "bar_parked",
+  );
+  if (!parked) return null; // defensive — subscription already filters
+  const showTotal = Math.round(computeHodBreakdownAdjusted((parked.items || []) as HodOrderItem[], (parked as unknown as { discountPct?: number }).discountPct ?? 0, (parked as unknown as { scOn?: boolean }).scOn !== false).grandTotal);
+  const paid = (cover.coverBalance || 0) >= showTotal && showTotal > 0;
+  const itemCount = ((parked.items || []) as HodOrderItem[]).reduce((s, it) => s + (it.qty || 0), 0);
+  const placedBy = (parked as unknown as { placedBy?: string }).placedBy || "";
+  const at = (parked as unknown as { placedAt?: string }).placedAt || "";
+  const atLabel = at ? new Date(at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" }) : "";
+  return (
+    <div onClick={() => onOpen(cover)} role="button"
+      style={{ position: "relative", width: 168, padding: "10px 12px", borderRadius: 14, border: "2px solid #000", boxShadow: "3px 3px 0 #000", background: paid ? "#D7F8E8" : "#FFF7E6", cursor: "pointer" }}>
+      <span onClick={(e) => { e.stopPropagation(); onDismiss(`${cover.id}|${at}`); }} title="Hide card on this tablet (order stays saved on the wallet)"
+        style={{ position: "absolute", top: 6, right: 6, width: 22, height: 22, borderRadius: 6, border: "2px solid #000", background: "#fff", color: "#000", fontSize: 12, fontWeight: 900, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>✕</span>
+      <div style={{ fontSize: 13, fontWeight: 900, color: "#000", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingRight: 24 }}>{cover.name || "Guest"}</div>
+      <div style={{ fontSize: 10.5, fontWeight: 800, color: "#555", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        {cover.ref || "—"}{cover.phone ? ` · ${cover.phone}` : ""}
+      </div>
+      <div style={{ fontSize: 16, fontWeight: 900, color: "#000", marginTop: 4 }}>₹{showTotal.toLocaleString("en-IN")}</div>
+      <div style={{ fontSize: 10.5, fontWeight: 800, color: "#555" }}>{itemCount} item{itemCount === 1 ? "" : "s"}{atLabel ? ` · ${atLabel}` : ""}{placedBy ? ` · by ${placedBy}` : ""}</div>
+      <div style={{ marginTop: 6, fontSize: 11, fontWeight: 900, color: paid ? "#0F7B4D" : "#B45309" }}>
+        {paid ? "✅ PAID — TAP TO BILL" : "⏳ AWAITING PAYMENT"}
+      </div>
+    </div>
+  );
+}
+
 function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => void }) {
   const [scanning, setScanning] = useState(false);
   // 🆕 2026-05-26 (Khushi big-night batch) — NC + BILL DUE.
@@ -3263,6 +3428,38 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
   // force-resets the bartender's discount to 0% + SC ON, even when re-scanning
   // the SAME customer (same cover.id → overlay doesn't remount on its own).
   const [scanNonce, setScanNonce] = useState(0);
+  // 🆕 2026-07-06 (Khushi PARK & NEXT v2) — LIVE parked wallets on the bar
+  // home screen. v1 was per-tablet localStorage chips (parked on tablet A →
+  // invisible on tablet B / fresh session — Khushi hit exactly this). Now a
+  // narrow shared listener (where barParked==true, 0-5 docs) feeds cards on
+  // EVERY bar tablet; billing/voiding the order removes the card everywhere
+  // automatically. ✕ only hides locally (dismiss keys in localStorage, keyed
+  // coverId|placedAt so a fresh re-park resurfaces the card).
+  const [parkedLive, setParkedLive] = useState<HodCover[]>([]);
+  useEffect(() => subscribeBarParkedCovers(setParkedLive), []);
+  const [parkedDismissed, setParkedDismissed] = useState<string[]>(() => {
+    try { const raw = localStorage.getItem("hod_bar_parked_hide_v2"); const arr = raw ? JSON.parse(raw) : []; return Array.isArray(arr) ? arr.slice(0, 40) : []; } catch { return []; }
+  });
+  const dismissParkedCard = useCallback((key: string) => {
+    setParkedDismissed((prev) => {
+      const next = [key, ...prev.filter((k) => k !== key)].slice(0, 40);
+      try { localStorage.setItem("hod_bar_parked_hide_v2", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }, []);
+  const parkedCards = parkedLive.filter((cv) => {
+    const rd = ((cv.tabRounds || []) as HodTabRound[]).find(
+      (r) => r && r.status === "preparing" && (r as unknown as { source?: string }).source === "bar_parked");
+    if (!rd) return false;
+    return !parkedDismissed.includes(`${cv.id}|${(rd as unknown as { placedAt?: string }).placedAt || ""}`);
+  });
+  // (PARK & NEXT v2) Legacy heal via search too: a wallet parked before the
+  // flag existed surfaces in search results — stamp it there so the card
+  // strip picks it up without even opening the wallet. Idempotent + fail-open.
+  useEffect(() => { results.forEach((cv) => healBarParkedFlag(cv)); }, [results]);
+  // 🆕 2026-07-06 (Khushi) — CAPTAIN ⇄ BAR mode switch, same staff, no re-login.
+  const { setActiveMode: barSetActiveMode } = useStaff();
+  const [, setBarLocation] = useLocation();
   // 🆕 2026-05-26 (Khushi) — Captain-style booking preview FIRST, then wallet.
   const [previewCover, setPreviewCover] = useState<HodCover | null>(null);
   const [toast, setToast] = useState("");
@@ -3555,6 +3752,16 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
           <span style={{ fontSize: 11, color: "#6B6B6B" }}>👤 {staffName}</span>
           {/* 🆕 2026-06-30 (Khushi) — LIVE REPORTS button REMOVED from Bar Mode;
               the bar report now lives in Boss Mode → Sales → 🍸 Bar Reports. */}
+          {/* 🆕 2026-07-06 (Khushi) — switch to CAPTAIN without re-login. Shown to
+              any bartender (CaptainMode now admits the bartender role). Navigation
+              is SYNC inside the handler — a useEffect-based nav would never fire
+              because the route swap unmounts this component (see memory
+              auth-flow-route-guard-race). setActiveMode persists, so the Captain
+              page's role+mode gate passes on arrival. */}
+          <button onClick={() => { try { barSetActiveMode("captain"); } catch {} setBarLocation("/captain"); }}
+            style={{ padding: "6px 10px", borderRadius: 8, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 11, fontWeight: 900, cursor: "pointer" }}>
+            👨‍✈️ CAPTAIN
+          </button>
           <button onClick={onLogout}
             style={{ padding: "6px 10px", borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 11, fontWeight: 800, cursor: "pointer" }}>
             Logout
@@ -3733,6 +3940,24 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
         {/* 🆕 2026-06-05 v3.225 (Khushi) — LIVE REPORTS button MOVED to the top
             header (next to Logout), exactly like Door Mode. The big blue button
             that used to sit here is removed. */}
+
+        {/* 🆕 2026-07-06 (Khushi PARK & NEXT v2) — LIVE parked-wallet cards,
+            visible on EVERY bar tablet (fed by the shared barParked listener).
+            Tap a card → wallet reopens with the parked order surfaced as the
+            pre-order (PRINT KOT+BILL merges + bills it). ✕ hides the card on
+            THIS tablet only — the parked round stays saved on the wallet. */}
+        {parkedCards.length > 0 && (
+          <div style={{ marginBottom: 16 }}>
+            <div style={{ fontSize: 11, fontWeight: 900, color: "#B45309", letterSpacing: 0.6, marginBottom: 6 }}>📥 PARKED ORDERS ({parkedCards.length}) — TAP WHEN PAYMENT LANDS</div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+              {parkedCards.map((cv) => (
+                <ParkedCard key={cv.id} cover={cv}
+                  onOpen={(cvv) => { setScanNonce((n) => n + 1); setActiveCover(cvv); }}
+                  onDismiss={dismissParkedCard} />
+              ))}
+            </div>
+          </div>
+        )}
 
         <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
           <input value={searchQ} onChange={(e) => setSearchQ(e.target.value)} placeholder="Search by name or phone"
@@ -3944,8 +4169,10 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
               // sees it BEFORE opening. Surfaces the preparing round (any customer
               // source: customer_self_order_* or recharge_at_bar). Fail-open: no
               // round → no badge, normal result row.
-              const _parked: any = (cv.tabRounds || []).find((rd: any) => rd && rd.status === "preparing" && typeof rd.source === "string" && (rd.source.indexOf("customer_self_order") === 0 || rd.source === "recharge_at_bar"));
+              const _parked: any = (cv.tabRounds || []).find((rd: any) => rd && rd.status === "preparing" && typeof rd.source === "string" && (rd.source.indexOf("customer_self_order") === 0 || rd.source === "recharge_at_bar" || rd.source === "bar_parked"));
               const parkedIsRecharge = _parked?.source === "recharge_at_bar";
+              // 🆕 2026-07-06 (PARK & NEXT) — bartender-parked order badge.
+              const parkedIsBarParked = _parked?.source === "bar_parked";
               // 🆕 v3.183 (T007) — show the wallet's activation time so the bartender
               // can tell a fresh activation from an old one. lastActivatedAt wins
               // (most recent round), else first activatedAt. Formatted IST.
@@ -3963,7 +4190,7 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
                 {(_parked || tableActivated || tableBlocked) && (
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
                     {_parked && (
-                      <span style={{ fontSize: 10, fontWeight: 900, padding: "3px 7px", borderRadius: 6, background: parkedIsRecharge ? "#00C864" : "#A855F7", color: "#fff", whiteSpace: "nowrap", letterSpacing: ".3px", animation: "hodPulseGold 1.2s infinite" }}>{parkedIsRecharge ? "💳 RECHARGE @ BAR" : "📥 PARKED ORDER"}</span>
+                      <span style={{ fontSize: 10, fontWeight: 900, padding: "3px 7px", borderRadius: 6, background: parkedIsRecharge ? "#00C864" : parkedIsBarParked ? "#F59E0B" : "#A855F7", color: parkedIsBarParked ? "#000" : "#fff", whiteSpace: "nowrap", letterSpacing: ".3px", animation: "hodPulseGold 1.2s infinite" }}>{parkedIsRecharge ? "💳 RECHARGE @ BAR" : parkedIsBarParked ? "📥 PARKED (BAR)" : "📥 PARKED ORDER"}</span>
                     )}
                     {tableActivated && (
                       <span style={{ fontSize: 10, fontWeight: 800, padding: "3px 7px", borderRadius: 6, background: "#FF90E8", color: "#000", whiteSpace: "nowrap" }}>🍽+🍸 TABLE WALLET</span>

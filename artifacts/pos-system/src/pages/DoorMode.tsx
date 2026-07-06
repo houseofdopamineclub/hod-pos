@@ -89,7 +89,7 @@ async function requireDoorManagerApproval(reason: string, ctx: OtpContext): Prom
 }
 import { ALL_TABLES, SECTION_LABELS } from "@/lib/tables-config";
 import {
-  DOOR_TABLE_OPTIONS, doorProxyLabel, doorTableCapacity,
+  DOOR_TABLE_OPTIONS, doorVisibleProxySet, doorProxyLabel, doorTableCapacity,
   doorParseClockToMinutes, doorNowMinutesIST, doorTableOccupantAt,
 } from "@/lib/door-tables";
 import { FEATURES } from "@/lib/feature-flags";
@@ -1139,10 +1139,15 @@ function CheckInPaymentModal({
               paymentSplit: split,
               staffName: agentName,
             });
+          } else if (source === "guestlist" || booking._isGuestList) {
+            // 🆕 2026-07-05 (Khushi) — GUESTLIST = ENTRY LOG ONLY. No ₹0 wallet
+            // stub for guest-list check-ins (the check-in in STEP 1 already
+            // logged the entry). Paid activation above (walletAmt > 0) stays —
+            // a guest-list guest who BUYS a cover still gets a real wallet.
           } else {
-            // ₹0 wallet stub (entry-only OR door girl typed 0)
-            const mintSource: "booking" | "guestlist" =
-              source === "guestlist" ? "guestlist" : "booking";
+            // ₹0 wallet stub (entry-only OR door girl typed 0).
+            // Guestlist was already handled above → source here is never "guestlist".
+            const mintSource: "booking" | "guestlist" = "booking";
             await ensureZeroBalanceCoverForGuest({
               bookingRef: booking.ref || booking.id,
               sourceDocId: booking.id || booking.ref,
@@ -1220,6 +1225,14 @@ function CheckInPaymentModal({
           await centeredAlert(
             "CHECK-IN SUCCESSFUL",
             `✅ ${guestName} CHECKED IN.\n\nENTRY FEE ₹${amt.toLocaleString("en-IN")} ${method === "paid_online" ? "ALREADY PAID ONLINE" : `COLLECTED (${method.toUpperCase()})`}.\n\nWALLET ₹0 · GUEST CAN TOP UP AT BAR ANYTIME.`,
+            "success",
+            true,
+          );
+        } else if (source === "guestlist" || booking._isGuestList) {
+          // 🆕 2026-07-05 (Khushi) — guest-list = entry log only, no wallet.
+          await centeredAlert(
+            "CHECK-IN SUCCESSFUL",
+            `✅ ${guestName} CHECKED IN.\n\nGUEST LIST · ENTRY LOGGED.\nNO WALLET CREATED — GUEST CAN BUY A COVER OR PAY AT THE BAR.`,
             "success",
             true,
           );
@@ -1405,7 +1418,13 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
   }, [cover?.coverActivated, booking]);
 
   const isCash = !!(booking.paymentId && booking.paymentId.startsWith("cash_"));
-  const isGuestList = !!booking._isGuestList;
+  // 🆕 2026-07-06 (Khushi) — widened guest-list detection (entry-log-only
+  // policy): a guestlist booked on hodclub.in lands in the `bookings`
+  // collection with entryType "guestlist_*" and NO _isGuestList flag. The
+  // narrow flag made those rows check in as source "booking" → the ₹0
+  // wallet stub + WhatsApp fired. Same rule as describeBooking().
+  const isGuestList = !!booking._isGuestList ||
+    String((booking as any).entryType || "").toLowerCase().startsWith("guestlist");
   const paidOnline = isGuestList ? 0 : (isCash ? 0 : (booking.total || 0));
   const payAtVenue = isCash ? (booking.total || 0) : 0;
 
@@ -1414,7 +1433,7 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
   // wallet activates with that amount (₹0 for entry-only).
   const isModalTable = !!(booking as any).tableType || (booking as any).bookMode === "group";
   const ciSource: "booking" | "guestlist" | "table" =
-    (booking._isTable || isModalTable) ? "table" : booking._isGuestList ? "guestlist" : "booking";
+    (booking._isTable || isModalTable) ? "table" : isGuestList ? "guestlist" : "booking";
   const ciKey = ciSource === "booking" ? (booking.id || booking.ref) : (booking.ref || booking.id);
   const isEntryOnly = isOnlyEntryBooking(booking);
 
@@ -1454,17 +1473,11 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
         // the customer's ?wallet=REF link); checkInGuest("booking", ref) resolves
         // via its ref-query fallback. Mirrors the search-row handleFreeEntry.
         const glSource: "booking" | "guestlist" = (booking as any)._glSource === "booking" ? "booking" : "guestlist";
-        await ensureZeroBalanceCoverForGuest({
-          bookingRef: gid,
-          sourceDocId: gid,
-          name: booking.name || "Guest",
-          phone: booking.phone || "",
-          source: glSource,
-          eventId: booking.eventId || "",
-          eventTitle: booking.eventTitle || "",
-          staffName: agentName,
-        });
-        await checkInGuest(gid, glSource, agentName).catch(() => {});
+        // 🆕 2026-07-05 (Khushi) — GUESTLIST = ENTRY LOG ONLY. No ₹0 wallet is
+        // minted and no WhatsApp is sent for guest-list entries anymore; the
+        // door just logs the check-in. If the guest wants a wallet they pay
+        // for a cover (ACTIVATE COVER path — unchanged) or top up at the bar.
+        await checkInGuest(gid, glSource, agentName);
       } else {
         const docId = booking.id || booking.ref;
         const refKey = booking.ref || booking.id;
@@ -1489,7 +1502,9 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
       setShowFreeConfirm(false);
       toast({
         title: `🎁 Free entry: ${booking.name || "Guest"}`,
-        description: "₹0 wallet activated · checked in. Customer can top up at the bar or via hodclub.in.",
+        description: isGuestList
+          ? "✅ Entry logged · checked in. No wallet created (guest-list policy)."
+          : "₹0 wallet activated · checked in. Customer can top up at the bar or via hodclub.in.",
         duration: 6000,
       });
     } catch (e: any) {
@@ -1847,13 +1862,28 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
               {isGuestList ? "GUESTLIST · NO COVER" : "BUY COVERS · LADIES · FREE"}
             </div>
             <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: 12, marginBottom: 16 }}>
+              {/* 🚫 2026-07-06 (Khushi) — guestlist copy fixed: no ₹0 wallet is
+                  minted for guest list any more (entry-log-only policy), so
+                  the old "Activate ₹0 wallet" line was contradictory. Ladies
+                  Free (BUY COVERS) still mints the ₹0 wallet stub. */}
               <div style={{ fontSize: 12, color: "#000", lineHeight: 1.55 }}>
-                ✅ Activate ₹0 wallet for the customer<br/>
-                ✅ Mark guest checked-in
+                {isGuestList ? (
+                  <>✅ Mark guest checked-in (entry logged)<br/>
+                  🚫 No wallet · no WhatsApp (guest-list policy)</>
+                ) : (
+                  <>✅ Activate ₹0 wallet for the customer<br/>
+                  ✅ Mark guest checked-in</>
+                )}
               </div>
-              <div style={{ fontSize: 11, color: "#6B6B6B", marginTop: 8, fontStyle: "italic" }}>
-                Tap ACTIVATE COVER instead if you want to collect cover at door.
-              </div>
+              {/* 🆕 2026-07-06 (Khushi) — guestlist has NO ACTIVATE COVER button
+                  any more (removed as pointless — GL is entry-log only; a GL
+                  guest buying a cover goes through + NEW WALK-IN). Only show
+                  the hint for the Ladies-Free path, which keeps the button. */}
+              {!isGuestList && (
+                <div style={{ fontSize: 11, color: "#6B6B6B", marginTop: 8, fontStyle: "italic" }}>
+                  Tap ACTIVATE COVER instead if you want to collect cover at door.
+                </div>
+              )}
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <button onClick={() => setShowFreeConfirm(false)} disabled={freeBusy}
@@ -2649,6 +2679,13 @@ function BookingDetailModal({
     !_tableIdStr
   );
   const _alreadyArrived = !!(booking as any)._arrived || !!booking.checkedIn;
+  // 🆕 2026-07-06 (Khushi) — guest-list detection for the entry-log-only
+  // policy. _isGuestList is only stamped when adapting from the guestlist
+  // collection; a guestlist booked on hodclub.in lands in `bookings` with
+  // entryType "guestlist_couple"/"guestlist_female" and NO flag. Same rule
+  // as describeBooking(); gates SEND WALLET LINK + SHOW WALLET QR below.
+  const _isGuestListRow = !!(booking as any)._isGuestList ||
+    String((booking as any).entryType || "").toLowerCase().startsWith("guestlist");
   const [reassignOpen, setReassignOpen] = useState(false);
   // 🆕 2026-05-27 v3.88 (Khushi LIVE-NIGHT) — door girl scanned MALIKA's
   // HODTAB835111 (no table assigned), tapped CHECK IN GUEST → alert told her
@@ -2779,8 +2816,13 @@ function BookingDetailModal({
           {/* 🆕 2026-06-18 v3.315 — ACTIVATE COVER now also shows for a scanned
               GUESTLIST (was hidden via `!booking._isGuestList`), matching the
               search-row guestlist modal which always offers it. Still hidden
-              once a cover is live (coverActivated > 0). */}
-          {Number(modalCover?.coverActivated || 0) <= 0 && (() => {
+              once a cover is live (coverActivated > 0).
+              🚫 2026-07-06 (Khushi) — REVERSED for guestlist: ACTIVATE COVER
+              is pointless on GL rows (entry-log-only policy, no wallet) —
+              hidden via !_isGuestListRow (same widened detection as the
+              other GL gates). A GL guest buying a cover at the door goes
+              through + NEW WALK-IN instead. Paid/table rows unchanged. */}
+          {Number(modalCover?.coverActivated || 0) <= 0 && !_isGuestListRow && (() => {
             // 🆕 2026-05-27 v3.63 (Khushi LIVE-NIGHT) — ENTRY ONLY bookings MUST go
             // through CHECK IN GUEST first so the ₹599 entry charge is recorded and
             // a ₹0-balance wallet is created. If door girl taps ACTIVATE COVER first
@@ -2853,12 +2895,24 @@ function BookingDetailModal({
               </button>
             );
           })()}
-          {onSendWhatsApp && (
+          {/* 🆕 2026-07-05 (Khushi) — no WhatsApp for guest-list entries
+              (entry log only policy): button hidden for guestlist rows.
+              🆕 2026-07-06 — detection widened: a customer-site guestlist
+              booking comes back from the bookings collection with
+              entryType "guestlist_*" but NO _isGuestList flag (same rule
+              as the badges / describeBooking). */}
+          {onSendWhatsApp && !_isGuestListRow && (
             <button onClick={() => onSendWhatsApp(booking)}
               style={{ padding: "16px 12px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: "pointer", letterSpacing: .4 }}>
               📲 SEND WALLET LINK
             </button>
           )}
+          {/* 🆕 2026-07-06 (Khushi) — SHOW WALLET QR hidden for guest-list rows:
+              no wallet is minted for guestlist (entry log only), so the
+              ?wallet= QR would be a dead link. Uses _isGuestListRow so
+              bookings-collection guestlist rows (entryType guestlist_*)
+              are caught too. */}
+          {!_isGuestListRow && (
           <button onClick={async () => {
             // 🆕 2026-07-01 (Khushi) — SHOW WALLET QR is Manager-PIN gated here
             // too (same as the walk-in flow), so the door team can't reveal a
@@ -2875,6 +2929,7 @@ function BookingDetailModal({
             style={{ padding: "16px 12px", borderRadius: 6, background: "#FFD700", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: "pointer", letterSpacing: .4 }}>
             🔒 SHOW WALLET QR
           </button>
+          )}
           {phoneClean && (
             <a href={`tel:${phoneClean}`}
               style={{ padding: "16px 12px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: "pointer", textAlign: "center", textDecoration: "none", letterSpacing: .4 }}>
@@ -3347,14 +3402,13 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
     setBusyId(g.id);
     try {
       const _source: "booking" | "guestlist" = (g as any)._source === "booking" ? "booking" : "guestlist";
-      await ensureZeroBalanceCoverForGuest({
-        bookingRef: g.id, sourceDocId: g.id, name: g.name || "Guest", phone: g.phone || "",
-        source: _source, eventId: g.eventId || "", eventTitle: g.eventTitle || "", staffName: agentName,
-      });
-      await checkInGuest(g.id, _source, agentName).catch(() => {});
+      // 🆕 2026-07-05 (Khushi) — GUESTLIST = ENTRY LOG ONLY. No ₹0 wallet mint,
+      // no WhatsApp. The check-in write is now the primary op (errors surface
+      // in the catch below instead of being swallowed).
+      await checkInGuest(g.id, _source, agentName);
       toast({
         title: `🎁 Free entry: ${g.name || "Guest"}`,
-        description: "₹0 wallet activated · checked in. Customer can top up at bar or via hodclub.in.",
+        description: "✅ Entry logged · checked in. No wallet created (guest-list policy).",
         duration: 6000,
       });
       setDetail(null);
@@ -3515,12 +3569,12 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
                   </div>
                   <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: 12, marginBottom: 16 }}>
                     <div style={{ fontSize: 12, color: "#000", lineHeight: 1.55 }}>
-                      ✅ Activate ₹0 wallet for the customer<br/>
-                      ✅ Mark guest checked-in
+                      ✅ Mark guest checked-in (entry logged)<br/>
+                      🚫 No wallet · no WhatsApp (guest-list policy)
                     </div>
-                    <div style={{ fontSize: 11, color: "#6B6B6B", marginTop: 8, fontStyle: "italic" }}>
-                      Tap ACTIVATE COVER instead if you want to collect cover at door.
-                    </div>
+                    {/* 🚫 2026-07-06 (Khushi) — "Tap ACTIVATE COVER instead" hint
+                        removed: the ACTIVATE COVER button below is gone for
+                        guestlist (entry-log-only, no wallet). */}
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                     <button onClick={() => setConfirmFreeEntry(null)} disabled={busyId === confirmFreeEntry.id}
@@ -3541,36 +3595,20 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
             )}
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-              {/* 🆕 2026-05-27 v3.102 (Khushi) — was `setDetail(null)` after
-                  onCover, which dismissed the guestlist modal as soon as door
-                  girl tapped ACTIVATE COVER. Now the modal stays open under
-                  the cover sub-flow; explicit CLOSE button below dismisses it. */}
-              <button onClick={() => { onCover(adapt(detailGuest)); }}
-                style={{ padding: "16px 12px", borderRadius: 6, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: "pointer", letterSpacing: .4 }}>
-                💰 ACTIVATE COVER
-              </button>
-              <button onClick={() => sendGuestlistWhatsApp(detailGuest, onShowQr)}
-                style={{ padding: "16px 12px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, cursor: "pointer", letterSpacing: .4 }}>
-                📲 SEND WALLET LINK
-              </button>
-              <button onClick={async () => {
-                // 🆕 2026-07-01 (Khushi) — Manager-PIN gated (same as walk-in +
-                // booking-detail QR) so the QR can't be revealed unsupervised.
-                const ok = await requireDoorManagerPin("Show the wallet QR to the guest.");
-                if (!ok) return;
-                onShowQr({
-                  bookingRef: detailGuest.id,
-                  walletUrl: `https://hodclub.in/?wallet=${encodeURIComponent((detailGuest as any).ref || detailGuest.id)}`,
-                  customerName: detailGuest.name || "Guest",
-                  reason: "Show this QR — guest scans to open their guest-list pass instantly.",
-                });
-              }}
-                style={{ padding: "16px 12px", borderRadius: 6, background: "#FFD700", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: "pointer", letterSpacing: .4 }}>
-                🔒 SHOW WALLET QR
-              </button>
+              {/* 🚫 2026-07-06 (Khushi) — 💰 ACTIVATE COVER button REMOVED from
+                  the guestlist detail modal (was FF90E8, called onCover(adapt(
+                  detailGuest))): pointless for guest list — entry-log-only
+                  policy, no wallet is minted. A GL guest who wants to buy a
+                  cover at the door goes through + NEW WALK-IN instead.
+                  🆕 2026-07-05 (Khushi) — 📲 SEND WALLET LINK removed for guest
+                  list: no WhatsApp for guest-list customers (entry log only).
+                  sendGuestlistWhatsApp kept in code for potential rollback.
+                  🆕 2026-07-06 (Khushi) — 🔒 SHOW WALLET QR removed too: no
+                  wallet is minted for guestlist, so the ?wallet= QR was a
+                  dead link. Entry is logged by name at the door. */}
               {phoneClean && (
                 <a href={`tel:${phoneClean}`}
-                  style={{ padding: "16px 12px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: "pointer", textAlign: "center", textDecoration: "none", letterSpacing: .4 }}>
+                  style={{ gridColumn: "1 / -1", padding: "16px 12px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: "pointer", textAlign: "center", textDecoration: "none", letterSpacing: .4 }}>
                   📞 CALL
                 </a>
               )}
@@ -3690,24 +3728,30 @@ function ReassignModal({ reservation, agentName, onClose, onReassigned, isCorpor
     ? new Set<string>(((reservation as any).tableIds as string[] | undefined) || (reservation.tableId ? [reservation.tableId] : []))
     : new Set<string>();
 
-  const pickerGroups = DOOR_TABLE_OPTIONS.map((g) => ({
-    floor: g.floor,
-    label: g.label,
-    tables: g.tables
-      .map((id) => {
-        const occupant = doorTableOccupantAt(id, nowMin, reservations);
-        // For corporate: a table is "current" if it's in the held set.
-        const isCurrent = isCorporate ? corpCurrentIds.has(id) : id === reservation.tableId;
-        // "occByOther" = occupied by a DIFFERENT booking (never flag our own tables as taken).
-        const occByOther = !!occupant && !isCurrent && (occupant as any)._docId !== reservation._docId;
-        return { id, cap: doorTableCapacity(id), isProxy: !!doorProxyLabel(id), occupant, isCurrent, occByOther };
-      })
-      .sort((a, b) => {
-        const av = a.occByOther ? 1 : 0, bv = b.occByOther ? 1 : 0;
-        if (av !== bv) return av - bv;
-        return ((a.cap || 999) - (b.cap || 999)) || a.id.localeCompare(b.id);
-      }),
-  }));
+  const pickerGroups = DOOR_TABLE_OPTIONS.map((g) => {
+    const mapped = g.tables.map((id) => {
+      const occupant = doorTableOccupantAt(id, nowMin, reservations);
+      // For corporate: a table is "current" if it's in the held set.
+      const isCurrent = isCorporate ? corpCurrentIds.has(id) : id === reservation.tableId;
+      // "occByOther" = occupied by a DIFFERENT booking (never flag our own tables as taken).
+      const occByOther = !!occupant && !isCurrent && (occupant as any)._docId !== reservation._docId;
+      return { id, cap: doorTableCapacity(id), isProxy: !!doorProxyLabel(id), occupant, isCurrent, occByOther };
+    });
+    // 🆕 2026-07-06 (Khushi v2) — rolling 3-free proxy window (shared
+    // doorVisibleProxySet rule).
+    const visible = doorVisibleProxySet(mapped.map((t) => ({ id: t.id, occupied: t.occByOther, keep: t.isCurrent })));
+    return {
+      floor: g.floor,
+      label: g.label,
+      tables: mapped
+        .filter((t) => visible.has(t.id))
+        .sort((a, b) => {
+          const av = a.occByOther ? 1 : 0, bv = b.occByOther ? 1 : 0;
+          if (av !== bv) return av - bv;
+          return ((a.cap || 999) - (b.cap || 999)) || a.id.localeCompare(b.id);
+        }),
+    };
+  });
   const freeCount = pickerGroups.reduce((n, g) => n + g.tables.filter((t) => !t.occByOther && !t.isCurrent).length, 0);
   const takenCount = pickerGroups.reduce((n, g) => n + g.tables.filter((t) => t.occByOther).length, 0);
 
@@ -6196,15 +6240,23 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           // 🔴 2026-05-20 (Khushi) — split tables into AVAILABLE vs BLOCKED so
           // the door girl sees only what she can actually give out at the top.
           // Same Firestore subscription as CaptainMode → instant sync both ways.
-          const rows = floorOpt.tables.map((t) => {
-            const occupant = doorTableOccupantAt(t, targetMin, liveReservations);
-            return { t, occupant, occupied: !!occupant };
-          });
-          const available = rows.filter((r) => !r.occupied);
-          const blocked   = rows.filter((r) => r.occupied);
           // 🆕 2026-06-02 (Khushi) — CORPORATE = MULTI-select (hold several
           // tables on this floor for one group); Tables/Aggregator = single.
           const isCorpMulti = tab === "corporate";
+          const rowsAll = floorOpt.tables.map((t) => {
+            const occupant = doorTableOccupantAt(t, targetMin, liveReservations);
+            return { t, occupant, occupied: !!occupant };
+          });
+          // 🆕 2026-07-06 (Khushi v2) — rolling 3-free proxy window (shared
+          // doorVisibleProxySet rule); a selected proxy never disappears
+          // mid-flow.
+          const pxVisible = doorVisibleProxySet(rowsAll.map((r) => ({
+            id: r.t, occupied: r.occupied,
+            keep: isCorpMulti ? corpTableIds.includes(r.t) : tableId === r.t,
+          })));
+          const rows = rowsAll.filter((r) => pxVisible.has(r.t));
+          const available = rows.filter((r) => !r.occupied);
+          const blocked   = rows.filter((r) => r.occupied);
           const renderBtn = ({ t, occupant, occupied }: typeof rows[number]) => {
             const isSelected = isCorpMulti ? corpTableIds.includes(t) : tableId === t;
             const bg = isSelected ? "#FFD700" : occupied ? "#FF5733" : "#23A094";
@@ -6880,25 +6932,33 @@ function UnifiedWalkInModal({
           const m = String(writeErr?.message || writeErr);
           if (!/already activated/i.test(m)) throw writeErr;
         }
-      } else {
+      } else if (kind !== "guestlist") {
+        // 🆕 2026-07-05 (Khushi) — GUESTLIST = ENTRY LOG ONLY: no ₹0 wallet
+        // mint for walk-in guest-list entries. Entry-only/₹0-cover walk-ins
+        // still get the stub (unlocks the customer menu page).
         await ensureZeroBalanceCoverForGuest({
           bookingRef: savedRef, sourceDocId: savedRef,
           name: name.trim(), phone: cleanPhone,
-          source: kind === "guestlist" ? "guestlist" : "booking",
+          source: "booking",
           eventId: eventId || "", eventTitle: eventTitle || "", staffName: agentName,
         });
       }
 
       // ── Read-back verify the wallet exists (fail-loud on silent write fail).
-      const verify = await getCoverForBooking(savedRef);
-      if (!verify) throw new Error("Wallet did not save — check internet and retry");
-      const okAmount = Math.max(0, Math.round(Number(verify.coverBalance) || walletAmount || 0));
+      // Guestlist mints no wallet → nothing to verify.
+      let okAmount = 0;
+      let verify: Awaited<ReturnType<typeof getCoverForBooking>> = null;
+      if (kind !== "guestlist") {
+        verify = await getCoverForBooking(savedRef);
+        if (!verify) throw new Error("Wallet did not save — check internet and retry");
+        okAmount = Math.max(0, Math.round(Number(verify.coverBalance) || walletAmount || 0));
+      }
 
       // ── COVER+TABLE flow: bind the wallet to the table reservation.
       // Fail-open: a link failure never blocks the wallet (bar can still find
-      // it by phone / ref / QR).
+      // it by phone / ref / QR). Guestlist mints no wallet → nothing to link.
       let linkMsg = "";
-      if (linkToTable) {
+      if (linkToTable && verify) {
         const tblBit = linkToTable.tableId ? ` TABLE ${linkToTable.tableId}` : " TABLE";
         try {
           const lr = await linkCoverToTable(
@@ -6916,7 +6976,7 @@ function UnifiedWalkInModal({
 
       setDone({ ref: savedRef, phone: waPhone, isCover: kind === "cover" || (kind === "onlyentry" && walletAmount > 0), total, coverAmount: walletAmount });
       setActionMsg(kind === "guestlist"
-        ? `✅ GUEST LIST CONFIRMED · ₹0 WALLET SENT${linkMsg}`
+        ? `✅ GUEST LIST CONFIRMED · ENTRY LOGGED (no wallet · no WhatsApp)${linkMsg}`
         : kind === "onlyentry"
         ? walletAmount > 0
           ? `✅ ENTRY ONLY + COVER WALLET ₹${okAmount.toLocaleString("en-IN")} ACTIVATED · ₹${total.toLocaleString("en-IN")} COLLECTED${linkMsg}`
@@ -6943,7 +7003,7 @@ function UnifiedWalkInModal({
         try {
           const totalStr = total > 0 ? `₹${total.toLocaleString("en-IN")} Paid` : "FREE";
           const entryType = kind === "guestlist"
-            ? "Guest List · Free Entry · ₹0 Wallet"
+            ? "Guest List · Free Entry"
             : kind === "onlyentry"
             ? walletAmount > 0
               ? `Entry Only · ₹${entryTicket.toLocaleString("en-IN")} door fee + Cover Wallet ₹${walletAmount.toLocaleString("en-IN")} (Redeemable on F&B)`
@@ -7022,28 +7082,33 @@ function UnifiedWalkInModal({
         // fallback free-form: insert a dedicated table line right after Entry.
         fallbackText = fallbackText.replace(/(🚪 Entry: .*\n)/, `$1🪑 Table: ${tblStr}\n`);
       }
-      try {
-        const waRes = await sendWhatsAppViaMeta({
-          phone: waPhone,
-          template: tpl ? { name: tpl.name, params: tpl.params } : undefined,
-          fallbackText,
-        });
-        if (waRes.ok) {
-          setActionMsg((m) => `${m} · 📲 SENT ON WHATSAPP`);
-          logNotificationOutcome(savedRef, waRes.via === "template"
-            ? { status: "sent_template", recipient: waPhone }
-            : { status: "sent_text", recipient: waPhone });
-        } else {
-          // 🛟 SMART FALLBACK — auto-pop the QR so the door girl always has a
-          // working way to hand over the wallet.
-          setActionMsg((m) => `${m} · ⚠ WHATSAPP NOT CONFIRMED — SHOW THIS QR`);
+      // 🆕 2026-07-05 (Khushi) — GUESTLIST = ENTRY LOG ONLY: no auto WhatsApp
+      // for walk-in guest-list entries (and no QR auto-pop — there's no wallet
+      // to hand over). Paid/entry walk-ins keep the auto-fire unchanged.
+      if (kind !== "guestlist") {
+        try {
+          const waRes = await sendWhatsAppViaMeta({
+            phone: waPhone,
+            template: tpl ? { name: tpl.name, params: tpl.params } : undefined,
+            fallbackText,
+          });
+          if (waRes.ok) {
+            setActionMsg((m) => `${m} · 📲 SENT ON WHATSAPP`);
+            logNotificationOutcome(savedRef, waRes.via === "template"
+              ? { status: "sent_template", recipient: waPhone }
+              : { status: "sent_text", recipient: waPhone });
+          } else {
+            // 🛟 SMART FALLBACK — auto-pop the QR so the door girl always has a
+            // working way to hand over the wallet.
+            setActionMsg((m) => `${m} · ⚠ WHATSAPP NOT CONFIRMED — SHOW THIS QR`);
+            setShowQrModal({ url: walletUrl, title: "📷 SCAN WALLET" });
+            logNotificationOutcome(savedRef, { status: "qr_shown", reason: "wa_failed", code: (waRes as any).code || "" });
+          }
+        } catch (waErr: any) {
+          console.warn("[door][auto-wa] error", waErr);
+          setActionMsg((m) => `${m} · ⚠ WHATSAPP FAILED — SHOW THIS QR`);
           setShowQrModal({ url: walletUrl, title: "📷 SCAN WALLET" });
-          logNotificationOutcome(savedRef, { status: "qr_shown", reason: "wa_failed", code: (waRes as any).code || "" });
         }
-      } catch (waErr: any) {
-        console.warn("[door][auto-wa] error", waErr);
-        setActionMsg((m) => `${m} · ⚠ WHATSAPP FAILED — SHOW THIS QR`);
-        setShowQrModal({ url: walletUrl, title: "📷 SCAN WALLET" });
       }
     } catch (e: any) {
       setErr(e?.message || "Could not save booking");
@@ -7054,7 +7119,7 @@ function UnifiedWalkInModal({
 
   const ctaLabel = (() => {
     if (busy) return "⏳ Processing…";
-    if (kind === "guestlist") return "✓ Add to Guest List & Send ₹0 Wallet";
+    if (kind === "guestlist") return "✓ Add to Guest List (entry only)";
     if (total === 0) return "✓ Confirm (No Charge) & Activate Wallet";
     return `✅ Confirm Payment of ₹${total.toLocaleString("en-IN")}`;
   })();
@@ -7098,15 +7163,19 @@ function UnifiedWalkInModal({
     const sendMenu = async () => {
       setActionMsg("Re-sending wallet link on WhatsApp…");
       // Guarantee wallet is unlocked — mint cover doc independent of WA outcome
-      try {
-        const cleanPh = (phone || "").replace(/\D/g, "").slice(-10);
-        await ensureZeroBalanceCoverForGuest({
-          bookingRef: done.ref, sourceDocId: done.ref,
-          name, phone: cleanPh,
-          source: kind === "guestlist" ? "guestlist" : "booking",
-          eventId, eventTitle, staffName: agentName,
-        });
-      } catch (e) { console.warn("[door][sendMenu] cover ensure failed (continuing)", e); }
+      // 🆕 2026-07-05 (Khushi) — never for guestlist (entry log only, no wallet;
+      // the RESEND button is hidden for guestlist anyway — defensive gate).
+      if (kind !== "guestlist") {
+        try {
+          const cleanPh = (phone || "").replace(/\D/g, "").slice(-10);
+          await ensureZeroBalanceCoverForGuest({
+            bookingRef: done.ref, sourceDocId: done.ref,
+            name, phone: cleanPh,
+            source: "booking",
+            eventId, eventTitle, staffName: agentName,
+          });
+        } catch (e) { console.warn("[door][sendMenu] cover ensure failed (continuing)", e); }
+      }
       // 🔴 2026-05-21 (Khushi) — route through pickBookingTemplate so the
       // RESEND uses the SAME approved template the auto-fire used. Walk-in
       // bookings (paymentId="") → unpaid variants per detectWaPaid.
@@ -7242,7 +7311,15 @@ function UnifiedWalkInModal({
                   </div>
 
                   {/* 🆕 2026-06-30 (Khushi) — wallet QR HIDDEN by default; the door
-                      girl taps SHOW SCANNER → Manager PIN (8888) → QR reveals. */}
+                      girl taps SHOW SCANNER → Manager PIN (8888) → QR reveals.
+                      🆕 2026-07-06 (Khushi) — guestlist = entry log only: NO wallet
+                      exists, so the wallet QR/scanner is hidden entirely (the
+                      ?wallet= link would open nothing). */}
+                  {kind === "guestlist" ? (
+                    <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 6, padding: "12px 14px", marginBottom: 14, fontSize: 12, fontWeight: 800, color: "#000", textAlign: "center" }}>
+                      🎫 Guest list — no wallet, no QR. Entry is logged by name at the door.
+                    </div>
+                  ) : (
                   <div style={{ textAlign: "center", marginBottom: 14 }}>
                     {qrRevealed ? (
                       <>
@@ -7263,15 +7340,26 @@ function UnifiedWalkInModal({
                       </button>
                     )}
                   </div>
+                  )}
                 </>
               );
             })()}
 
-            {/* Wallet is already live — RESEND / SHOW QR / NEXT WALK-IN only. */}
+            {/* Wallet is already live — RESEND / SHOW QR / NEXT WALK-IN only.
+                🆕 2026-07-05 (Khushi) — guestlist = entry log only: both
+                WhatsApp buttons hidden (no wallet, no WhatsApp policy).
+                🆕 2026-07-06 (Khushi) — SHOW QR also hidden for guestlist (no
+                wallet exists — the QR pointed at a dead ?wallet= link). */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
-              <button onClick={sendMenu}     style={_actionBtn("#23A094")}>📲 RESEND WALLET</button>
-              <button onClick={showMenuQr}   style={_actionBtn("#FFD700")}>📷 SHOW QR</button>
-              <button onClick={sendViaDevice} style={{ ..._actionBtn("#25D366"), gridColumn: "1 / span 2" }}>📲 SEND VIA WHATSAPP (THIS DEVICE)</button>
+              {kind !== "guestlist" && (
+                <button onClick={sendMenu}     style={_actionBtn("#23A094")}>📲 RESEND WALLET</button>
+              )}
+              {kind !== "guestlist" && (
+                <button onClick={showMenuQr}   style={_actionBtn("#FFD700")}>📷 SHOW QR</button>
+              )}
+              {kind !== "guestlist" && (
+                <button onClick={sendViaDevice} style={{ ..._actionBtn("#25D366"), gridColumn: "1 / span 2" }}>📲 SEND VIA WHATSAPP (THIS DEVICE)</button>
+              )}
               <button onClick={resetForNext} style={{ ..._actionBtn("#FF90E8"), gridColumn: "1 / span 2" }}>+ NEXT WALK-IN</button>
             </div>
 
@@ -7344,7 +7432,7 @@ function UnifiedWalkInModal({
             above already explains what's happening). */}
         {!linkToTable && kind === "guestlist" && (
         <div style={{ fontSize: 11.5, color: "#23A094", marginBottom: 16, fontWeight: 700 }}>
-          ✅ Free entry · A ₹0 wallet is created &amp; sent so they can top up to order
+          ✅ Free entry · Entry is logged only — no wallet, no WhatsApp (guest can buy a cover or pay at the bar)
         </div>
         )}
 
@@ -7827,6 +7915,84 @@ function AddAggregatorBookingModal({ agentName, onClose, onBack }: { agentName: 
   );
 }
 
+// 🆕 2026-07-06 (Khushi) — VOID COVERS tab. Lists every cover VOIDED tonight so
+// the door can see exactly what was excluded from Sales / Cover Collected.
+// voidActivatedCover sets coverActivated:0 + voided:true, and venue-sales.ts
+// skips any cover with coverActivated<=0 (`if (activatedAmt <= 0) continue;`)
+// — so a voided cover contributes ₹0 to Cover Charges at Door, Recharges,
+// Redeemed AND the tender pie. This tab is DISPLAY-only (no money writes).
+// READ COST: the covers listener is shared (`cov:${night}`) and mounts ONLY
+// while this tab is open — zero always-on cost (why the chip count shows "–").
+function VoidCoversTab({ query }: { query: string }) {
+  const [covers, setCovers] = useState<HodCover[]>([]);
+  useEffect(() => subscribeToCoversForNight(getOperationalNightStr(), setCovers), []);
+  const q = query.toLowerCase().trim();
+  const voided = covers
+    .filter((c) => (c as any).voided === true)
+    .filter((c) => !q ||
+      String(c.name || "").toLowerCase().includes(q) ||
+      String(c.phone || "").includes(q) ||
+      String(c.ref || "").toLowerCase().includes(q))
+    .sort((a, b) => String((b as any).voidedAt || "").localeCompare(String((a as any).voidedAt || "")));
+  const voidTxOf = (c: HodCover) =>
+    [...(c.transactions || [])].reverse().find((tx) => String((tx as any).type) === "void") as any;
+  const voidedAmtOf = (c: HodCover) => {
+    const tx = voidTxOf(c);
+    return Number(tx?.oldAmount) || 0;
+  };
+  const totalVoided = voided.reduce((s, c) => s + voidedAmtOf(c), 0);
+  const fmtTime = (iso?: string) => {
+    if (!iso) return "—";
+    try { return new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }); }
+    catch { return "—"; }
+  };
+  return (
+    <div>
+      {/* explainer + total banner */}
+      <div style={{ padding: "12px 14px", borderRadius: 8, background: "#FFE3E3", border: "2px solid #000", marginBottom: 12 }}>
+        <div style={{ fontSize: 13, fontWeight: 900, color: "#000", letterSpacing: 0.4 }}>
+          🚫 TOTAL VOIDED TONIGHT ({voided.length}) ₹{Math.round(totalVoided).toLocaleString("en-IN")}
+        </div>
+        <div style={{ fontSize: 11, color: "#3D3D3D", marginTop: 4, lineHeight: 1.5 }}>
+          Voided covers are EXCLUDED from Sales, Cover Collected at Door and the payment-method breakdown. Wallet & QR expired at void time.
+        </div>
+      </div>
+      {voided.length === 0 && (
+        <div style={{ padding: 20, borderRadius: 8, background: "#fff", border: "2px dashed #000", fontSize: 13, color: "#6B6B6B", textAlign: "center" }}>
+          No covers voided tonight{q ? " matching your search" : ""}.
+        </div>
+      )}
+      {voided.map((c) => {
+        const amt = voidedAmtOf(c);
+        const used = Number(c.coverUsed || 0);
+        const isForce = used > 0;
+        return (
+          <div key={c.id} style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: 14, marginBottom: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 15, fontWeight: 900, color: "#000", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {c.name || "Guest"}
+                </div>
+                <div style={{ fontSize: 12, color: "#3D3D3D", marginTop: 2 }}>
+                  {c.phone || "—"} · {c.ref || c.id}
+                </div>
+              </div>
+              <span style={{ flexShrink: 0, fontSize: 11, fontWeight: 900, padding: "4px 10px", borderRadius: 6,
+                background: "#DC2626", color: "#fff", border: "2px solid #000", letterSpacing: 0.6 }}>
+                {isForce ? "FORCE VOID" : "VOIDED"} ₹{Math.round(amt).toLocaleString("en-IN")}
+              </span>
+            </div>
+            <div style={{ fontSize: 11, color: "#6B6B6B", marginTop: 8, lineHeight: 1.5 }}>
+              Voided at {fmtTime((c as any).voidedAt)} by {(c as any).voidedBy || "—"}
+              {isForce && <> · ₹{Math.round(used).toLocaleString("en-IN")} was already redeemed before the void</>}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function CancelledTablesTab({ query, tableResByDate }: {
   query: string;
   tableResByDate: Record<string, HodTableReservation[]>;
@@ -7895,7 +8061,7 @@ function CancelledTablesTab({ query, tableResByDate }: {
 }
 
 function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: () => void }) {
-  const [tab, setTab] = useState<"all" | "tickets" | "guestlist" | "tables" | "corporate" | "onlyentry" | "waitlist" | "cancelled">("all");
+  const [tab, setTab] = useState<"all" | "tickets" | "guestlist" | "tables" | "corporate" | "onlyentry" | "waitlist" | "cancelled" | "voidcovers">("all");
   // 🆕 2026-06-02 (Khushi) — LIVE waitlist count for the WAITLIST tab badge.
   // Track the operational-night date in state so the badge re-subscribes across
   // the overnight rollover (the door tablet stays open all night).
@@ -8171,6 +8337,11 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
     { key: "onlyentry" as const, label: "ENTRY PASS",     count: tabCounts.onlyentry },
     { key: "cancelled" as const, label: "CANCELLED",      count: tabCounts.cancelled },
     { key: "waitlist" as const,  label: "WAITLIST",       count: waitlistCount },
+    // 🆕 2026-07-06 (Khushi) — VOID COVERS tab. Count is "–" (not live) on
+    // purpose: keeping it live would need an ALWAYS-ON covers listener on
+    // every door tablet (covers update on every bar redemption → chatty =
+    // read cost). The tab itself subscribes only while open (shared listener).
+    { key: "voidcovers" as const, label: "VOID",          count: "–" as const },
   ];
 
   // 🆕 2026-06-14 — CAPACITY WARNING (audit finding #7). DORMANT unless tonight
@@ -8640,6 +8811,7 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
         {tab === "onlyentry" && <OnlyEntryTab      agentName={agentName} query={searchInput} eventId={selectedEventId} eventDate={selectedEventDate} onCover={setCoverFor} onShowQr={setQrModal} />}
         {tab === "cancelled" && <CancelledTablesTab query={searchInput} tableResByDate={tableResByDate} />}
         {tab === "waitlist"  && <WaitlistView      date={CALENDAR_TODAY_STR()} />}
+        {tab === "voidcovers" && <VoidCoversTab    query={searchInput} />}
         </>)}
       </div>
 

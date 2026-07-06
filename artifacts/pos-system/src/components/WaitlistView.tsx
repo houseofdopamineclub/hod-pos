@@ -14,7 +14,7 @@ import {
 import { centeredAlert } from "@/lib/centered-ui";
 import { sendWhatsAppViaMetaShared } from "@/lib/wa-send";
 import {
-  DOOR_TABLE_OPTIONS, doorProxyLabel, doorTableCapacity,
+  DOOR_TABLE_OPTIONS, doorVisibleProxySet, doorProxyLabel, doorTableCapacity,
   doorFloorForTable, doorNowMinutesIST, doorTableOccupantAt,
 } from "@/lib/door-tables";
 
@@ -80,25 +80,31 @@ function tablePickerGroups(
   reservations: HodTableReservation[],
 ): { floor: string; label: string; tables: PickTable[] }[] {
   const nowMin = doorNowMinutesIST();
-  return DOOR_TABLE_OPTIONS.map((g) => ({
-    floor: g.floor,
-    label: g.label,
-    tables: g.tables
-      .map((id) => {
-        const occupant = doorTableOccupantAt(id, nowMin, reservations);
-        return {
-          id, cap: doorTableCapacity(id), isProxy: !!doorProxyLabel(id),
-          occupied: !!occupant, occupant,
-        };
-      })
-      // FREE first, then real PAX tables by capacity (proxies cap 0 → last).
-      .sort((a, b) => {
-        if (a.occupied !== b.occupied) return a.occupied ? 1 : -1;
-        const ca = a.cap || 999;
-        const cb = b.cap || 999;
-        return (ca - cb) || a.id.localeCompare(b.id);
-      }),
-  }));
+  return DOOR_TABLE_OPTIONS.map((g) => {
+    const mapped = g.tables.map((id) => {
+      const occupant = doorTableOccupantAt(id, nowMin, reservations);
+      return {
+        id, cap: doorTableCapacity(id), isProxy: !!doorProxyLabel(id),
+        occupied: !!occupant, occupant,
+      };
+    });
+    // 🆕 2026-07-06 (Khushi v2) — rolling 3-free proxy window (shared
+    // doorVisibleProxySet rule).
+    const visible = doorVisibleProxySet(mapped);
+    return {
+      floor: g.floor,
+      label: g.label,
+      tables: mapped
+        .filter((t) => visible.has(t.id))
+        // FREE first, then real PAX tables by capacity (proxies cap 0 → last).
+        .sort((a, b) => {
+          if (a.occupied !== b.occupied) return a.occupied ? 1 : -1;
+          const ca = a.cap || 999;
+          const cb = b.cap || 999;
+          return (ca - cb) || a.id.localeCompare(b.id);
+        }),
+    };
+  });
 }
 
 export default function WaitlistView({ date }: { date: string }) {

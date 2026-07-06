@@ -115,6 +115,12 @@ export interface HodCover {
   lastActivatedAt?: string;
   lastActivatedBy?: string;
   pendingOrder?: { items: HodOrderItem[]; total: number } | null;
+  // 🆕 2026-07-06 (Khushi PARK & NEXT v2) — top-level flag so the bar home
+  // screen can query parked wallets directly (arrays can't be queried by
+  // round.source). Set in parkBarOrder, cleared in activateCoverOrder and
+  // when a round-void removes the last bar_parked preparing round.
+  barParked?: boolean;
+  barParkedAt?: string;
   tabRounds?: HodTabRound[];
   transactions?: HodTransaction[];
   tableId?: string;
@@ -1962,7 +1968,11 @@ export async function updatePreparingRoundItems(
       // 🆕 2026-05-25 v2 (READ-COST FIX) — also clear the incoming-order
       // flag when the preparing round is fully removed, so the BarMode
       // dashboard tile doesn't keep showing an orphan with no items.
-      txn.update(ref, { tabRounds: rounds, pendingOrder: null, hasIncomingCustomerOrder: false, incomingOrderNote: null });
+      // 🆕 2026-07-06 (PARK & NEXT v2) — likewise clear barParked when no
+      // bar_parked preparing round remains, so the bar-home parked card drops.
+      const stillParked = rounds.some((r) =>
+        r && r.status === "preparing" && String((r as { source?: string }).source || "") === "bar_parked");
+      txn.update(ref, { tabRounds: rounds, pendingOrder: null, hasIncomingCustomerOrder: false, incomingOrderNote: null, ...(stillParked ? {} : { barParked: false }) });
       return { roundTotal: 0, removed: true };
     }
     const roundTotal = computeHodBreakdown(cleaned).grandTotal;
@@ -2013,16 +2023,38 @@ export async function activateCoverOrder(
 
     const freshRounds: HodTabRound[] = Array.isArray(fd.tabRounds) ? fd.tabRounds : [];
     let updRounds: HodTabRound[];
-    const hasPreparing = freshRounds.some((r) => r.status === "preparing");
+    // 🆕 2026-07-06 (Khushi PARK & NEXT — zero-leakage fix) — the old code
+    // flipped EVERY preparing round to "activated" and stamped EACH ONE with
+    // the FULL combined items+total. With a single preparing round (the only
+    // case until now) that was fine; with 2+ (e.g. a parked bar order PLUS a
+    // customer bar self-order) every round would carry the whole bill →
+    // cumulative tab double/triple-counts. Now we CONSOLIDATE: the FIRST
+    // eligible preparing round becomes the ONE activated round (items = the
+    // caller's merged list, which BarMode builds from ALL eligible preparing
+    // rounds + the cart), and the remaining eligible preparing rounds are
+    // dropped (their items are inside the merged list — nothing is lost).
+    // Pure TABLE self-orders (source exactly "customer_self_order") belong to
+    // the CAPTAIN and are left untouched — the old code clobbered their items
+    // with the bar's list, silently losing the customer's table order.
+    const isEligiblePrep = (r: HodTabRound): boolean =>
+      !!r && r.status === "preparing" &&
+      String((r as { source?: string }).source || "").toLowerCase() !== "customer_self_order";
+    const hasPreparing = freshRounds.some(isEligiblePrep);
 
     if (hasPreparing) {
-      updRounds = freshRounds.map((r) =>
-        r.status === "preparing"
-          ? { ...r, status: "activated" as const, activatedBy: staffName, activatedAt: now,
-              items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}), ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}) })), roundTotal: total,
-              scOn: roundScOn, discountPct: roundDiscPct, ...(roundNoteClean ? { note: roundNoteClean } : {}) }
-          : r
-      );
+      let consumedFirst = false;
+      updRounds = [];
+      for (const r of freshRounds) {
+        if (isEligiblePrep(r)) {
+          if (consumedFirst) continue; // merged into the first — drop, don't duplicate
+          consumedFirst = true;
+          updRounds.push({ ...r, status: "activated" as const, activatedBy: staffName, activatedAt: now,
+            items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}), ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}) })), roundTotal: total,
+            scOn: roundScOn, discountPct: roundDiscPct, ...(roundNoteClean ? { note: roundNoteClean } : {}) });
+        } else {
+          updRounds.push(r);
+        }
+      }
     } else {
       updRounds = [
         ...freshRounds,
@@ -2054,10 +2086,91 @@ export async function activateCoverOrder(
       // 🆕 2026-07-02 — also clear the customer note mirror (see BarMode pre-order card).
       hasIncomingCustomerOrder: false,
       incomingOrderNote: null,
+      // 🆕 2026-07-06 (Khushi PARK & NEXT v2) — activation consumes any parked
+      // bar round (consolidated above), so the bar-home parked card must drop.
+      barParked: false,
     });
     return { newBalance: freshNewBal, updatedRounds: updRounds };
   }));
   return result;
+}
+
+// 🆕 2026-07-06 (Khushi) — PARK & NEXT. Persists the bartender's in-progress
+// cart as a `preparing` round (source "bar_parked") on the cover so the
+// bartender can serve the next guest while THIS guest finishes a UPI payment.
+// ZERO money moves here: no balance change, no coverUsed, no transactions
+// entry, no cooldown stamp — the money math happens ONLY at the normal
+// PRINT KOT+BILL activation (activateCoverOrder re-reads the REAL balance).
+// The "bar" substring in the source means _mergeCoverRoundsPreserveBarOnly
+// keeps the round if a captain action mirrors table rounds onto the cover.
+// A parked round is voidable via the existing per-round VOID (voidWalletRound
+// handles never-debited rounds: removed, "nothing was charged"). Abandoned
+// parked rounds never touch reports — venue-sales only counts debited money.
+export async function parkBarOrder(
+  coverId: string, items: HodOrderItem[], total: number, staffName: string,
+  meta?: { scOn?: boolean; discountPct?: number; note?: string }
+): Promise<void> {
+  const ref = doc(db, COVERS_COL, coverId);
+  const now = new Date().toISOString();
+  const scOn = meta?.scOn === false ? false : true;
+  const discountPct = Number(meta?.discountPct) > 0 ? Number(meta?.discountPct) : 0;
+  const noteClean = (meta?.note || "").toString().trim().slice(0, 120);
+  // Same normalization as activateCoverOrder so the round shape is identical.
+  const normItems = items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}), ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}) }));
+  if (normItems.length === 0) throw new Error("Nothing to park — cart is empty");
+  await withTxnTimeout(runTransaction(db, async (txn) => {
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error("Cover not found");
+    const fd = snap.data();
+    if ((fd as { voided?: boolean }).voided) throw new Error("This wallet is voided — cannot park an order on it");
+    const rounds: HodTabRound[] = Array.isArray(fd.tabRounds) ? fd.tabRounds : [];
+    // 🛡 2026-07-06 (architect review) — MERGE into an existing bar_parked
+    // preparing round instead of appending a second one. With 2+ parked
+    // rounds carrying DIFFERENT scOn/discountPct stamps, the eventual
+    // activation math (one stamp set over the merged items) could drift
+    // from what each round was quoted. Keeping at most ONE bar_parked round
+    // per cover (latest park's stamps win, items summed) removes that
+    // ambiguity entirely. Customer self-order rounds are never touched.
+    const existingIdx = rounds.findIndex((rd) =>
+      rd && rd.status === "preparing" && (rd as unknown as { source?: string }).source === "bar_parked");
+    if (existingIdx >= 0) {
+      const existing = rounds[existingIdx];
+      const merged: HodOrderItem[] = [...(existing.items || [])];
+      for (const it of normItems) {
+        const hit = merged.find((m) => m.n === it.n && m.p === it.p && (m.note || "") === (it.note || ""));
+        if (hit) hit.qty += it.qty; else merged.push(it);
+      }
+      const mergedNote = [((existing as unknown as { note?: string }).note || ""), noteClean].filter(Boolean).join(" · ").slice(0, 120);
+      const updated: HodTabRound = {
+        ...existing,
+        items: merged,
+        // Quoted ₹ recomputed over the MERGED list under the LATEST stamps —
+        // same math every reader (chip/WAITING strip) uses.
+        roundTotal: Math.round(computeHodBreakdownAdjusted(merged, discountPct, scOn).grandTotal),
+        placedAt: now, placedBy: staffName,
+        scOn, discountPct,
+        ...(mergedNote ? { note: mergedNote } : {}),
+      };
+      const nextRounds = [...rounds];
+      nextRounds[existingIdx] = updated;
+      txn.update(ref, { tabRounds: nextRounds, barParked: true, barParkedAt: now });
+      return;
+    }
+    const parked: HodTabRound = {
+      roundNum: rounds.length + 1,
+      items: normItems,
+      roundTotal: total,
+      status: "preparing" as const,
+      placedAt: now, placedBy: staffName,
+      source: "bar_parked",
+      scOn, discountPct,
+      ...(noteClean ? { note: noteClean } : {}),
+    };
+    // barParked mirrors the hasIncomingCustomerOrder pattern: a single
+    // queryable boolean so BarMain's parked strip costs reads proportional
+    // to ACTUAL parked wallets (0-5 docs), never the whole night's covers.
+    txn.update(ref, { tabRounds: [...rounds, parked], barParked: true, barParkedAt: now });
+  }));
 }
 
 // 🆕 2026-05-25 (Khushi READ-COST FIX) — NARROW subscription for BarMode's
@@ -2095,6 +2208,62 @@ export function subscribeIncomingCustomerOrders(cb: (covers: HodCover[]) => void
       cb(rows);
     },
     () => cb([])
+  );
+}
+
+// 🆕 2026-07-06 (Khushi PARK & NEXT v2) — LIVE parked-wallet cards for the bar
+// home screen. v1 pinned chips via per-tablet localStorage, so a parked wallet
+// was invisible on every OTHER tablet (and after a refresh on a fresh session).
+// Same narrow pattern as subscribeIncomingCustomerOrders: single-field where
+// on `barParked` (set in parkBarOrder, cleared in activateCoverOrder + last
+// round-void), result set 0-5 docs, no composite index. Defensive filter:
+// only surface covers that ACTUALLY still hold a bar_parked preparing round,
+// so an orphan flag never paints a stale card. Shared across mounts via
+// _shareSubscription. 🛟 Fail-open: error → [] (strip hides; the parked order
+// itself is safe on the wallet — search/scan still finds it).
+// 🆕 2026-07-06 (PARK & NEXT v2 follow-up, live incident) — wallets parked
+// BEFORE the barParked flag existed have a bar_parked preparing round but NO
+// flag → the where("barParked","==",true) query can never match them (missing
+// fields don't match equality), so the bar-home card strip stays empty even
+// though search finds the wallet. SELF-HEAL: whenever a surface renders a
+// cover that clearly holds a bar_parked preparing round without the flag,
+// fire-and-forget-stamp it (barParked:true + barParkedAt from the round's
+// placedAt). Idempotent (skips when flag already true), fail-open, ≤1 tiny
+// write per legacy parked wallet ever. Called from BarMode search results +
+// wallet open.
+export function healBarParkedFlag(cv: HodCover): void {
+  try {
+    if (!cv || !cv.id || cv.barParked === true) return;
+    const rd = (Array.isArray(cv.tabRounds) ? cv.tabRounds : []).find((r) =>
+      r && r.status === "preparing" && String((r as unknown as { source?: string }).source || "") === "bar_parked");
+    if (!rd) return;
+    const at = (rd as unknown as { placedAt?: string }).placedAt || new Date().toISOString();
+    updateDoc(doc(db, COVERS_COL, cv.id), { barParked: true, barParkedAt: at }).catch(() => {});
+  } catch { /* fail-open — card strip is a convenience, wallet itself is safe */ }
+}
+
+export function subscribeBarParkedCovers(cb: (covers: HodCover[]) => void): Unsubscribe {
+  return _shareSubscription<HodCover[]>(
+    "cov:barparked",
+    (push) => {
+      const q = query(collection(db, COVERS_COL), where("barParked", "==", true));
+      return onSnapshot(q,
+        (snap) => {
+          const rows = snap.docs
+            .map((d) => ({ id: d.id, ...d.data() } as HodCover))
+            .filter((cv) =>
+              Array.isArray(cv.tabRounds) && cv.tabRounds.some((rd) =>
+                rd && rd.status === "preparing" &&
+                String((rd as unknown as { source?: string }).source || "") === "bar_parked"
+              )
+            )
+            .sort((a, b) => String(b.barParkedAt || "").localeCompare(String(a.barParkedAt || "")));
+          push(rows);
+        },
+        () => push([])
+      );
+    },
+    cb
   );
 }
 
@@ -3624,6 +3793,14 @@ export async function voidWalletRound(
         customerName: data.name || "", customerPhone: data.phone || "",
       }),
     };
+    // 🆕 2026-07-06 (Khushi PARK & NEXT v2) — if this void removed the last
+    // bar_parked preparing round, clear the queryable flag so the bar-home
+    // parked card disappears. Only written when the flag was actually set.
+    if ((data as { barParked?: boolean }).barParked === true) {
+      const stillParked = rounds.some((r) =>
+        r && r.status === "preparing" && String((r as { source?: string }).source || "") === "bar_parked");
+      if (!stillParked) update.barParked = false;
+    }
     const oldBal = Number(data.coverBalance || 0);
     if (wasDebited && rt > 0 && !entry.skipRefund) {
       refundedAmount = Math.round(rt * 100) / 100;

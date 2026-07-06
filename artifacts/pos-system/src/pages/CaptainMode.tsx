@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactElement, type CSSProperties } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import {
   upsertOpenBillDueRound, addBillDuePayment, subscribeOpenNc,
@@ -50,7 +50,7 @@ import { HOD_TABLES, TABLET_FLOOR_TO_FLOORKEY, type FloorKey, type FloorTable } 
 // 🆕 2026-06-08 (Khushi) — Reassign/Assign-Table picker now uses the SAME shared
 // door config + pax (capacity) grouping + live occupancy as Door Mode's "New
 // Table Booking", so the captain sees tables grouped "4 PAX / 6 PAX / 8 PAX …".
-import { DOOR_TABLE_OPTIONS, doorTableCapacity, doorTableOccupantAt, doorProxyLabel, doorFloorForTable } from "@/lib/door-tables";
+import { DOOR_TABLE_OPTIONS, doorVisibleProxySet, doorTableCapacity, doorTableOccupantAt, doorProxyLabel, doorFloorForTable } from "@/lib/door-tables";
 import { subscribeToMenuOverrides } from "@/lib/firestore";
 import { QrScanner } from "@/components/QrScanner";
 // Captain's picker reads the EFFECTIVE menu via useEffectiveMenu() — the
@@ -723,11 +723,15 @@ function CaptainLogin({ onLogin }: { onLogin: (name: string) => void }) {
     if (!isLoggedIn || !currentStaff || needsModePicker) return;
     // Allow if user has captain role (admin implicitly) AND has not switched
     // their active-mode away from captain (multi-role: Tejas/Ganesh).
-    if (!hasRole("captain")) return;
+    // 🆕 2026-07-06 (Khushi) — bartenders admitted too: the CAPTAIN ⇄ BAR
+    // switch buttons let the same staffer run both floors without re-login,
+    // so a bartender arriving via the 👨‍✈️ CAPTAIN button (activeMode set to
+    // "captain") must pass this gate.
+    if (!hasRole("captain", "bartender")) return;
     if (activeMode && activeMode !== "captain") return;
     onLogin(currentStaff.name);
   }, [isLoggedIn, currentStaff, hasRole, activeMode, needsModePicker, onLogin]);
-  return <StaffLogin allowedRoles={["captain"]} title="CAPTAIN LOGIN" emoji="👨‍✈️" brutalist />;
+  return <StaffLogin allowedRoles={["captain", "bartender"]} title="CAPTAIN LOGIN" emoji="👨‍✈️" brutalist />;
 }
 
 function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tableId, floorLabel, customerName, onClose, voidApproved }: {
@@ -1241,11 +1245,19 @@ function ReassignTableModal({ reservation, existingTables, allReservations, capt
             // Time-aware: a table booked for an unrelated slot should NOT block
             // reassignment to it for THIS reservation's slot.
             const targetMin = parseClockToMinutes(reservation.arrivalTime) ?? nowMinutesIST();
-            const rows = group.tables.map((t) => {
+            const rowsAll = group.tables.map((t) => {
               const occupant = doorTableOccupantAt(t, targetMin, allReservations);
               const occupied = !!occupant && occupant._docId !== reservation._docId;
               return { t, occupant, occupied };
             });
+            // 🆕 2026-07-06 (Khushi v2) — rolling 3-free proxy window (shared
+            // doorVisibleProxySet rule); current/selected table never
+            // disappears mid-flow.
+            const pxVisible = doorVisibleProxySet(rowsAll.map((r) => ({
+              id: r.t, occupied: r.occupied,
+              keep: r.t === reservation.tableId || r.t === newTable,
+            })));
+            const rows = rowsAll.filter((r) => pxVisible.has(r.t));
             // capacity groups ascending; proxies (cap 0 = flexible) sort LAST.
             const caps = Array.from(new Set(rows.map((r) => doorTableCapacity(r.t))))
               .sort((a, b) => (a === 0 ? 1 : b === 0 ? -1 : a - b));
@@ -1634,23 +1646,21 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // walletRedemptions live on the reservation doc (written atomically by
   // redeemFromWalletAtTable). READ straight from the prop so the Firestore
   // subscription auto-refreshes the modal after each redeem/undo. Hoisted here
-  // (above the discount math) so the discount can compute off the post-wallet
-  // remainder, and the aggregator-net base can subtract the wallet.
+  // (above the discount math) so the aggregator-net base can subtract the
+  // wallet.
   const walletRedemptions: WalletRedemption[] = reservation.walletRedemptions || [];
   const walletPaidSoFar = walletRedemptions.reduce((s, r) => s + (r.amount || 0), 0);
-  // 🆕 2026-07-03 (Khushi) — DISCOUNT ON THE POST-WALLET REMAINDER. When the
-  // guest already redeemed wallet ₹W, a d% discount applies to (bill − W), NOT
-  // the full bill (₹5000 bill, ₹1000 wallet, 30% → discount ₹1200, not ₹1500).
-  // Implemented as an EFFECTIVE pct fed into the SAME single-source breakdown
-  // (keeps SC/GST math consistent): effPct = d × (T0 − W)/T0 where T0 is the
-  // zero-discount grand total ⇒ discount amount ≈ d% of the remainder. Zero
-  // wallet → effPct === d (behaviour unchanged). Paper still prints the
-  // captain's chosen d% label with the remainder-based amount.
-  const zeroDiscTotal = computeHodBreakdownAdjusted(allItems, 0, serviceCharge).grandTotal;
-  const effDiscountPct =
-    discountPct > 0 && walletPaidSoFar > 0 && zeroDiscTotal > 0
-      ? discountPct * (Math.max(0, zeroDiscTotal - walletPaidSoFar) / zeroDiscTotal)
-      : discountPct;
+  // 🆕 2026-07-06 (Khushi) — IN-HOUSE DISCOUNT APPLIES TO THE FULL BILL.
+  // REVERSES the 2026-07-03 post-wallet-remainder rule (effPct = d×(T0−W)/T0)
+  // for in-house settles: a d% in-house discount now computes off the ENTIRE
+  // bill even when wallet ₹W was already redeemed (₹3000 bill, ₹1000 wallet,
+  // 30% → discount ₹900 off the full bill; guest pays ₹1100). `payable` below
+  // clamps at ₹0 so a big discount + big wallet never goes negative (no cash
+  // back). Aggregator settles are UNAFFECTED: discountPct is forced to 0 for
+  // payMethod==="aggregator" (above) and the platform discount computes off
+  // aggBase = post-wallet `payable` — Zomato 30% still discounts only the
+  // remaining ₹2000, exactly as before.
+  const effDiscountPct = discountPct;
   // 🆕 2026-06-08 — route the ENTIRE settle bill through computeHodBreakdownAdjusted
   // (discount + SC-toggle aware, 2-decimal SC/GST, ONE final whole-rupee round) so the
   // captain's FINAL AMOUNT === the customer wallet's YOUR TAB === the printed bill, to
@@ -3007,7 +3017,7 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
   const [proxyFloor, setProxyFloor] = useState("dining");
 
   const discountPct = customDiscount;
-  // 🆕 2026-06-26 (Khushi) — proxy auto-number = the LOWEST FREE slot 1..3 on
+  // 🆕 2026-06-26 (Khushi) — proxy auto-number = the LOWEST FREE slot 1..PROXY_MAX on
   // this floor, NOT count+1. The old count+1 collided after a release: with
   // Proxy-1 released and Proxy-2 still live, count=1 → it minted "Proxy-2"
   // AGAIN, re-using a live id (so the new booking landed as a second time-slot
@@ -3015,8 +3025,9 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
   //   • reuses the freed gap (release Proxy-1 → next new proxy is Proxy-1), and
   //   • can never pick a number that's already live (no duplicate proxy id, so
   //     no accidental "multiple tables on the same proxy").
-  // Cap is PROXY_MAX (3) per floor — when 1,2,3 are all live, creation blocks.
-  const PROXY_MAX = 3;
+  // Cap is PROXY_MAX per floor — when ALL slots are live, creation blocks.
+  // 🆕 2026-07-06 (Khushi) — raised 3 → 10 per floor.
+  const PROXY_MAX = 10;
   const proxyFloorCode = PROXY_FLOOR_CODE[proxyFloor] || "XX";
   const usedProxyNums = useMemo(() => {
     const s = new Set<number>();
@@ -3032,7 +3043,7 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
   }, [allReservations, proxyFloor]);
   let _freeProxyNum = 0;
   for (let i = 1; i <= PROXY_MAX; i++) { if (!usedProxyNums.has(i)) { _freeProxyNum = i; break; } }
-  const proxyFull = _freeProxyNum === 0;                 // all 3 proxy slots in use on this floor
+  const proxyFull = _freeProxyNum === 0;                 // all PROXY_MAX proxy slots in use on this floor
   const nextProxyNum = _freeProxyNum || PROXY_MAX;       // fallback only for the (disabled) label
   const proxyName = `Proxy-${nextProxyNum}`;            // friendly label shown in UI + WhatsApp
   const proxyTableId = `Proxy-${nextProxyNum}-${proxyFloorCode}`; // floor-unique stored id (no cross-floor collision)
@@ -6581,7 +6592,9 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   // 🆕 2026-06-25 (Khushi) — LOGOUT from Captain. Clearing the global staff
   // session makes the parent CaptainMode effect detect stillCaptain=false and
   // drop back to the login screen (it also nukes the local hod_captain_* keys).
-  const { logout } = useStaff();
+  const { logout, hasRole: dashHasRole, setActiveMode: dashSetActiveMode } = useStaff();
+  // 🆕 2026-07-06 (Khushi) — CAPTAIN ⇄ BAR switch (same staff, no re-login).
+  const [, setDashLocation] = useLocation();
   // 🆕 2026-06-08 — default to the OPERATIONAL NIGHT (rolls 7AM IST), NOT the
   // UTC/calendar date. Just after midnight the calendar date is already the next
   // day while the night is still the previous date; defaulting to UTC made the
@@ -7509,6 +7522,19 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           <div style={{ fontSize: 13, color: "#6B6B6B" }}>👤 {captainName}</div>
           <div style={{ fontSize: 13, background: alertBadge.bg, border: `1px solid ${alertBadge.color}40`, color: alertBadge.color, padding: "4px 10px", borderRadius: 20 }}>{alertBadge.text}</div>
+          {/* 🆕 2026-07-06 (Khushi) — switch to BAR without re-login. Only for
+              staff who hold the bartender role (BarMode's gate requires it).
+              Navigation is SYNC inside the handler — a useEffect nav would never
+              fire because the route swap unmounts this component (see memory
+              auth-flow-route-guard-race). setActiveMode("bartender") persists so
+              BarMode's role+mode gate auto-logs the same staffer in on arrival. */}
+          {dashHasRole("bartender") && (
+            <button onClick={() => { try { dashSetActiveMode("bartender"); } catch {} setDashLocation("/bar"); }}
+              title="Switch to Bar Mode (same login)"
+              style={{ padding: "6px 12px", borderRadius: 10, background: "#FF90E8", border: "1.5px solid #000", color: "#000", fontSize: 13, fontWeight: 900, cursor: "pointer", whiteSpace: "nowrap", letterSpacing: .3, boxShadow: "2px 2px 0px #000" }}>
+              🍸 BAR
+            </button>
+          )}
           {/* 🆕 2026-06-25 (Khushi) — LOGOUT button (was missing on Captain). */}
           <button onClick={() => logout()}
             title="Log out of Captain Mode"
@@ -8529,7 +8555,8 @@ export default function CaptainMode() {
   // remained reachable from stale local state. Belt-and-suspenders security.
   useEffect(() => {
     if (!captainName) return;
-    const stillCaptain = isLoggedIn && currentStaff && hasRole("captain") && (!activeMode || activeMode === "captain");
+    // 🆕 2026-07-06 (Khushi) — bartender role admitted (CAPTAIN ⇄ BAR switch).
+    const stillCaptain = isLoggedIn && currentStaff && hasRole("captain", "bartender") && (!activeMode || activeMode === "captain");
     if (!stillCaptain) {
       sessionStorage.removeItem("hod_captain_auth");
       sessionStorage.removeItem("hod_captain_name");
