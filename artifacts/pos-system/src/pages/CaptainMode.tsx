@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo, type ReactElement, t
 import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import {
-  upsertOpenBillDueRound, addBillDuePayment, subscribeOpenNc,
+  upsertOpenBillDueRound, upsertOpenOwnerRound, addBillDuePayment, subscribeOpenNc,
   createBillDue, checkCompCap, getNextToken, NC_COMP_CAP,
   type BillDueDoc, type NcPaymentMethod, type BillDueItem,
 } from "@/lib/bill-due";
@@ -1635,6 +1635,10 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // (with the manager approval) and reused across retries so we never re-prompt.
   const billDueNoteRef = useRef<string>("");
   const billDueApproverRef = useRef<string>("");
+  // 🆕 2026-07-07 (Khushi) — OWNERS settle (replaces COMPLIMENTARY). Same two-step
+  // MONEY-SAFETY as BILL DUE: create the NC owner tab once, remember the id so a
+  // retry after a markTablePaid failure never mints a duplicate owner tab.
+  const ownerTabRef = useRef<string | null>(null);
   // 🆕 2026-07-07 (Khushi) — NC COMP (≤₹1000, items value ONLY, no SC/GST).
   // HARD BLOCK when item value exceeds the cap — nothing is punched at all.
   // Same reason/approved-by inputs as COMPLIMENTARY; Manager OTP/PIN gated.
@@ -1712,11 +1716,11 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // after finalAmount — so the aggregator-net base can subtract the wallet.)
   const [showWalletScan, setShowWalletScan] = useState(false);
   const [undoBusy, setUndoBusy] = useState<string | null>(null);
-  // 🆕 2026-06-25 — if a wallet redemption lands while Complimentary is
-  // selected, drop back to a normal method (complimentary can't mix with
-  // wallet) so confirm() can't get stuck on the "undo wallet" error.
+  // 🆕 2026-06-25 / 2026-07-07 — if a wallet redemption lands while OWNERS is
+  // selected, drop back to a normal method (owners can't mix with wallet)
+  // so confirm() can't get stuck on the "undo wallet" error.
   useEffect(() => {
-    if (walletPaidSoFar > 0 && (payMethod === "complimentary" || payMethod === "billdue" || payMethod === "nccomp")) {
+    if (walletPaidSoFar > 0 && (payMethod === "owner" || payMethod === "billdue" || payMethod === "nccomp")) {
       setPayMethod(isAggregator ? "aggregator" : "cash");
     }
   }, [walletPaidSoFar, payMethod, isAggregator]);
@@ -1840,39 +1844,60 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
       setError("Wallet redemption only — notify a supervisor to settle the balance.");
       return;
     }
-    // 🆕 2026-06-25 (Khushi) — COMPLIMENTARY: comp the WHOLE bill to ₹0. Needs a
-    // reason, who approved it, and a Manager OTP/PIN (same gate as discounts).
-    // Self-contained money path: records amountPaid 0 + the comped gross value.
-    if (payMethod === "complimentary") {
-      if (walletPaidSoFar > 0) { setError("Undo the wallet redemption(s) before marking this bill complimentary."); return; }
-      if (!compReason.trim()) { setError("Enter a reason for the complimentary bill."); return; }
-      if (!compApprovedBy.trim()) { setError("Enter who approved the complimentary bill."); return; }
+    // 🆕 2026-07-07 (Khushi) — OWNERS: replaces the old COMPLIMENTARY settle. The
+    // table's ITEMS VALUE (subtotal only — NO service charge, NO GST) moves onto
+    // an NC OWNER running tab (kind:"owner", always tax-free) and the table
+    // settles ₹0, EXCLUDED from Net/Gross (movedToBillDue-style — the NC owner
+    // tab carries the value; counting the table too would double-count).
+    if (payMethod === "owner") {
+      if (walletPaidSoFar > 0) { setError("Undo the wallet redemption(s) before moving this bill to OWNERS."); return; }
+      if (!compReason.trim()) { setError("Enter the owner's name."); return; }
+      if (!compApprovedBy.trim()) { setError("Enter who approved the owners bill."); return; }
+      const ownerName = compReason.trim();
+      const ownerSubtotal = Math.round(discBreakdown.subtotal);
       if (!compApproved) {
         const ok = await requireManagerApproval(
-          `COMPLIMENTARY — comp the WHOLE ₹${finalAmount} bill to ₹0.\n` +
-          `Reason: ${compReason.trim()}\nApproved by: ${compApprovedBy.trim()}\n\n` +
-          `Manager OTP/PIN required to give a complimentary bill.`,
-          { by: captainName, tableId: reservation.tableId, amount: finalAmount },
+          `OWNERS — move ₹${ownerSubtotal} items value (NO GST, NO service charge) to the NC OWNERS tab.\n` +
+          `Owner: ${ownerName}\nApproved by: ${compApprovedBy.trim()}\n\n` +
+          `Manager OTP/PIN required for an OWNERS bill.`,
+          { by: captainName, tableId: reservation.tableId, amount: ownerSubtotal },
         );
-        if (!ok) { setError("Manager approval required for a complimentary bill."); return; }
+        if (!ok) { setError("Manager approval required for an OWNERS bill."); return; }
         setCompApproved(true);
       }
       setSaving(true);
       try {
+        // 1) NC OWNER tab — items value only (the lib computes the subtotal, NO
+        // SC/GST). MONEY-SAFETY: create the tab ONCE — if a prior attempt already
+        // created it (markTablePaid then failed), reuse that id so a retry never
+        // mints a DUPLICATE owner tab.
+        let tabId = ownerTabRef.current;
+        if (!tabId) {
+          const ownerItems: BillDueItem[] = allItems
+            .filter((it) => it && (it.qty || 0) > 0)
+            .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: (it.t === "food" ? "food" : "drink") as "food" | "drink" }));
+          const tab = await upsertOpenOwnerRound(
+            { name: ownerName, phone: "", approvedBy: compApprovedBy.trim(), staff: captainName },
+            ownerItems,
+            `Captain settle · Table ${reservation.tableId} · ${captainName}`,
+          );
+          tabId = tab.id;
+          ownerTabRef.current = tabId;
+        }
+        // 2) Settle the table ₹0 — movedToBillDue exclusion + ownerTab marker so
+        // Table Transactions labels it OWNERS (venue-sales skips it either way).
         await markTablePaid(reservation._docId, {
           amount: 0,
-          method: "complimentary",
+          method: "owner",
           captainName,
-          complimentary: true,
-          complimentaryReason: compReason.trim(),
-          complimentaryApprovedBy: compApprovedBy.trim(),
-          complimentaryValue: finalAmount,
-          serviceChargeAmount: scAmt || undefined,
-          serviceChargeApplied: serviceCharge,
-          taxAmount: taxAmt || undefined,
+          billDue: true,
+          billDueValue: ownerSubtotal,
+          billDueTabId: tabId,
+          ownerTab: true,
         }, reservation.bookingRef);
-        // Best-effort print: comped bill (₹0 due, COMPLIMENTARY stamp). Fire-and-
-        // forget — settlement is already saved, a printer failure must not block.
+        // Best-effort print: OWNER — OWED chit at ITEMS VALUE only (no SC/GST
+        // lines). Fire-and-forget — the tab is already saved, a printer failure
+        // must not block.
         try {
           const printItems = allItems
             .filter((it) => it && (it.qty || 0) > 0)
@@ -1881,33 +1906,29 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             const floor: TabletFloor = tableFloorForId(reservation.tableId);
             const sBillBase = reservation._docId.slice(-6).toUpperCase();
             const sPrevCount = reservation.billPrintCount || 0;
-            // 🆕 2026-06-28 — sequential GST invoice number (assign-once/reuse);
-            // DUPLICATE flag is the authoritative txn result, fail-open to local.
             const { billNumber: sBillNumber, isDuplicate: sIsDuplicate } =
               await resolveTableInvoiceNumber(
                 reservation._docId, (reservation as any).invoiceNumber,
                 `${sBillBase}-${sPrevCount + 1}`, sPrevCount > 0,
-                { by: captainName, total: 0, discountPct: 0, aggregator: aggName, billNumberBase: sBillBase },
+                { by: captainName, total: ownerSubtotal, discountPct: 0, aggregator: aggName, billNumberBase: sBillBase },
               );
             printBill({
               tableId: reservation.tableId, floorLabel: reservation.floorLabel,
               customerName: reservation.customerName, partySize: (reservation as any).partySize, staff: captainName,
               items: printItems,
-              // 🆕 2026-07-03 (Khushi) — a COMP bill is fully waived: the paper
-              // must show NO Service Charge / CGST / SGST / Discount lines (all
-              // 0 → formatBill omits them), just items + subtotal + TOTAL 0.
-              // The RECORD keeps complimentaryValue/scAmt/taxAmt (unchanged).
+              // OWNERS paper = items + subtotal + TOTAL (owed) — NO SC / CGST /
+              // SGST / discount lines (all 0 → formatBill omits them).
               amounts: {
                 subtotal: discBreakdown.subtotal, serviceCharge: 0,
                 cgst: 0, sgst: 0,
-                discount: 0, roundOff: 0, total: 0,
+                discount: 0, roundOff: 0, total: ownerSubtotal,
                 discountPct: 0,
               },
-              paymentMethod: "COMPLIMENTARY",
+              paymentMethod: "OWNER — OWED",
               approvedBy: compApprovedBy.trim(),
-              notes: compReason.trim(),
+              notes: `Owner: ${ownerName}`,
               billNumber: sBillNumber, isDuplicate: sIsDuplicate, tabletFloor: floor,
-            }).catch((e) => console.warn("[comp settle print] failed", e));
+            }).catch((e) => console.warn("[owners settle print] failed", e));
           }
         } catch { /* best-effort — settlement already saved */ }
         clearSettleRequest(reservation._docId);
@@ -2493,19 +2514,29 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
                 : <> No platform discount — venue collects the full {formatINR(payable)}.</>}
             </div>
           )}
-          {serviceCharge && (
+          {/* 🆕 2026-07-07 (Khushi) — OWNERS selected: NO Service Charge, NO GST.
+              Hide both tax lines and show the ITEMS VALUE as the final figure so
+              the sheet matches exactly what moves to the NC OWNERS tab. */}
+          {serviceCharge && payMethod !== "owner" && (
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 16, marginBottom: 6 }}>
               <span style={{ color: "#6B6B6B" }}>Service Charge (10%)</span>
               <span style={{ fontWeight: 700, color: "#6B6B6B" }}>+{formatINR(scAmt)}</span>
             </div>
           )}
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 16, marginBottom: 6 }}>
-            <span style={{ color: "#6B6B6B" }}>GST (5%)</span>
-            <span style={{ fontWeight: 700, color: "#6B6B6B" }}>+{formatINR(taxAmt)}</span>
-          </div>
+          {payMethod !== "owner" && (
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 16, marginBottom: 6 }}>
+              <span style={{ color: "#6B6B6B" }}>GST (5%)</span>
+              <span style={{ fontWeight: 700, color: "#6B6B6B" }}>+{formatINR(taxAmt)}</span>
+            </div>
+          )}
+          {payMethod === "owner" && (
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 6 }}>
+              <span style={{ fontWeight: 800, color: "#7C3AED" }}>👑 OWNERS — no Service Charge, no GST</span>
+            </div>
+          )}
           <div style={{ borderTop: "1px solid #000", paddingTop: 8, display: "flex", justifyContent: "space-between", fontSize: 19 }}>
-            <span style={{ fontWeight: 900, color: "#000" }}>Final Amount</span>
-            <span style={{ fontWeight: 900, color: "#000" }}>{formatINR(finalAmount)}</span>
+            <span style={{ fontWeight: 900, color: "#000" }}>{payMethod === "owner" ? "Items Value (to Owners tab)" : "Final Amount"}</span>
+            <span style={{ fontWeight: 900, color: "#000" }}>{formatINR(payMethod === "owner" ? Math.round(discBreakdown.subtotal) : finalAmount)}</span>
           </div>
         </div>
 
@@ -2739,7 +2770,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           </div>
         )}
 
-        {fullSettle && payMethod !== "aggregator" && payMethod !== "complimentary" && payMethod !== "billdue" && payable > 0 && (
+        {fullSettle && payMethod !== "aggregator" && payMethod !== "owner" && payMethod !== "billdue" && payable > 0 && (
           <>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
               <span style={{ fontSize: 13, color: "#6B6B6B" }}>Payment Method · ₹{payable} owed</span>
@@ -2850,31 +2881,32 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           </>
         )}
 
-        {/* 🆕 2026-06-25 (Khushi) — COMPLIMENTARY: comp the whole bill to ₹0.
-            Needs a reason + who approved + Manager OTP/PIN. Hidden once a wallet
-            redemption is on the bill (undo it first). */}
+        {/* 🆕 2026-07-07 (Khushi) — OWNERS: replaces MARK COMPLIMENTARY. Moves the
+            ITEMS VALUE (NO GST, NO service charge) onto the NC OWNERS tab. Needs
+            the owner's name + who approved + Manager OTP/PIN. Hidden once a
+            wallet redemption is on the bill (undo it first). */}
         {fullSettle && walletPaidSoFar === 0 && (
           <div style={{ marginBottom: 16 }}>
             <button onClick={() => {
-                if (payMethod === "complimentary") { setPayMethod(isAggregator ? "aggregator" : "cash"); setError(""); return; }
-                setPayMethod("complimentary"); setSplitMode(false); setError("");
+                if (payMethod === "owner") { setPayMethod(isAggregator ? "aggregator" : "cash"); setError(""); return; }
+                setPayMethod("owner"); setSplitMode(false); setError("");
               }}
               style={{ width: "100%", padding: 12, borderRadius: 12, fontSize: 15, fontWeight: 900, cursor: "pointer",
-                background: payMethod === "complimentary" ? "#FF90E8" : "#fff",
+                background: payMethod === "owner" ? "#FF90E8" : "#fff",
                 border: "2px solid #000", color: "#000", letterSpacing: 0.3 }}>
-              🎁 {payMethod === "complimentary" ? "COMPLIMENTARY — SELECTED" : "MARK COMPLIMENTARY (₹0)"}
+              👑 {payMethod === "owner" ? "OWNERS — SELECTED" : "OWNERS (₹0 · NO GST/SC)"}
             </button>
-            {payMethod === "complimentary" && (
+            {payMethod === "owner" && (
               <div style={{ marginTop: 10, padding: 14, borderRadius: 12, background: "#FFF0FA", border: "2px solid #FF90E8" }}>
                 <div style={{ fontSize: 13, fontWeight: 900, color: "#000", marginBottom: 4, letterSpacing: 0.4 }}>
-                  WHOLE BILL COMPED · {formatINR(finalAmount)} → ₹0
+                  OWNERS · ITEMS {formatINR(Math.round(discBreakdown.subtotal))} → NC OWNERS TAB
                 </div>
                 <div style={{ fontSize: 11, color: "#6B6B6B", fontWeight: 600, marginBottom: 12 }}>
-                  Manager OTP/PIN required before confirming.
+                  Items value only — NO Service Charge, NO GST. Goes to the NC tab → 👑 Owners. Manager OTP/PIN required before confirming.
                 </div>
-                <div style={{ fontSize: 12, fontWeight: 800, color: "#000", marginBottom: 4 }}>Reason</div>
+                <div style={{ fontSize: 12, fontWeight: 800, color: "#000", marginBottom: 4 }}>Owner name</div>
                 <input value={compReason} onChange={(e) => { setCompReason(e.target.value); setCompApproved(false); }}
-                  placeholder="e.g. owner's guest, service recovery"
+                  placeholder="which owner is this for"
                   style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 15, outline: "none", boxSizing: "border-box", marginBottom: 12 }} />
                 <div style={{ fontSize: 12, fontWeight: 800, color: "#000", marginBottom: 4 }}>Approved by</div>
                 <input value={compApprovedBy} onChange={(e) => { setCompApprovedBy(e.target.value); setCompApproved(false); }}
@@ -7437,12 +7469,20 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       // distinct "BILL DUE · STAFF TAB" label instead. Breakdown from std so the
       // line items still render (persisted SC/tax = the ₹0-collected bill, not the
       // moved value, so we can't use them here).
-      const _bd = r as { movedToBillDue?: boolean; billDueValue?: number };
+      const _bd = r as { movedToBillDue?: boolean; billDueValue?: number; ownerTab?: boolean };
       const isBillDue = !!_bd.movedToBillDue;
+      // 🆕 2026-07-07 (Khushi) — OWNERS settle rides the movedToBillDue exclusion
+      // path but is labelled distinctly (👑 OWNERS TAB, value on the NC owner tab).
+      const isOwnerTab = isBillDue && !!_bd.ownerTab;
       if (isBillDue) {
         billed = Math.round(_bd.billDueValue ?? std.grandTotal);
         subtotal = std.subtotal; discount = std.discount; serviceCharge = std.serviceCharge; tax = std.gst;
         estimated = false; override = false;
+        // 🆕 2026-07-07 (Khushi) — OWNERS rows moved ITEMS VALUE ONLY (no SC, no
+        // GST) to the NC owner tab, so the breakdown must NOT show the standard
+        // 10% SC + 5% GST lines (they made the row read ₹263 when only ₹228 was
+        // owed). Zero them so subtotal = billed = the owed items value.
+        if (isOwnerTab) { serviceCharge = 0; tax = 0; billed = Math.round(_bd.billDueValue ?? std.subtotal); }
       }
       // 🆕 2026-06-12 v3.267 (Khushi) — flag an IN-HOUSE discount applied to an
       // AGGREGATOR booking (unusual; aggregator bills normally print full price).
@@ -7539,7 +7579,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       return {
         r, rounds, allItems, billed, subtotal, discount, discountPct, serviceCharge, tax,
         isPaid, amountPaid, walletPaid, estimated, override, inhouseDiscOnAgg, released, cleared,
-        isVoided, isItemsVoided, itemsVoidedCount, voidedItemsList, isAgg, isComp, compValue, isBillDue, captain: _captain,
+        isVoided, isItemsVoided, itemsVoidedCount, voidedItemsList, isAgg, isComp, compValue, isBillDue, isOwnerTab, captain: _captain,
         status: r.paymentStatus || "open", ms,
       };
     })
@@ -7590,8 +7630,8 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       L.push([
         _txTime(row.ms), r.tableId || "", r.floorLabel || r.floor || "", row.captain || "", r.customerName || "", r.phone || "", r.bookingRef || "",
         Math.round(row.subtotal), Math.round(row.discount), Math.round(row.serviceCharge), Math.round(row.tax), Math.round(row.billed),
-        row.isBillDue ? "" : row.isPaid ? Math.round(row.amountPaid) : "", Math.round(row.walletPaid), row.isBillDue ? "billdue" : (r.paymentMode || ""),
-        row.isBillDue ? `${row.status} (bill due / staff tab)` : row.released ? `${row.status} (released)` : row.estimated ? `${row.status} (estimated)` : row.override ? `${row.status} (SC waiver/adjusted)` : row.status, items,
+        row.isBillDue ? "" : row.isPaid ? Math.round(row.amountPaid) : "", Math.round(row.walletPaid), row.isOwnerTab ? "owner" : row.isBillDue ? "billdue" : (r.paymentMode || ""),
+        row.isOwnerTab ? `${row.status} (owners tab)` : row.isBillDue ? `${row.status} (bill due / staff tab)` : row.released ? `${row.status} (released)` : row.estimated ? `${row.status} (estimated)` : row.override ? `${row.status} (SC waiver/adjusted)` : row.status, items,
       ].map(esc).join(","));
     }
     const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -8316,9 +8356,11 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                   {txShown.map((row) => {
                     const r = row.r;
                     const open = !!txExpanded[r._docId];
-                    const pill = row.isBillDue
-                      ? { label: "🧾 BILL DUE · STAFF TAB", bg: "#B45309", fg: "#fff" }
-                      : _txStatusPill(row.status, r.paymentMode);
+                    const pill = row.isOwnerTab
+                      ? { label: "👑 OWNERS TAB", bg: "#7C3AED", fg: "#fff" }
+                      : row.isBillDue
+                        ? { label: "🧾 BILL DUE · STAFF TAB", bg: "#B45309", fg: "#fff" }
+                        : _txStatusPill(row.status, r.paymentMode);
                     return (
                       <div key={r._docId} style={{ border: "1.5px solid #000", borderRadius: 10, marginBottom: 12, overflow: "hidden", borderLeft: open ? "5px solid #FF90E8" : "1.5px solid #000", boxShadow: "3px 3px 0px #000" }}>
                         <button onClick={() => setTxExpanded((m) => ({ ...m, [r._docId]: !m[r._docId] }))}
@@ -8422,22 +8464,33 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                                   <span>Discount{row.discountPct > 0 ? ` (${row.discountPct}%)` : ""}</span><span>−₹{Math.round(row.discount)}</span>
                                 </div>
                               )}
-                              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, color: "#3A3A3A", fontWeight: 700, padding: "3px 0" }}>
-                                <span>Service charge (10%)</span><span>₹{Math.round(row.serviceCharge)}</span>
-                              </div>
-                              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, color: "#3A3A3A", fontWeight: 700, padding: "3px 0" }}>
-                                <span>GST / tax (5%)</span><span>₹{Math.round(row.tax)}</span>
-                              </div>
+                              {/* 🆕 2026-07-07 (Khushi) — OWNERS rows carry NO SC/GST
+                                  (items value only) — hide the two tax lines instead
+                                  of printing ₹0s. */}
+                              {!row.isOwnerTab && (
+                                <>
+                                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, color: "#3A3A3A", fontWeight: 700, padding: "3px 0" }}>
+                                    <span>Service charge (10%)</span><span>₹{Math.round(row.serviceCharge)}</span>
+                                  </div>
+                                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, color: "#3A3A3A", fontWeight: 700, padding: "3px 0" }}>
+                                    <span>GST / tax (5%)</span><span>₹{Math.round(row.tax)}</span>
+                                  </div>
+                                </>
+                              )}
                             </div>
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, fontWeight: 800, color: "#000", marginTop: 6, paddingTop: 6, borderTop: "1px solid #000" }}>
-                              <span>{row.isComp ? "Full price (complimentary)" : row.estimated ? "Estimated bill (not settled)" : "Amount billed"}</span><span>₹{Math.round(row.isComp ? row.compValue : row.billed)}</span>
+                              <span>{row.isOwnerTab ? "Items value (no GST/SC)" : row.isComp ? "Full price (complimentary)" : row.estimated ? "Estimated bill (not settled)" : "Amount billed"}</span><span>₹{Math.round(row.isComp ? row.compValue : row.billed)}</span>
                             </div>
                             {row.walletPaid > 0 && (
                               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, fontWeight: 800, color: "#000", marginTop: 4 }}>
                                 <span>Wallet redeemed</span><span>₹{Math.round(row.walletPaid)}</span>
                               </div>
                             )}
-                            {row.isBillDue ? (
+                            {row.isOwnerTab ? (
+                              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 16, fontWeight: 900, color: "#7C3AED", marginTop: 4 }}>
+                                <span>👑 Moved to NC owners tab (items value, no GST/SC)</span><span>₹{Math.round(row.billed)}</span>
+                              </div>
+                            ) : row.isBillDue ? (
                               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 16, fontWeight: 900, color: "#B45309", marginTop: 4 }}>
                                 <span>🧾 Moved to staff tab (settle via salary)</span><span>₹{Math.round(row.billed)}</span>
                               </div>

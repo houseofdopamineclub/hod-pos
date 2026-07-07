@@ -268,9 +268,10 @@ export default function SalesTab() {
     L.push("");
     L.push("SUMMARY");
     L.push("Metric,Amount Rs");
+    // 🆕 2026-07-07 (Khushi) — comps are OUT of Net/Gross (matches the tiles).
     const rows: Array<[string, number]> = [
-      ["Net Sales", t.netSales], ["Gross Sales", t.grossSales],
-      ["  Tables Net", t.tableNet], ["  Bar Net (incl NC chargeable)", t.barNet],
+      ["Net Sales (excl comps)", t.netSales - t.compNet], ["Gross Sales (excl comps)", t.grossSales - t.compGross],
+      ["  Tables Net", t.tableNet - t.compNet], ["  Bar Net (incl NC chargeable)", t.barNet],
       ["Total Orders", t.orders], ["Total Guests", t.guests],
       ["Food Sales", t.foodSales], ["Drink Sales", t.drinkSales],
       ["Service Charge", t.serviceCharge], ["Tax (GST)", t.tax],
@@ -298,16 +299,17 @@ export default function SalesTab() {
         ["Wallet prepaid - tables", gt.tender.wallet],
         ["Wallet prepaid - bar", t.barGross - t.ncDue - t.ncBillDueBilled],
         ["NC chargeable (due)", t.ncDue], ["Staff bill due (accrued)", t.ncBillDueBilled],
-        ["Complimentary", gt.comp], ["Discounts + platform cut", gt.giveaway],
+        ["Discounts + platform cut", gt.giveaway],
         ["Unsettled (open tables)", gt.unsettled],
       ].filter(([, v]) => Math.abs(v as number) >= 0.5) as Array<[string, number]>;
-      const resid = t.grossSales - rows.reduce((s, [, v]) => s + v, 0);
+      // comps are OUT of Gross — the tally targets grossSales − compGross.
+      const resid = (t.grossSales - t.compGross) - rows.reduce((s, [, v]) => s + v, 0);
       if (Math.abs(resid) >= 1) rows.push(["Round-off / adjustment", resid]);
       L.push("");
       L.push("GROSS SALES TALLY (every payment mode behind GROSS - sums to Gross Sales)");
       L.push("Mode,Amount Rs");
       for (const [k, v] of rows) L.push([k, Math.round(v)].map(esc).join(","));
-      L.push(["TOTAL = GROSS SALES", Math.round(t.grossSales)].map(esc).join(","));
+      L.push(["TOTAL = GROSS SALES", Math.round(t.grossSales - t.compGross)].map(esc).join(","));
     }
     if (t.pay.aggregator > 0) {
       L.push("");
@@ -323,7 +325,7 @@ export default function SalesTab() {
     L.push("DAILY BREAKDOWN");
     L.push(["Night", "Net", "Gross", "Orders", "Guests", "Service Charge", "Tax", "Discount", "Recharges", "Redeemed", "Not Redeemed"].join(","));
     for (const n of result.perNight) {
-      L.push([n.night, Math.round(n.netSales), Math.round(n.grossSales), n.orders, n.guests,
+      L.push([n.night, Math.round(n.netSales - n.compNet), Math.round(n.grossSales - n.compGross), n.orders, n.guests,
         Math.round(n.serviceCharge), Math.round(n.tax), Math.round(n.discount),
         Math.round(n.recharges), Math.round(n.redeemed), Math.round(n.notRedeemed)].map(esc).join(","));
     }
@@ -665,7 +667,7 @@ export default function SalesTab() {
     [t],
   );
   const trendData = useMemo(
-    () => !result ? [] : result.perNight.map((n) => ({ night: n.night.slice(5), Net: Math.round(n.netSales), Gross: Math.round(n.grossSales) })),
+    () => !result ? [] : result.perNight.map((n) => ({ night: n.night.slice(5), Net: Math.round(n.netSales - n.compNet), Gross: Math.round(n.grossSales - n.compGross) })),
     [result],
   );
 
@@ -694,11 +696,12 @@ export default function SalesTab() {
     push("Wallet (prepaid) — bar", t.barGross - t.ncDue - t.ncBillDueBilled, "redeemed at the bar; cash for it came in at load time");
     push("NC chargeable (due)", t.ncDue, "legacy NC overage — to collect");
     push("Staff bill due (accrued)", t.ncBillDueBilled, "running tabs — collected later");
-    push("Complimentary", gt.comp, "full bill given free", true);
+    // 🆕 2026-07-07 (Khushi) — no Complimentary row: comps are OUT of Gross now,
+    // so the tally targets grossSales − compGross and needs no comp line.
     push("Discounts + platform cut", gt.giveaway, "in-house & app discounts, round-off", true);
     push("Unsettled (open tables)", gt.unsettled, "billed, not yet settled", true);
     const sum = rows.reduce((s, r) => s + r.value, 0);
-    const resid = t.grossSales - sum;
+    const resid = (t.grossSales - t.compGross) - sum;
     if (Math.abs(resid) >= 1) rows.push({ label: "Round-off / adjustment", value: resid, give: true });
     return rows;
   }, [t]);
@@ -788,10 +791,15 @@ export default function SalesTab() {
         <>
           {/* TILES */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12, marginBottom: 20 }}>
-            <Tile label="Net Sales" value={inr(t.netSales)} accent={C.accent}
-              sub={`Tables ${inr(t.tableNet)} · Bar ${inr(t.barNet)}${t.openNet > 0 ? ` · ⏳ incl ${inr(Math.round(t.openNet))} still RUNNING (${t.openOrders} open table${t.openOrders === 1 ? "" : "s"}, not settled yet)` : ""}`}
+            {/* 🆕 2026-07-07 (Khushi) — COMPS ARE OUT of Net & Gross everywhere on
+                this tab. A comped table collected ₹0 — showing it inside "sales"
+                overstated the night. compNet/compGross are subtracted here and in
+                every chart, daily row & CSV below (comps still visible in the
+                "NC Comp Given" tile + Detailed Sales per-bill lines). */}
+            <Tile label="Net Sales" value={inr(t.netSales - t.compNet)} accent={C.accent}
+              sub={`Tables ${inr(t.tableNet - t.compNet)} · Bar ${inr(t.barNet)}${t.openNet > 0 ? ` · ⏳ incl ${inr(Math.round(t.openNet))} still RUNNING (${t.openOrders} open table${t.openOrders === 1 ? "" : "s"}, not settled yet)` : ""}`}
               footer={<ReconPlus busy={reconBusy && !recon} onClick={openRecon} />} />
-            <Tile label="Gross Sales" value={inr(t.grossSales)} sub={`incl. SC + tax${t.openGross > 0 ? ` · ⏳ incl ${inr(Math.round(t.openGross))} still RUNNING` : ""}`}
+            <Tile label="Gross Sales" value={inr(t.grossSales - t.compGross)} sub={`incl. SC + tax${t.openGross > 0 ? ` · ⏳ incl ${inr(Math.round(t.openGross))} still RUNNING` : ""}`}
               footer={<ReconPlus busy={reconBusy && !recon} onClick={openRecon} />} />
             <Tile label="Total Orders" value={String(t.orders)} />
             <Tile label="Total Guests" value={String(t.guests)} />
@@ -849,7 +857,7 @@ export default function SalesTab() {
               </div>
             </div>
             <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginTop: 6 }}>
-              This Venue Sales tab counts every tab the moment it's ordered (accrual). The Detailed Sales report counts only settled &amp; running checks and leaves out comps &amp; NC staff tabs. Below is exactly where the extra ₹ comes from — nothing here changes any number.
+              This Venue Sales tab counts every tab the moment it's ordered (accrual) and leaves comps OUT of Net &amp; Gross. The Detailed Sales report counts only settled &amp; running checks and also leaves out NC staff tabs. Below is where the difference comes from — nothing here changes any number.
             </div>
             {reconBusy && !recon ? (
               <div style={{ padding: "20px 0", textAlign: "center", color: C.grey, fontWeight: 800, fontSize: 13 }}>Building breakdown…</div>
@@ -859,28 +867,22 @@ export default function SalesTab() {
                 <div>
                   <div style={{ fontSize: 12, fontWeight: 900, textTransform: "uppercase", color: C.grey, marginBottom: 2 }}>Net Sales</div>
                   <BridgeLine label="Detailed Sales — Net (consolidated)" value={recon.net} anchor />
-                  <BridgeLine additive label="Comp tables (Detailed leaves out)" value={t.compNet} />
                   <BridgeLine additive label="NC staff tabs (Detailed leaves out)" value={t.ncBillDueNet} />
                   <BridgeLine additive label="Settled bills counted differently" value={t.settledNet - recon.closedNet} />
-                  <BridgeLine additive label="Open tables — extra not already in Detailed" value={t.netSales - recon.net - t.compNet - t.ncBillDueNet - (t.settledNet - recon.closedNet)} />
-                  <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 6, lineHeight: 1.45 }}>
-                    ℹ️ This is NOT the full value of your open tables. Your live floor has {inr(Math.round(t.openNet))} net across {t.openOrders} open table{t.openOrders === 1 ? "" : "s"} (Captain → Table Transactions). The Detailed Net above ALREADY includes most of that — only the leftover difference is added here, so this line won't match the floor's open total. Adding the full amount would double-count.
-                  </div>
-                  <BridgeLine eq label="Venue Sales — Net (this tab)" value={t.netSales} strong />
+                  {/* balancing line — timing of running tables; keeps the sum exact */}
+                  <BridgeLine additive label="Running-table timing difference" value={(t.netSales - t.compNet) - recon.net - t.ncBillDueNet - (t.settledNet - recon.closedNet)} />
+                  <BridgeLine eq label="Venue Sales — Net (this tab)" value={t.netSales - t.compNet} strong />
                   <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 6 }}>Detailed Net already has the {inr(recon.discount)} discount removed.</div>
                 </div>
                 {/* GROSS */}
                 <div>
                   <div style={{ fontSize: 12, fontWeight: 900, textTransform: "uppercase", color: C.grey, marginBottom: 2 }}>Gross Sales</div>
                   <BridgeLine label="Detailed Sales — Total (consolidated)" value={recon.total} anchor />
-                  <BridgeLine additive label="Comp tables (Detailed leaves out)" value={t.compGross} />
                   <BridgeLine additive label="NC staff tabs (Detailed leaves out)" value={t.ncBillDueBilled} />
                   <BridgeLine additive label="Settled bills counted differently" value={t.settledTotal - recon.closedTotal} />
-                  <BridgeLine additive label="Open tables — extra not already in Detailed" value={t.grossSales - recon.total - t.compGross - t.ncBillDueBilled - (t.settledTotal - recon.closedTotal)} />
-                  <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 6, lineHeight: 1.45 }}>
-                    ℹ️ This is NOT the full value of your open tables. Your live floor shows {inr(Math.round(t.openGross))} est. bill across {t.openOrders} open table{t.openOrders === 1 ? "" : "s"} (Captain → Table Transactions "TOTAL OPEN — EST."). The Detailed Total above ALREADY includes most of that — only the leftover difference ({inr(Math.round(t.grossSales - recon.total - t.compGross - t.ncBillDueBilled - (t.settledTotal - recon.closedTotal)))}) is added here. Adding the full open amount would double-count.
-                  </div>
-                  <BridgeLine eq label="Venue Sales — Gross (this tab)" value={t.grossSales} strong />
+                  {/* balancing line — timing of running tables; keeps the sum exact */}
+                  <BridgeLine additive label="Running-table timing difference" value={(t.grossSales - t.compGross) - recon.total - t.ncBillDueBilled - (t.settledTotal - recon.closedTotal)} />
+                  <BridgeLine eq label="Venue Sales — Gross (this tab)" value={t.grossSales - t.compGross} strong />
                 </div>
               </div>
             ) : null}
@@ -918,25 +920,24 @@ export default function SalesTab() {
               bar tabs). Adds up to settledNet by construction: the "unprinted bar"
               line is the remainder so the bridge always balances. Display-only. */}
           {(() => {
-            const accrualNet = Math.round(t.netSales);
+            // 🆕 2026-07-07 (Khushi) — comps are OUT of accrual NET now (tiles above
+            // exclude them), so the bridge starts comp-free and needs no comp row.
+            const accrualNet = Math.round(t.netSales - t.compNet);
             const running = Math.round(t.openNet);
-            const compNet = Math.round(t.compNet);
             const ncBillDue = Math.round(t.ncBillDueNet);
             const settledNet = Math.round(t.settledNet);
-            const barUnprinted = accrualNet - running - compNet - ncBillDue - settledNet; // remainder → always balances
+            const barUnprinted = accrualNet - running - ncBillDue - settledNet; // remainder → always balances
             const scGst = Math.round(t.settledTotal) - settledNet;
             const totalCollected = Math.round(t.settledTotal);
             // 🆕 2026-07-04 (Khushi) — "if EVERY bar tab is a printed bill (KOT+BILL)"
             // view: fold the unbilled-bar remainder back into settled. Still leaves
-            // out running tables, comps (₹0) and NC bill-due (owed later). Both bases:
-            // compGross uses the SAME subtotal+SC+tax basis grossSales added for comp
-            // tables (venue-sales out.compGross), so it cancels exactly — NOT compBills.value.
-            const allBilledNet = accrualNet - running - compNet - ncBillDue; // = settledNet + barUnprinted
-            const allBilledGross = Math.round(t.grossSales) - Math.round(t.openGross) - Math.round(t.compGross) - Math.round(t.ncBillDueBilled);
+            // out running tables and NC bill-due (owed later). Comps are already out
+            // of both bases (accrualNet and grossSales−compGross above).
+            const allBilledNet = accrualNet - running - ncBillDue; // = settledNet + barUnprinted
+            const allBilledGross = Math.round(t.grossSales - t.compGross) - Math.round(t.openGross) - Math.round(t.ncBillDueBilled);
             const rows: { l: string; v: number; sign: "" | "−" | "+" | "="; strong?: boolean; c?: string }[] = [
               { l: "Accrual NET — everything sold", v: accrualNet, sign: "", strong: true, c: C.ink },
               { l: "Tables still running (not billed yet)", v: running, sign: "−", c: "#B45309" },
-              { l: "Table comp bills (₹0 collected)", v: compNet, sign: "−", c: "#B45309" },
               { l: "NC bill-due (tonight's rounds, paid later)", v: ncBillDue, sign: "−", c: "#B45309" },
               { l: "Bar tabs not closed as a printed bill (+ adjustments)", v: Math.abs(barUnprinted), sign: barUnprinted >= 0 ? "−" : "+", c: "#B45309" },
               { l: "Settled NET (closed bills)", v: settledNet, sign: "=", strong: true, c: C.accent },
@@ -969,7 +970,7 @@ export default function SalesTab() {
                 <div style={{ marginTop: 12, background: "rgba(16,185,129,0.08)", border: `2px solid ${C.accent}`, borderRadius: 12, padding: 14 }}>
                   <div style={{ fontSize: 12, fontWeight: 900, letterSpacing: 0.4, textTransform: "uppercase", color: C.accent }}>✅ If every bar tab is a printed bill (KOT + BILL)</div>
                   <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 10 }}>
-                    Counts the "bar tabs not closed" line as settled too. Still leaves OUT running tables (not done), comp bills (₹0), and NC bill-due (paid later).
+                    Counts the "bar tabs not closed" line as settled too. Still leaves OUT running tables (not done) and NC bill-due (paid later). Comps are already excluded.
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12 }}>
                     {[
@@ -1064,7 +1065,7 @@ export default function SalesTab() {
                   ))}
                   <tr style={{ borderTop: `2px solid ${C.ink}` }}>
                     <td style={{ padding: "9px 4px", fontWeight: 900, textTransform: "uppercase", letterSpacing: 0.4 }}>Total = Gross Sales</td>
-                    <td style={{ padding: "9px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT, whiteSpace: "nowrap", color: C.accent }}>{inr(Math.round(t.grossSales))}</td>
+                    <td style={{ padding: "9px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT, whiteSpace: "nowrap", color: C.accent }}>{inr(Math.round(t.grossSales - t.compGross))}</td>
                   </tr>
                 </tbody>
               </table>
@@ -1130,8 +1131,8 @@ export default function SalesTab() {
                   {result.perNight.map((n: VenueSales) => (
                     <tr key={n.night} style={{ borderTop: "1px solid #E5E5E5" }}>
                       <td style={{ padding: "8px 10px", fontWeight: 800 }}>{n.night}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, fontWeight: 800 }}>{inr(n.netSales)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.grossSales)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, fontWeight: 800 }}>{inr(n.netSales - n.compNet)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.grossSales - n.compGross)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{n.orders}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{n.guests}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.serviceCharge)}</td>

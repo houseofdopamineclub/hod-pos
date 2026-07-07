@@ -3478,6 +3478,12 @@ export async function markTablePaid(
     billDueValue?: number;
     billDueTabId?: string;
     billDueEmployeeId?: string;
+    /** 🆕 2026-07-07 (Khushi) — OWNERS settle from Captain mode (replaces the old
+     *  COMPLIMENTARY option). Rides on the same `billDue`/`movedToBillDue`
+     *  exclusion path (table is NOT counted in Net/Gross — the NC kind:"owner"
+     *  tab carries the items value, NO SC/GST). `ownerTab:true` is stamped so
+     *  Table Transactions can label the row OWNERS instead of BILL DUE. */
+    ownerTab?: boolean;
   },
   bookingRef?: string
 ): Promise<void> {
@@ -3500,6 +3506,7 @@ export async function markTablePaid(
     if (payment.billDueValue !== undefined) upd.billDueValue = payment.billDueValue;
     if (payment.billDueTabId) upd.billDueTabId = payment.billDueTabId;
     if (payment.billDueEmployeeId) upd.billDueEmployeeId = payment.billDueEmployeeId;
+    if (payment.ownerTab) upd.ownerTab = true; // OWNERS — value lives on the NC owner tab
   }
   if (payment.walletPaidAmount !== undefined && payment.walletPaidAmount > 0) {
     upd.walletPaidAmount = payment.walletPaidAmount;
