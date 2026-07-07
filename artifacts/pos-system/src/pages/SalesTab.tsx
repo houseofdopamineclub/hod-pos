@@ -22,7 +22,7 @@ import {
 import { resetTonightData, sha256, isHodItemTobacco, type ResetTonightReport } from "@/lib/firestore-hod";
 import { checkManagerPin } from "@/lib/manager-pin";
 import {
-  subscribeOpenNc, fetchNcForRange, type BillDueDoc,
+  subscribeOpenNc, fetchNcForRange, fetchNcBillDueRoundsForNight, type BillDueDoc,
 } from "@/lib/bill-due";
 // 🆕 2026-06-30 (Khushi) — the per-mode "Live Reports" buttons were removed from
 // Door / Bar / Captain. Those reports now live here as sub-tabs under Sales. Each
@@ -703,45 +703,11 @@ export default function SalesTab() {
     return rows;
   }, [t]);
 
-  return (
-    <div style={{ fontFamily: "Inter, sans-serif", color: C.ink }}>
-      {/* 🆕 2026-06-30 (Khushi) — REPORT SUB-TABS. Venue Sales (existing) + the
-          three per-mode reports (Door / Bar / Captain) consolidated here. Only the
-          active sub-tab mounts, so its Firestore subscriptions run on demand. */}
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
-        {([["venue", "💰 VENUE SALES"], ["nc", "🎟️ NC"], ["door", "🚪 DOOR REPORTS"], ["bar", "🍸 BAR REPORTS"], ["captain", "🪩 CAPTAIN REPORTS"]] as const).map(([k, lbl]) => (
-          <button key={k} onClick={() => setSubTab(k)}
-            style={{
-              padding: "14px 24px", borderRadius: 12, border: `2px solid ${C.ink}`, cursor: "pointer",
-              background: subTab === k ? C.pink : "#fff", color: C.ink, fontSize: 15.5, fontWeight: 900, letterSpacing: 0.6,
-              textTransform: "uppercase", boxShadow: subTab === k ? SHADOW_SM : "none", fontFamily: NUM_FONT,
-            }}>
-            {lbl}
-          </button>
-        ))}
-      </div>
-
-      {subTab === "nc" && (
-        <NcDashboard start={loadedBounds?.s || start} end={loadedBounds?.e || end} t={t} loaded={!!result && !!loadedBounds} loading={loading} onLoad={load} loadedRange={loadedRange} />
-      )}
-
-      {subTab === "door" && (
-        <LiveReportsModal embedded agentName="Boss" tableResByDate={{}} selectedEventId="all" eventChips={[]} onClose={() => {}} />
-      )}
-      {subTab === "bar" && (
-        <BarReportsModal embedded onClose={() => {}} />
-      )}
-      {subTab === "captain" && (
-        <LiveReports />
-      )}
-
-      {subTab === "venue" && (<>
-      <div style={{ fontSize: 22, fontWeight: 900, letterSpacing: -0.4, marginBottom: 4 }}>💰 Sales — Whole Venue</div>
-      <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginBottom: 16 }}>
-        Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
-      </div>
-
-      {/* date controls */}
+  // 🆕 2026-07-07 (Khushi) — date controls extracted so they render on BOTH the
+  // VENUE SALES tab AND the NC tab (the NC tab used to silently reuse the venue
+  // range with no picker of its own — owners couldn't find the date option).
+  const dateControls = (
+    <>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
         <PresetBtn id="today" label="Today" />
         <PresetBtn id="yesterday" label="Yesterday" />
@@ -765,6 +731,49 @@ export default function SalesTab() {
         </button>
         {result ? <span style={{ fontSize: 12, fontWeight: 700, color: C.grey }}>{loadedRange} · {result.perNight.length} night{result.perNight.length === 1 ? "" : "s"}</span> : null}
       </div>
+    </>
+  );
+
+  return (
+    <div style={{ fontFamily: "Inter, sans-serif", color: C.ink }}>
+      {/* 🆕 2026-06-30 (Khushi) — REPORT SUB-TABS. Venue Sales (existing) + the
+          three per-mode reports (Door / Bar / Captain) consolidated here. Only the
+          active sub-tab mounts, so its Firestore subscriptions run on demand. */}
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
+        {([["venue", "💰 VENUE SALES"], ["nc", "🎟️ NC"], ["door", "🚪 DOOR REPORTS"], ["bar", "🍸 BAR REPORTS"], ["captain", "🪩 CAPTAIN REPORTS"]] as const).map(([k, lbl]) => (
+          <button key={k} onClick={() => setSubTab(k)}
+            style={{
+              padding: "14px 24px", borderRadius: 12, border: `2px solid ${C.ink}`, cursor: "pointer",
+              background: subTab === k ? C.pink : "#fff", color: C.ink, fontSize: 15.5, fontWeight: 900, letterSpacing: 0.6,
+              textTransform: "uppercase", boxShadow: subTab === k ? SHADOW_SM : "none", fontFamily: NUM_FONT,
+            }}>
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {subTab === "nc" && (
+        <NcDashboard start={loadedBounds?.s || start} end={loadedBounds?.e || end} t={t} loaded={!!result && !!loadedBounds} loading={loading} onLoad={load} loadedRange={loadedRange} dateControls={dateControls} />
+      )}
+
+      {subTab === "door" && (
+        <LiveReportsModal embedded agentName="Boss" tableResByDate={{}} selectedEventId="all" eventChips={[]} onClose={() => {}} />
+      )}
+      {subTab === "bar" && (
+        <BarReportsModal embedded onClose={() => {}} />
+      )}
+      {subTab === "captain" && (
+        <LiveReports />
+      )}
+
+      {subTab === "venue" && (<>
+      <div style={{ fontSize: 22, fontWeight: 900, letterSpacing: -0.4, marginBottom: 4 }}>💰 Sales — Whole Venue</div>
+      <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginBottom: 16 }}>
+        Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
+      </div>
+
+      {/* date controls (shared with the NC tab) */}
+      {dateControls}
       {result && cacheNote ? <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: -4, marginBottom: 14 }}>💾 {cacheNote}</div> : null}
 
       {err ? <div style={{ padding: "10px 14px", borderRadius: 8, background: "#FEE2E2", border: "2px solid #B91C1C", color: "#7F1D1D", fontWeight: 800, fontSize: 13, marginBottom: 16 }}>{err}</div> : null}
@@ -1271,20 +1280,36 @@ export default function SalesTab() {
 //  comp list reuses the SAME date range the owner already picked above.
 // ─────────────────────────────────────────────────────────────────────────
 function NcDashboard({
-  start, end, t, loaded, loading, onLoad, loadedRange,
+  start, end, t, loaded, loading, onLoad, loadedRange, dateControls,
 }: {
   start: string; end: string; t?: VenueSales; loaded: boolean;
   loading: boolean; onLoad: () => void; loadedRange: string;
+  dateControls?: React.ReactNode;
 }) {
   const [open, setOpen] = useState<BillDueDoc[]>([]);
   const [rangeDocs, setRangeDocs] = useState<BillDueDoc[]>([]);
   const [fetching, setFetching] = useState(false);
+  // 🆕 2026-07-07 (Khushi) — TONIGHT-only bill-due view. One-shot fetch of every
+  // tab that got a ROUND punched tonight (roundNights array-contains), merged
+  // with the live open listener (dedupe by id) so a tab opened tonight that's
+  // still open shows once with live numbers.
+  const [tonightDocs, setTonightDocs] = useState<BillDueDoc[]>([]);
+  const tonight = useMemo(() => getOperationalNightStr(), []);
 
   // Live: currently-open NC tabs (billdue + owner). One listener, mount-gated.
   useEffect(() => {
     const unsub = subscribeOpenNc(setOpen);
     return () => unsub();
   }, []);
+
+  // 🆕 2026-07-07 (Khushi) — re-fetch keyed on open.length too: a tab punched
+  // tonight then CLEARED after mount drops out of the live open listener, so
+  // without a refetch tonight's total would silently undercount until refresh.
+  useEffect(() => {
+    let alive = true;
+    fetchNcBillDueRoundsForNight(tonight).then((rows) => { if (alive) setTonightDocs(rows); });
+    return () => { alive = false; };
+  }, [tonight, open.length]);
 
   // One-shot: every NC doc created in the loaded range (for the COMP list).
   useEffect(() => {
@@ -1335,44 +1360,399 @@ function NcDashboard({
   const billOutstanding = openBillDue.reduce((s, d) => s + Math.round(d.balanceDue ?? 0), 0);
   const ownerTotal = openOwners.reduce((s, d) => s + ownerOwed(d), 0);
 
+  // 🆕 2026-07-07 (Khushi) — TONIGHT-only bill-due: value of rounds punched
+  // TONIGHT per tab (legacy tabs without per-round nights fall back to whole-tab
+  // billed when the tab was opened tonight). Merged one-shot fetch + live open
+  // (live version of a doc wins on id collision).
+  const tonightBilledOf = (d: BillDueDoc) => {
+    const rounds = (d.rounds || []).filter((r) => r.night === tonight);
+    if (rounds.length > 0) return Math.round(rounds.reduce((s, r) => s + (r.total || 0), 0));
+    return d.operationalNight === tonight ? billedOf(d) : 0;
+  };
+  const tonightBillDue = useMemo(() => {
+    const byId = new Map<string, BillDueDoc>();
+    tonightDocs.filter((d) => d.kind === "billdue").forEach((d) => { if (d.id) byId.set(d.id, d); });
+    open
+      .filter((d) => d.kind === "billdue" && ((d.roundNights || []).includes(tonight) || d.operationalNight === tonight))
+      .forEach((d) => { if (d.id) byId.set(d.id, d); });
+    return Array.from(byId.values());
+  }, [tonightDocs, open, tonight]);
+  const tonightBar = tonightBillDue.filter((d) => !d.staffEmployeeId);
+  const tonightCaptain = tonightBillDue.filter((d) => !!d.staffEmployeeId);
+  const tonightSum = (list: BillDueDoc[]) => list.reduce((s, d) => s + tonightBilledOf(d), 0);
+  // ALL-NIGHTS running bill due — live balances of every OPEN tab, split bar/captain.
+  const runBar = openBillDue.filter((d) => !d.staffEmployeeId).reduce((s, d) => s + Math.round(d.balanceDue ?? 0), 0);
+  const runCaptain = openBillDue.filter((d) => !!d.staffEmployeeId).reduce((s, d) => s + Math.round(d.balanceDue ?? 0), 0);
+  // 🆕 2026-07-07 (Khushi) — proof rows per side: every OPEN tab (all nights)
+  // PLUS every tab billed TONIGHT (even if already settled), deduped by id so
+  // the row table always covers everything the tiles above it are counting.
+  const barProofRows = useMemo(() => {
+    const byId = new Map<string, BillDueDoc>();
+    tonightBillDue.filter((d) => !d.staffEmployeeId).forEach((d) => { if (d.id) byId.set(d.id, d); });
+    openBillDue.filter((d) => !d.staffEmployeeId).forEach((d) => { if (d.id) byId.set(d.id, d); });
+    return Array.from(byId.values());
+  }, [tonightBillDue, openBillDue]);
+  const captainProofRows = useMemo(() => {
+    const byId = new Map<string, BillDueDoc>();
+    tonightBillDue.filter((d) => !!d.staffEmployeeId).forEach((d) => { if (d.id) byId.set(d.id, d); });
+    openBillDue.filter((d) => !!d.staffEmployeeId).forEach((d) => { if (d.id) byId.set(d.id, d); });
+    return Array.from(byId.values());
+  }, [tonightBillDue, openBillDue]);
+
+  // 🆕 2026-07-07 (Khushi) — LADIES FREE DRINKS. Rows stay status:"open" forever
+  // (same pattern as comp rows) so the live open-NC listener doubles as the
+  // RUNNING (all-nights) total; tonight = rows punched on tonight's night.
+  const openLadies = useMemo(
+    () => open.filter((d) => d.kind === "ladies")
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)),
+    [open],
+  );
+  const ladiesRunning = openLadies.reduce((s, d) => s + compValue(d), 0);
+  const ladiesTonightRows = useMemo(
+    () => openLadies.filter((d) => d.operationalNight === tonight),
+    [openLadies, tonight],
+  );
+  const ladiesTonight = ladiesTonightRows.reduce((s, d) => s + compValue(d), 0);
+
+  // 🆕 2026-07-07 (Khushi) — OWNERS TONIGHT: owner tabs that had a round punched
+  // tonight (one-shot roundNights fetch merged with the live open listener, live
+  // doc wins on id collision), valued at TONIGHT's rounds only.
+  const ownersTonightRows = useMemo(() => {
+    const byId = new Map<string, BillDueDoc>();
+    tonightDocs.filter((d) => d.kind === "owner").forEach((d) => { if (d.id) byId.set(d.id, d); });
+    open
+      .filter((d) => d.kind === "owner" && ((d.roundNights || []).includes(tonight) || d.operationalNight === tonight))
+      .forEach((d) => { if (d.id) byId.set(d.id, d); });
+    return Array.from(byId.values());
+  }, [tonightDocs, open, tonight]);
+  const ownersTonight = ownersTonightRows.reduce((s, d) => s + tonightBilledOf(d), 0);
+
+  // 🆕 2026-07-07 (Khushi) — NC COMP tonight + running, LIVE. Comp rows stay
+  // status:"open" forever (one-shot give-aways, never settled) so the live
+  // open-NC listener carries the full history — same trick as ladies.
+  const openComps = useMemo(
+    () => open.filter((d) => d.kind === "comp")
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)),
+    [open],
+  );
+  const compRunning = openComps.reduce((s, d) => s + compValue(d), 0);
+  const compTonightRows = useMemo(
+    () => openComps.filter((d) => d.operationalNight === tonight),
+    [openComps, tonight],
+  );
+  const compTonight = compTonightRows.reduce((s, d) => s + compValue(d), 0);
+
+  // 🆕 2026-07-07 (Khushi) — CAPTAIN COMPS tonight: comp bills live on the
+  // reservation doc (surfaced via the LOADed venue-sales aggregate), so
+  // "tonight" needs a loaded range that covers tonight.
+  const capTonightRows = useMemo(
+    () => captainComps.filter((c) => c.night === tonight),
+    [captainComps, tonight],
+  );
+  const capTonight = capTonightRows.reduce((s, c) => s + (c.value || 0), 0);
+
+  // 🆕 2026-07-07 (Khushi) — RUNNING BILLED per side: total billed so far on
+  // every OPEN bill-due tab (all nights, live). Outstanding = still unpaid.
+  const runBarBilled = openBillDue.filter((d) => !d.staffEmployeeId).reduce((s, d) => s + billedOf(d), 0);
+  const runCaptainBilled = openBillDue.filter((d) => !!d.staffEmployeeId).reduce((s, d) => s + billedOf(d), 0);
+
+  // 🆕 2026-07-07 (Khushi) — ONE-TAP EXCEL. Builds a CSV (opens straight in
+  // Excel — UTF-8 BOM so ₹/emoji-free headers render clean) with a SUMMARY
+  // block on top + one flat row per NC record across every bucket.
+  const downloadNcExcel = () => {
+    const esc = (v: string | number) => {
+      const s = String(v ?? "");
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const L: string[] = [];
+    L.push("HOD NC (NON-CHARGEABLE) REPORT");
+    L.push(`Downloaded,${esc(new Date().toLocaleString("en-IN"))}`);
+    L.push(`Tonight,${tonight}`);
+    L.push(`Loaded range,${esc(loadedRange || "not loaded — tap LOAD for range data")}`);
+    L.push("");
+    L.push("SUMMARY,AMOUNT (Rs)");
+    L.push(`NEVER IN SALES - NC Comp (bar) TONIGHT,${Math.round(compTonight)}`);
+    L.push(`NEVER IN SALES - NC Comp (bar) RUNNING (all nights),${Math.round(compRunning)}`);
+    L.push(`NEVER IN SALES - NC Comp given (range),${Math.round(t ? t.ncComp : compTotal)}`);
+    L.push(`NEVER IN SALES - Captain comps TONIGHT (needs range incl tonight),${Math.round(capTonight)}`);
+    L.push(`NEVER IN SALES - Captain comp bills (range),${Math.round(captainCompTotal)}`);
+    L.push(`NEVER IN SALES - Ladies free drinks TONIGHT,${Math.round(ladiesTonight)}`);
+    L.push(`NEVER IN SALES - Ladies free drinks RUNNING (all nights),${Math.round(ladiesRunning)}`);
+    L.push(`NEVER IN SALES - Owners billed TONIGHT,${Math.round(ownersTonight)}`);
+    L.push(`NEVER IN SALES - Owners owed RUNNING (live),${Math.round(ownerTotal)}`);
+    L.push(`COUNTS IN SALES - Bill due billed TONIGHT (bar),${Math.round(tonightSum(tonightBar))}`);
+    L.push(`COUNTS IN SALES - Bill due billed TONIGHT (captain),${Math.round(tonightSum(tonightCaptain))}`);
+    L.push(`COUNTS IN SALES - Bill due billed in range,${Math.round(t?.ncBillDueBilled || 0)}`);
+    L.push(`COUNTS IN SALES - Bill due outstanding now (bar),${Math.round(runBar)}`);
+    L.push(`COUNTS IN SALES - Bill due outstanding now (captain),${Math.round(runCaptain)}`);
+    L.push("");
+    L.push("TYPE,IN SALES?,PERSON,PHONE,ROLE,BY,NIGHT,ITEMS,ITEM VALUE (Rs),SC (Rs),GST (Rs),BILLED (Rs),PAID (Rs),BALANCE (Rs),STATUS,APPROVED BY");
+    const itemsOf = (d: BillDueDoc) => (d.items || []).map((it) => `${it.qty}x ${it.n}`).join(" | ");
+    const statusOf = (d: BillDueDoc) =>
+      d.status === "cleared" ? "SETTLED" : d.waived ? "WAIVED" : (d.status || "OPEN").toUpperCase();
+    const push = (type: string, inSales: string, d: BillDueDoc, vals: { value: number; sc: number; gst: number; billed: number; paid: number; bal: number }) =>
+      L.push([
+        type, inSales, d.customerName || "", d.customerPhone || "", d.role || "",
+        d.staffEmployeeId ? "CAPTAIN/STAFF" : "BAR",
+        d.lastRoundNight || d.operationalNight || "", itemsOf(d),
+        Math.round(vals.value), Math.round(vals.sc), Math.round(vals.gst),
+        Math.round(vals.billed), Math.round(vals.paid), Math.round(vals.bal),
+        statusOf(d), d.approvedBy || "",
+      ].map(esc).join(","));
+    openLadies.forEach((d) => push("LADIES FREE DRINKS", "NO", d, { value: compValue(d), sc: 0, gst: 0, billed: compValue(d), paid: 0, bal: 0 }));
+    openOwners.forEach((d) => push("OWNER", "NO", d, { value: ownerOwed(d), sc: 0, gst: 0, billed: billedOf(d), paid: Math.round(d.amountPaid || 0), bal: ownerOwed(d) }));
+    rangeDocs
+      .filter((d) => d.kind === "owner" && d.status !== "open")
+      .forEach((d) => push("OWNER (closed)", "NO", d, { value: billedOf(d), sc: 0, gst: 0, billed: billedOf(d), paid: Math.round(d.amountPaid || 0), bal: 0 }));
+    compRows.forEach((d) => push("NC COMP", "NO", d, { value: compValue(d), sc: 0, gst: 0, billed: compValue(d), paid: 0, bal: 0 }));
+    captainComps.forEach((c) =>
+      L.push([
+        "CAPTAIN COMP BILL", "NO", c.name || "", "", "", "CAPTAIN/STAFF", c.night || "",
+        c.tableId ? `Table ${c.tableId}` : "", Math.round(c.value || 0), 0, 0,
+        Math.round(c.value || 0), 0, 0, "COMPED", c.approvedBy || "",
+      ].map(esc).join(",")));
+    openBillDue.forEach((d) => push("NC BILL DUE (open)", "YES", d, {
+      value: Math.round(d.subtotal || 0), sc: Math.round(d.serviceCharge || 0), gst: Math.round(d.tax || 0),
+      billed: billedOf(d), paid: Math.round(d.amountPaid || 0), bal: Math.round(d.balanceDue ?? 0),
+    }));
+    settledBillDue.forEach((d) => push("NC BILL DUE (settled)", "YES", d, {
+      value: Math.round(d.subtotal || 0), sc: Math.round(d.serviceCharge || 0), gst: Math.round(d.tax || 0),
+      billed: billedOf(d), paid: Math.round(d.amountPaid || 0), bal: 0,
+    }));
+    const blob = new Blob(["\uFEFF" + L.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `HOD-NC-REPORT-${tonight}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const tonightTable = (list: BillDueDoc[], filename: string) => (
+    <LimitedTable
+      filename={filename}
+      head={["Person", "Role", "Billed Tonight", "Balance (live)", "Status"]}
+      rows={list.map((d) => [
+        d.customerName || "—",
+        d.role || "—",
+        inr(tonightBilledOf(d)),
+        d.status === "open" ? inr(Math.round(d.balanceDue ?? 0)) : "—",
+        d.status === "cleared" ? "✅ Settled" : d.status === "open" ? "🟡 Open" : (d.status || "—"),
+      ])}
+      highlightCol={2}
+    />
+  );
+
+  // 🆕 2026-07-07 (Khushi) — per-side row-wise table for the BILL DUE boxes so
+  // every tile has its proof rows right under it (10 shown, expand + download).
+  const billDueSideTable = (list: BillDueDoc[], filename: string) => (
+    <LimitedTable
+      filename={filename}
+      head={["Person", "Role", "Billed Tonight", "Billed Total", "Paid", "Outstanding", "Status", "Night"]}
+      rows={list.map((d) => [
+        d.customerName || "—",
+        d.role || "—",
+        inr(tonightBilledOf(d)),
+        inr(billedOf(d)),
+        inr(Math.round(d.amountPaid || 0)),
+        d.status === "open" ? inr(Math.round(d.balanceDue ?? 0)) : "—",
+        d.status === "cleared" ? "✅ Settled" : d.status === "open" ? "🟡 Open" : (d.status || "—"),
+        d.lastRoundNight || d.operationalNight || "—",
+      ])}
+      highlightCol={5}
+    />
+  );
+
   return (
     <div>
       <div style={{ fontSize: 22, fontWeight: 900, letterSpacing: -0.4, marginBottom: 4 }}>🎟️ NC — Non-Chargeable</div>
       <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginBottom: 16 }}>
-        Open tabs are LIVE (who owes / who's owed right now). Comp give-aways use the date range from VENUE SALES — tap LOAD there for other days.
+        Open tabs are LIVE (who owes / who's owed right now). Comp give-aways + settled tabs follow the date range below — pick dates + tap LOAD.
       </div>
 
-      {/* summary tiles (range aggregate from venue-sales, live outstanding) */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 22 }}>
-        <DashTile label="NC Comp Given" value={inr(t ? t.ncComp : compTotal)} accent="#B45309" sub="≤₹1000, no tax · excluded from sales" />
-        <DashTile label="Captain Comp Bills" value={inr(captainCompTotal)} accent="#B45309" sub="tables comped to ₹0 · in loaded range" />
-        <DashTile label="NC Bill Due Billed" value={inr(t?.ncBillDueBilled || 0)} accent={C.accent} sub="counts in Net/Gross" />
-        <DashTile label="NC Bill Due Outstanding" value={inr(billOutstanding)} sub="balance owed (live)" />
-        <DashTile label="Owners Owed" value={inr(ownerTotal)} sub="excluded from sales · live" />
+      {dateControls}
+
+      {/* 🆕 2026-07-07 (Khushi) — one-tap Excel with EVERY NC record. */}
+      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 14 }}>
+        <button onClick={downloadNcExcel}
+          style={{ padding: "12px 22px", borderRadius: 10, background: "#23A094", border: `2px solid ${C.ink}`, color: "#fff", fontSize: 13, fontWeight: 900, letterSpacing: 0.6, cursor: "pointer", boxShadow: SHADOW_SM, textTransform: "uppercase" }}>
+          ⬇️ Download Excel — All NC Data
+        </button>
       </div>
 
-      {/* ── NC BILL DUE (per-person, live) ── */}
-      <Section title="🧾 Open NC Bill Due — Running Tabs (live)">
-        {openBillDue.length === 0 ? (
-          <Empty>No open NC bill-due tabs. 🎉</Empty>
+      {/* ════ BIG BOX 1 — ALL COMPS (never in sales) ════ */}
+      <div style={{ border: `3px solid ${C.ink}`, borderRadius: 18, background: "#FFF0F9", padding: 14, marginBottom: 26, boxShadow: SHADOW_SM }}>
+        <div style={{ padding: "12px 16px", borderRadius: 12, background: "#FFD6F2", border: `2px solid ${C.ink}`, fontSize: 14, fontWeight: 900, letterSpacing: 0.4, marginBottom: 14 }}>
+          🚫 ALL COMPS — NO GST OR SC IS CALCULATED · EXCLUDED FROM GROSS &amp; NET
+        </div>
+
+      {/* ── 💃 LADIES FREE DRINKS — tonight + running, live ── */}
+      <Section title="💃 Ladies Free Drinks — Tonight + Running (live)">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 12 }}>
+          <DashTile label="🌙 Tonight" value={inr(ladiesTonight)} accent="#C2187A" sub={`${ladiesTonightRows.length} entr${ladiesTonightRows.length === 1 ? "y" : "ies"} tonight`} />
+          <DashTile label="📒 Running Total (all nights)" value={inr(ladiesRunning)} accent="#C2187A" sub={`${openLadies.length} total entr${openLadies.length === 1 ? "y" : "ies"} · live`} />
+        </div>
+        {openLadies.length === 0 ? (
+          <Empty>No ladies free drinks logged yet.</Empty>
         ) : (
-          <NcTable
-            head={["Person", "By", "Role", "Billed", "Paid", "Balance", "Rounds", "Payments", "Open For"]}
-            rows={openBillDue.map((d) => [
+          <LimitedTable
+            filename={`HOD-LADIES-FREE-DRINKS-${tonight}.csv`}
+            head={["Guest", "Value", "Night", "By Staff", "Approved By"]}
+            rows={openLadies.map((d) => [
               d.customerName || "—",
-              byOf(d),
-              d.role || "—",
-              inr(billedOf(d)),
-              inr(Math.round(d.amountPaid || 0)),
-              inr(Math.round(d.balanceDue ?? 0)),
-              String((d.rounds || []).length),
-              String((d.payments || []).length),
-              createdMs(d) ? fmtDur(Date.now() - createdMs(d)) : "—",
+              inr(compValue(d)),
+              d.operationalNight || "—",
+              d.staff || "—",
+              d.approvedBy || "—",
             ])}
-            highlightCol={5}
+            highlightCol={1}
           />
         )}
       </Section>
+
+      {/* ── 🎁 NC COMP (BAR) — tonight + running, live; detail table follows range ── */}
+      <Section title="🎁 NC Comp Given (Bar) — Tonight + Running (live)">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 12 }}>
+          <DashTile label="🌙 Tonight" value={inr(compTonight)} accent="#B45309" sub={`${compTonightRows.length} comp${compTonightRows.length === 1 ? "" : "s"} tonight · live`} />
+          <DashTile label="📒 Running Total (all nights)" value={inr(compRunning)} accent="#B45309" sub={`${openComps.length} total comp${openComps.length === 1 ? "" : "s"} · live`} />
+        </div>
+        {openComps.length === 0 ? (
+          <Empty>No NC comps logged yet.</Empty>
+        ) : (
+          <LimitedTable
+            filename={`HOD-NC-COMP-BAR-${tonight}.csv`}
+            head={["Guest", "Role", "Comp Value", "Approved By", "Night"]}
+            rows={openComps.map((d) => [
+              d.customerName || "—",
+              d.role || "—",
+              inr(compValue(d)),
+              d.approvedBy || "—",
+              d.operationalNight || "—",
+            ])}
+            highlightCol={2}
+          />
+        )}
+      </Section>
+
+      {/* ── 👨‍✈️ CAPTAIN COMPS — tonight + running (from LOADed venue-sales aggregate) ── */}
+      <Section title="👨‍✈️ Captain Comps — Tonight + Running (tables comped to ₹0)">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 12 }}>
+          <DashTile label="🌙 Tonight" value={inr(capTonight)} accent="#B45309" sub={t ? `${capTonightRows.length} comp bill${capTonightRows.length === 1 ? "" : "s"} tonight · needs range incl. tonight` : "tap LOAD (range incl. tonight)"} />
+          <DashTile label="📒 Running Total (loaded range)" value={inr(captainCompTotal)} accent="#B45309" sub={t ? `${captainComps.length} comp bill${captainComps.length === 1 ? "" : "s"} in ${loadedRange || "range"}` : "tap LOAD to fill"} />
+        </div>
+        {!t ? (
+          <Empty>
+            <button onClick={onLoad} disabled={loading}
+              style={{ padding: "10px 22px", borderRadius: 8, background: loading ? C.grey : C.pink, border: `2px solid ${C.ink}`, color: C.ink, fontSize: 14, fontWeight: 900, letterSpacing: 0.6, cursor: loading ? "default" : "pointer", boxShadow: SHADOW_SM }}>
+              {loading ? "LOADING…" : "LOAD RANGE"}
+            </button>
+            <div style={{ marginTop: 8 }}>Pick a date range under VENUE SALES, then LOAD to see captain-comped table bills.</div>
+          </Empty>
+        ) : captainComps.length === 0 ? (
+          <Empty>No captain-comped table bills in {loadedRange || "this range"}.</Empty>
+        ) : (
+          <LimitedTable
+            filename={`HOD-CAPTAIN-COMPS-${tonight}.csv`}
+            head={["Table", "Guest", "Captain", "Comp Value", "Reason", "Approved By", "Night"]}
+            rows={captainComps.map((c) => [
+              c.tableId || "—",
+              c.name || "—",
+              c.captain || "—",
+              inr(c.value || 0),
+              c.reason || "—",
+              c.approvedBy || "—",
+              c.night || "—",
+            ])}
+            highlightCol={3}
+          />
+        )}
+      </Section>
+
+      {/* ── 👑 OWNERS — tonight + running, live ── */}
+      <Section title="👑 Owners — Tonight + Running (live)">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 12 }}>
+          <DashTile label="🌙 Owners Tonight" value={inr(ownersTonight)} sub={`${ownersTonightRows.length} owner tab(s) with rounds tonight`} />
+          <DashTile label="📒 Owners Running (owed)" value={inr(ownerTotal)} sub={`${openOwners.length} open owner tab(s) · live`} />
+        </div>
+        {openOwners.length === 0 ? (
+          <Empty>No outstanding owner tabs.</Empty>
+        ) : (
+          <LimitedTable
+            filename={`HOD-OWNERS-${tonight}.csv`}
+            head={["Owner", "Approved By", "Amount Owed", "Night"]}
+            rows={openOwners.map((d) => [
+              d.customerName || "—",
+              d.approvedBy || "—",
+              inr(ownerOwed(d)),
+              d.lastRoundNight || d.operationalNight || "—",
+            ])}
+            highlightCol={2}
+          />
+        )}
+      </Section>
+      </div>
+
+      {/* ════ BIG BOX 2 — REAL BILLS (counts in sales) ════ */}
+      <div style={{ border: `3px solid ${C.ink}`, borderRadius: 18, background: "#EFFAF7", padding: 14, marginBottom: 26, boxShadow: SHADOW_SM }}>
+        <div style={{ padding: "12px 16px", borderRadius: 12, background: "#D9F2EE", border: `2px solid ${C.ink}`, fontSize: 14, fontWeight: 900, letterSpacing: 0.4, marginBottom: 14 }}>
+          ✅ NC BILL DUE — GST + SC CALCULATED · INCLUDED IN GROSS &amp; NET (on the night BILLED)
+        </div>
+
+      {/* ── 🍸 BAR bill due — tonight + running ── */}
+      <Section title="🍸 NC BAR Bill Due — Tonight + Running">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 12 }}>
+          <DashTile label="🌙 Tonight Billed" value={inr(tonightSum(tonightBar))} accent={C.accent} sub={`${tonightBar.length} tab(s) with rounds tonight`} />
+          <DashTile label="📒 Running Billed (open tabs)" value={inr(runBarBilled)} accent={C.accent} sub={`${openBillDue.filter((d) => !d.staffEmployeeId).length} open tab(s) · all nights · live`} />
+          <DashTile label="🔴 Outstanding (unpaid)" value={inr(runBar)} sub="balance still owed · live" />
+        </div>
+        {barProofRows.length === 0 ? (
+          <Empty>No bar NC bill-due tabs.</Empty>
+        ) : (
+          billDueSideTable(barProofRows, `HOD-NC-BAR-BILL-DUE-${tonight}.csv`)
+        )}
+      </Section>
+
+      {/* ── 👨‍✈️ CAPTAIN bill due — tonight + running ── */}
+      <Section title="👨‍✈️ NC CAPTAIN Bill Due — Tonight + Running">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 12 }}>
+          <DashTile label="🌙 Tonight Billed" value={inr(tonightSum(tonightCaptain))} accent={C.accent} sub={`${tonightCaptain.length} tab(s) with rounds tonight`} />
+          <DashTile label="📒 Running Billed (open tabs)" value={inr(runCaptainBilled)} accent={C.accent} sub={`${openBillDue.filter((d) => !!d.staffEmployeeId).length} open tab(s) · all nights · live`} />
+          <DashTile label="🔴 Outstanding (unpaid)" value={inr(runCaptain)} sub="balance still owed · live" />
+        </div>
+        {captainProofRows.length === 0 ? (
+          <Empty>No captain NC bill-due tabs.</Empty>
+        ) : (
+          billDueSideTable(captainProofRows, `HOD-NC-CAPTAIN-BILL-DUE-${tonight}.csv`)
+        )}
+      </Section>
+
+      {/* ── 🌙 TONIGHT — bill due punched tonight, bar vs captain ── */}
+      <Section title={`🌙 Tonight's NC Bill Due (${tonight}) — Detail`}>
+        {tonightBillDue.length === 0 ? (
+          <Empty>No NC bill-due rounds punched tonight.</Empty>
+        ) : (
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 900, margin: "4px 0 8px" }}>
+              🍸 BAR — {inr(tonightSum(tonightBar))} billed tonight
+            </div>
+            {tonightBar.length === 0 ? <Empty>No bar NC bill-due tonight.</Empty> : tonightTable(tonightBar, `HOD-NC-BAR-TONIGHT-${tonight}.csv`)}
+            <div style={{ fontSize: 13, fontWeight: 900, margin: "16px 0 8px" }}>
+              👨‍✈️ CAPTAIN — {inr(tonightSum(tonightCaptain))} billed tonight
+            </div>
+            {tonightCaptain.length === 0 ? <Empty>No captain NC bill-due tonight.</Empty> : tonightTable(tonightCaptain, `HOD-NC-CAPTAIN-TONIGHT-${tonight}.csv`)}
+            <div style={{ marginTop: 14, padding: "10px 14px", borderRadius: 10, background: C.card, border: `2px solid ${C.ink}`, fontSize: 14, fontWeight: 900 }}>
+              Σ TONIGHT COMBINED: {inr(tonightSum(tonightBillDue))}
+            </div>
+          </div>
+        )}
+      </Section>
+
+      {/* ── Σ COMBINED OUTSTANDING — the one number that matters (live) ── */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 12, marginBottom: 16 }}>
+        <DashTile label="Σ Combined Outstanding" value={inr(billOutstanding)} accent={C.accent} sub="bar + captain · balance owed (live)" />
+      </div>
 
       {/* ── SETTLED NC BILL DUE (range fetch) — how long each tab took to clear ── */}
       <Section title="✅ Settled NC Bill Due — Tab Lifetime (in range)">
@@ -1389,7 +1769,8 @@ function NcDashboard({
         ) : settledBillDue.length === 0 ? (
           <Empty>No settled NC bill-due tabs in {loadedRange || "this range"}.</Empty>
         ) : (
-          <NcTable
+          <LimitedTable
+            filename={`HOD-SETTLED-NC-BILL-DUE-${tonight}.csv`}
             head={["Person", "By", "Role", "Billed", "Opened", "Settled", "Lifetime"]}
             rows={settledBillDue.map((d) => [
               d.customerName || "—",
@@ -1404,85 +1785,8 @@ function NcDashboard({
           />
         )}
       </Section>
+      </div>
 
-      {/* ── OWNERS (live) ── */}
-      <Section title="👑 Owners — Outstanding (live)">
-        {openOwners.length === 0 ? (
-          <Empty>No outstanding owner tabs.</Empty>
-        ) : (
-          <NcTable
-            head={["Owner", "Approved By", "Amount Owed", "Night"]}
-            rows={openOwners.map((d) => [
-              d.customerName || "—",
-              d.approvedBy || "—",
-              inr(ownerOwed(d)),
-              d.lastRoundNight || d.operationalNight || "—",
-            ])}
-            highlightCol={2}
-          />
-        )}
-      </Section>
-
-      {/* ── NC COMP (range fetch) ── */}
-      <Section title="🎁 NC Comp Given (in range)">
-        {!loaded ? (
-          <Empty>
-            <button onClick={onLoad} disabled={loading}
-              style={{ padding: "10px 22px", borderRadius: 8, background: loading ? C.grey : C.pink, border: `2px solid ${C.ink}`, color: C.ink, fontSize: 14, fontWeight: 900, letterSpacing: 0.6, cursor: loading ? "default" : "pointer", boxShadow: SHADOW_SM }}>
-              {loading ? "LOADING…" : "LOAD RANGE"}
-            </button>
-            <div style={{ marginTop: 8 }}>Pick a date range under VENUE SALES, then LOAD to see comp give-aways.</div>
-          </Empty>
-        ) : fetching ? (
-          <Empty>Loading comp records…</Empty>
-        ) : compRows.length === 0 ? (
-          <Empty>No NC comp given in {loadedRange || "this range"}.</Empty>
-        ) : (
-          <NcTable
-            head={["Guest", "Role", "Comp Value", "Approved By", "Night"]}
-            rows={compRows.map((d) => [
-              d.customerName || "—",
-              d.role || "—",
-              inr(compValue(d)),
-              d.approvedBy || "—",
-              d.operationalNight || "—",
-            ])}
-            highlightCol={2}
-          />
-        )}
-      </Section>
-
-      {/* ── 🆕 2026-07-02 (Khushi) — CAPTAIN COMP BILLS (from venue-sales aggregate) ──
-          Whole table bills settled COMPLIMENTARY in Captain Mode live on the
-          reservation doc (not billDue) → they never showed in this tab. Zero new
-          reads: rows come from the already-LOADed VENUE SALES range aggregate. */}
-      <Section title="👨‍✈️ Captain Comp Bills — Tables Comped to ₹0 (in range)">
-        {!t ? (
-          <Empty>
-            <button onClick={onLoad} disabled={loading}
-              style={{ padding: "10px 22px", borderRadius: 8, background: loading ? C.grey : C.pink, border: `2px solid ${C.ink}`, color: C.ink, fontSize: 14, fontWeight: 900, letterSpacing: 0.6, cursor: loading ? "default" : "pointer", boxShadow: SHADOW_SM }}>
-              {loading ? "LOADING…" : "LOAD RANGE"}
-            </button>
-            <div style={{ marginTop: 8 }}>Pick a date range under VENUE SALES, then LOAD to see captain-comped table bills.</div>
-          </Empty>
-        ) : captainComps.length === 0 ? (
-          <Empty>No captain-comped table bills in {loadedRange || "this range"}.</Empty>
-        ) : (
-          <NcTable
-            head={["Table", "Guest", "Captain", "Comp Value", "Reason", "Approved By", "Night"]}
-            rows={captainComps.map((c) => [
-              c.tableId || "—",
-              c.name || "—",
-              c.captain || "—",
-              inr(c.value || 0),
-              c.reason || "—",
-              c.approvedBy || "—",
-              c.night || "—",
-            ])}
-            highlightCol={3}
-          />
-        )}
-      </Section>
     </div>
   );
 }
@@ -1551,6 +1855,49 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 function Empty({ children }: { children: React.ReactNode }) {
   return <div style={{ color: C.grey, fontWeight: 700, fontSize: 13, padding: 14, textAlign: "center" }}>{children}</div>;
+}
+
+// 🆕 2026-07-07 (Khushi) — shared CSV downloader for per-table exports.
+function downloadCsvFile(filename: string, head: string[], rows: string[][]) {
+  const esc = (v: string) => {
+    const s = String(v ?? "").replace(/₹/g, "Rs ");
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [head.map(esc).join(","), ...rows.map((r) => r.map(esc).join(","))];
+  const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// 🆕 2026-07-07 (Khushi) — table capped at 10 rows with a SHOW ALL expander +
+// a per-table CSV download, so every NC category shows its own row-wise proof
+// without flooding the page.
+function LimitedTable({ head, rows, highlightCol, filename }: { head: string[]; rows: string[][]; highlightCol?: number; filename: string }) {
+  const [showAll, setShowAll] = useState(false);
+  const shown = showAll ? rows : rows.slice(0, 10);
+  return (
+    <div>
+      <NcTable head={head} rows={shown} highlightCol={highlightCol} />
+      <div style={{ display: "flex", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
+        {rows.length > 10 && (
+          <button onClick={() => setShowAll((v) => !v)}
+            style={{ padding: "9px 16px", borderRadius: 8, background: C.card, border: `2px solid ${C.ink}`, color: C.ink, fontSize: 12, fontWeight: 900, letterSpacing: 0.5, cursor: "pointer", boxShadow: SHADOW_SM }}>
+            {showAll ? "▲ SHOW ONLY 10" : `▼ SHOW ALL ${rows.length} ROWS`}
+          </button>
+        )}
+        <button onClick={() => downloadCsvFile(filename, head, rows)}
+          style={{ padding: "9px 16px", borderRadius: 8, background: "#23A094", border: `2px solid ${C.ink}`, color: "#fff", fontSize: 12, fontWeight: 900, letterSpacing: 0.5, cursor: "pointer", boxShadow: SHADOW_SM }}>
+          ⬇️ DOWNLOAD THIS TABLE
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function NcTable({ head, rows, highlightCol }: { head: string[]; rows: string[][]; highlightCol?: number }) {

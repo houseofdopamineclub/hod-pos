@@ -3,7 +3,8 @@ import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import {
   upsertOpenBillDueRound, addBillDuePayment, subscribeOpenNc,
-  type BillDueDoc, type NcPaymentMethod,
+  createBillDue, checkCompCap, getNextToken, NC_COMP_CAP,
+  type BillDueDoc, type NcPaymentMethod, type BillDueItem,
 } from "@/lib/bill-due";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
@@ -1634,6 +1635,13 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // (with the manager approval) and reused across retries so we never re-prompt.
   const billDueNoteRef = useRef<string>("");
   const billDueApproverRef = useRef<string>("");
+  // 🆕 2026-07-07 (Khushi) — NC COMP (≤₹1000, items value ONLY, no SC/GST).
+  // HARD BLOCK when item value exceeds the cap — nothing is punched at all.
+  // Same reason/approved-by inputs as COMPLIMENTARY; Manager OTP/PIN gated.
+  const [ncCompApproved, setNcCompApproved] = useState(false);
+  // MONEY-SAFETY: two-step write (billDue "comp" row → markTablePaid). If step
+  // 2 fails, remember that the NC row exists so a retry never double-logs it.
+  const ncCompRowRef = useRef<string | null>(null);
 
   // 🔴 2026-05-12 — Aggregator bills no longer have the discount baked into
   // the printed customer bill. The customer already saw the discount on
@@ -1708,7 +1716,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // selected, drop back to a normal method (complimentary can't mix with
   // wallet) so confirm() can't get stuck on the "undo wallet" error.
   useEffect(() => {
-    if (walletPaidSoFar > 0 && (payMethod === "complimentary" || payMethod === "billdue")) {
+    if (walletPaidSoFar > 0 && (payMethod === "complimentary" || payMethod === "billdue" || payMethod === "nccomp")) {
       setPayMethod(isAggregator ? "aggregator" : "cash");
     }
   }, [walletPaidSoFar, payMethod, isAggregator]);
@@ -1900,6 +1908,98 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               notes: compReason.trim(),
               billNumber: sBillNumber, isDuplicate: sIsDuplicate, tabletFloor: floor,
             }).catch((e) => console.warn("[comp settle print] failed", e));
+          }
+        } catch { /* best-effort — settlement already saved */ }
+        clearSettleRequest(reservation._docId);
+        onClose();
+      } catch (e: any) { setError(e.message || String(e)); }
+      setSaving(false);
+      return;
+    }
+    // 🆕 2026-07-07 (Khushi) — NC COMP: give away the table's ITEMS VALUE (no
+    // SC/GST) as an NC comp, HARD-CAPPED at ₹1000. Over the cap NOTHING is
+    // punched at all — the captain gets a clear block message. Logged on the NC
+    // ledger (billDue kind:"comp", tagged with the captain's employee id) so it
+    // lands in "NC Comp Given"; the table settles ₹0 via the complimentary
+    // exclusion path with ncComp:true so venue-sales skips it from the
+    // "Captain Comp Bills" list (never shown twice).
+    if (payMethod === "nccomp") {
+      if (walletPaidSoFar > 0) { setError("Undo the wallet redemption(s) before logging an NC COMP."); return; }
+      const ncItems: BillDueItem[] = allItems
+        .filter((it) => it && (it.qty || 0) > 0)
+        .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: (it.t === "food" ? "food" : "drink") as "food" | "drink" }));
+      if (ncItems.length === 0) { setError("Nothing on the tab to comp."); return; }
+      const cap = checkCompCap(ncItems);
+      if (!cap.ok) {
+        const msg =
+          `NC COMP CANNOT BE LOGGED ABOVE ₹${NC_COMP_CAP.toLocaleString("en-IN")}.\n\n` +
+          `Items value is ₹${cap.subtotal.toLocaleString("en-IN")} — ₹${cap.over.toLocaleString("en-IN")} OVER the cap.\n` +
+          `NOTHING was punched. Settle the bill normally or use BILL DUE.`;
+        setError(`❌ Over the ₹${NC_COMP_CAP.toLocaleString("en-IN")} NC COMP cap — nothing punched.`);
+        await centeredAlert("⛔ NC COMP BLOCKED", msg, "error", true);
+        return;
+      }
+      if (!compReason.trim()) { setError("Enter a reason for the NC COMP."); return; }
+      if (!compApprovedBy.trim()) { setError("Enter who approved the NC COMP."); return; }
+      if (!ncCompApproved) {
+        const ok = await requireManagerApproval(
+          `NC COMP — give away ₹${cap.subtotal.toLocaleString("en-IN")} of items FREE (items value only, NO SC/GST).\n` +
+          `Cap: ₹${NC_COMP_CAP.toLocaleString("en-IN")} per guest per night.\n` +
+          `Reason: ${compReason.trim()}\nApproved by: ${compApprovedBy.trim()}\n\n` +
+          `Manager OTP/PIN required for an NC COMP.`,
+          { by: captainName, tableId: reservation.tableId, amount: cap.subtotal },
+        );
+        if (!ok) { setError("Manager approval required for an NC COMP."); return; }
+        setNcCompApproved(true);
+      }
+      setSaving(true);
+      try {
+        const empId = currentStaff?.id || "";
+        // 1) NC ledger row — written ONCE (retry-safe via ncCompRowRef).
+        if (!ncCompRowRef.current) {
+          ncCompRowRef.current = await createBillDue({
+            kind: "comp",
+            customerName: reservation.customerName || "Guest",
+            customerPhone: String((reservation as { customerPhone?: string }).customerPhone || "").replace(/\D/g, ""),
+            role: "OTHER",
+            approvedBy: compApprovedBy.trim(),
+            items: ncItems,
+            amountDue: 0, compApplied: cap.subtotal,
+            subtotal: cap.subtotal, serviceCharge: 0, tax: 0, totalBill: cap.subtotal,
+            paymentMethod: "complimentary",
+            staff: captainName,
+            staffEmployeeId: empId || null,
+            token: getNextToken(),
+          });
+        }
+        // 2) Settle the table ₹0 — complimentary exclusion path + ncComp marker.
+        await markTablePaid(reservation._docId, {
+          amount: 0,
+          method: "nc_comp",
+          captainName,
+          complimentary: true,
+          ncComp: true,
+          complimentaryReason: `NC COMP · ${compReason.trim()}`,
+          complimentaryApprovedBy: compApprovedBy.trim(),
+          complimentaryValue: cap.subtotal,
+        }, reservation.bookingRef);
+        // Best-effort ₹0 bill stamped NC COMP — items + subtotal only, no
+        // SC/CGST/SGST lines (all 0 → formatBill omits them). Fire-and-forget.
+        try {
+          const printItems = allItems
+            .filter((it) => it && (it.qty || 0) > 0)
+            .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
+          if (printItems.length > 0) {
+            printBill({
+              tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+              customerName: reservation.customerName, partySize: (reservation as { partySize?: number }).partySize, staff: captainName,
+              items: printItems,
+              amounts: { subtotal: cap.subtotal, serviceCharge: 0, cgst: 0, sgst: 0, discount: 0, roundOff: 0, total: 0, discountPct: 0 },
+              paymentMethod: "NC COMP",
+              approvedBy: compApprovedBy.trim(),
+              notes: compReason.trim(),
+              tabletFloor: tableFloorForId(reservation.tableId),
+            }).catch((e) => console.warn("[nc comp settle print] failed", e));
           }
         } catch { /* best-effort — settlement already saved */ }
         clearSettleRequest(reservation._docId);
@@ -2789,6 +2889,69 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             )}
           </div>
         )}
+
+        {/* 🆕 2026-07-07 (Khushi) — NC COMP (≤₹1000, items value only, NO SC/GST).
+            HARD BLOCK over the cap — tapping the button when the items value is
+            over ₹1000 shows a clear message and selects NOTHING (no punch at
+            all). Same reason/approved-by + Manager OTP/PIN as COMPLIMENTARY. */}
+        {fullSettle && walletPaidSoFar === 0 && (() => {
+          const ncChk = checkCompCap(
+            allItems
+              .filter((it) => it && (it.qty || 0) > 0)
+              .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: (it.t === "food" ? "food" : "drink") as "food" | "drink" })),
+          );
+          return (
+            <div style={{ marginBottom: 16 }}>
+              <button onClick={async () => {
+                  if (payMethod === "nccomp") { setPayMethod(isAggregator ? "aggregator" : "cash"); setError(""); return; }
+                  if (!ncChk.ok) {
+                    const msg =
+                      `NC COMP CANNOT BE LOGGED ABOVE ₹${NC_COMP_CAP.toLocaleString("en-IN")}.\n\n` +
+                      `Items value is ₹${ncChk.subtotal.toLocaleString("en-IN")} — ₹${ncChk.over.toLocaleString("en-IN")} OVER the cap.\n` +
+                      `NOTHING was punched. Settle the bill normally or use BILL DUE.`;
+                    setError(`❌ Over the ₹${NC_COMP_CAP.toLocaleString("en-IN")} NC COMP cap — nothing punched.`);
+                    await centeredAlert("⛔ NC COMP BLOCKED", msg, "error", true);
+                    return;
+                  }
+                  setPayMethod("nccomp"); setSplitMode(false); setError("");
+                }}
+                style={{ width: "100%", padding: 12, borderRadius: 12, fontSize: 15, fontWeight: 900, cursor: "pointer",
+                  background: payMethod === "nccomp" ? "#B45309" : "#fff",
+                  border: "2px solid #000", color: payMethod === "nccomp" ? "#fff" : "#000", letterSpacing: 0.3,
+                  opacity: ncChk.ok ? 1 : 0.55 }}>
+                🎟️ {payMethod === "nccomp" ? "NC COMP — SELECTED" : `NC COMP (MAX ₹${NC_COMP_CAP.toLocaleString("en-IN")})`}
+              </button>
+              {!ncChk.ok && payMethod !== "nccomp" && (
+                <div style={{ marginTop: 6, fontSize: 11, fontWeight: 800, color: "#B91C1C" }}>
+                  ⛔ Items value ₹{ncChk.subtotal.toLocaleString("en-IN")} is over the ₹{NC_COMP_CAP.toLocaleString("en-IN")} cap — NC COMP blocked.
+                </div>
+              )}
+              {payMethod === "nccomp" && (
+                <div style={{ marginTop: 10, padding: 14, borderRadius: 12, background: "#FFF7ED", border: "2px solid #B45309" }}>
+                  <div style={{ fontSize: 13, fontWeight: 900, color: "#000", marginBottom: 4, letterSpacing: 0.4 }}>
+                    NC COMP · ITEMS ₹{ncChk.subtotal.toLocaleString("en-IN")} → FREE
+                  </div>
+                  <div style={{ fontSize: 11, color: "#6B6B6B", fontWeight: 600, marginBottom: 12 }}>
+                    Items value only — NO Service Charge, NO GST. Cap ₹{NC_COMP_CAP.toLocaleString("en-IN")} per guest per night. Manager OTP/PIN required.
+                  </div>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: "#000", marginBottom: 4 }}>Reason</div>
+                  <input value={compReason} onChange={(e) => { setCompReason(e.target.value); setNcCompApproved(false); }}
+                    placeholder="e.g. DJ's guests, promoter table"
+                    style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 15, outline: "none", boxSizing: "border-box", marginBottom: 12 }} />
+                  <div style={{ fontSize: 12, fontWeight: 800, color: "#000", marginBottom: 4 }}>Approved by</div>
+                  <input value={compApprovedBy} onChange={(e) => { setCompApprovedBy(e.target.value); setNcCompApproved(false); }}
+                    placeholder="manager name"
+                    style={{ width: "100%", padding: "10px 12px", borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 15, outline: "none", boxSizing: "border-box" }} />
+                  {ncCompApproved && (
+                    <div style={{ marginTop: 12, padding: "6px 10px", borderRadius: 8, background: "#E6F5F2", border: "2px solid #23A094", fontSize: 12, fontWeight: 900, color: "#23A094", textAlign: "center" }}>
+                      ✅ MANAGER APPROVED
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* 🆕 2026-07-01 (Khushi) — BILL DUE (staff friends & family). OTP-gated:
             moves the WHOLE bill onto a cross-day running tab under the logged-in

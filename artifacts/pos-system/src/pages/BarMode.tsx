@@ -5144,8 +5144,8 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
   const ownerMatchOwed = ownerMatch ? (typeof ownerMatch.amountDue === "number" ? ownerMatch.amountDue : 0) : 0;
   const newOwnerOwed = Math.round((ownerMatchOwed + subtotalRaw) * 100) / 100;
   // Round amount surfaced on the picker DONE button (per kind).
-  const roundAmt = kind === "comp" ? compChk.subtotal : kind === "owner" ? subtotalRaw : chargeBill.total;
-  const roundWord = kind === "comp" ? "COMP" : kind === "owner" ? "OWED" : "THIS ROUND";
+  const roundAmt = kind === "comp" ? compChk.subtotal : kind === "owner" || kind === "ladies" ? subtotalRaw : chargeBill.total;
+  const roundWord = kind === "comp" ? "COMP" : kind === "owner" ? "OWED" : kind === "ladies" ? "LADIES FREE" : "THIS ROUND";
 
   // RUNNING TAB convenience: carry phone + approver from the matched open tab
   // (Bill Due OR Owner).
@@ -5192,7 +5192,9 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       ? `MANAGER PIN — log ₹${compChk.subtotal.toLocaleString("en-IN")} COMP (FREE) for ${name.trim()}.`
       : kind === "owner"
         ? `MANAGER PIN — log ₹${subtotalRaw.toLocaleString("en-IN")} OWNER tab for ${name.trim()}.`
-        : `MANAGER PIN — ₹${chargeBill.total.toLocaleString("en-IN")} added to BILL DUE for ${name.trim()} (${role}).`;
+        : kind === "ladies"
+          ? `MANAGER PIN — log ₹${subtotalRaw.toLocaleString("en-IN")} LADIES FREE DRINKS for ${name.trim()}.`
+          : `MANAGER PIN — ₹${chargeBill.total.toLocaleString("en-IN")} added to BILL DUE for ${name.trim()} (${role}).`;
     const pin = await centeredPinPrompt(pinLabel, true);
     if (!pin) return;
     if (!(await checkManagerPin(pin))) {
@@ -5207,7 +5209,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       // 1) KOT — print THIS round's items (kitchen prep ticket, raw prices).
       const kotItems: HodOrderItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t, cat: "" }));
       printKOT({
-        tableId: "NC", floorLabel: kind === "owner" ? "NC · OWNER" : `NC · ${role}`,
+        tableId: "NC", floorLabel: kind === "owner" ? "NC · OWNER" : kind === "ladies" ? "NC · LADIES" : `NC · ${role}`,
         customerName: name.trim(),
         staff: staffName,
         roundNum: 1,
@@ -5266,6 +5268,34 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           token,
         }));
         due = 0; label = "COMP (FREE)";
+      } else if (kind === "ladies") {
+        // 🆕 2026-07-07 (Khushi) — LADIES FREE DRINKS. Pure give-away at item
+        // price, NO SC/GST, NO ₹1000 cap. One-shot row like COMP (amountDue 0,
+        // compApplied = value). NEVER counts in Net/Gross — the NC dashboard
+        // shows tonight + running totals from these rows.
+        await createBillDue({
+          kind: "ladies",
+          customerName: name.trim(),
+          customerPhone: phone.replace(/\D/g, ""),
+          role: "LADIES", approvedBy: approvedBy.trim(),
+          items: docItems,
+          amountDue: 0, compApplied: subtotalRaw,
+          subtotal: subtotalRaw, serviceCharge: 0, tax: 0, totalBill: subtotalRaw,
+          paymentMethod: "complimentary",
+          staff: staffName, token,
+        });
+        // LADIES bill — SUBTOTAL ONLY, NO SC/GST (free give-away). Best-effort.
+        billBestEffort(printBill({
+          tableId: "NC", floorLabel: "NC · LADIES",
+          customerName: name.trim(), staff: staffName,
+          items: billItems,
+          amounts: { subtotal: subtotalRaw, serviceCharge: 0, cgst: 0, sgst: 0, discount: 0, roundOff: 0, total: subtotalRaw },
+          paymentMethod: "LADIES FREE DRINKS",
+          approvedBy: approvedBy.trim() || undefined,
+          notes: ncNote.trim() || undefined,
+          token,
+        }));
+        due = 0; label = "LADIES FREE DRINKS";
       } else if (kind === "owner") {
         // Owner consumption owed at ITEM PRICE, NO tax; waive-off in settle.
         // RUNNING TAB: same owner name → APPEND to the existing open owner tab
@@ -5488,7 +5518,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           <label style={{ display: "block", fontSize: 10.5, fontWeight: 800, color: "#000", letterSpacing: 1.2, marginBottom: 6, textTransform: "uppercase" }}>NC Type *</label>
           <button type="button" onClick={() => setKindDdOpen((o) => !o)}
             style={{ width: "100%", boxSizing: "border-box", padding: "13px 14px", borderRadius: 8, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900, cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", letterSpacing: 0.4, textTransform: "uppercase" }}>
-            <span>{kind === "comp" ? "🎁 NC COMP — free ≤ ₹1000" : kind === "billdue" ? "🧾 NC BILL DUE — real bill (SC+GST)" : "👑 OWNERS — owed, no tax"}</span>
+            <span>{kind === "comp" ? "🎁 NC COMP — free ≤ ₹1000" : kind === "billdue" ? "🧾 NC BILL DUE — real bill (SC+GST)" : kind === "ladies" ? "💃 LADIES FREE DRINKS — no tax, no limit" : "👑 OWNERS — owed, no tax"}</span>
             <span style={{ fontSize: 11, transform: kindDdOpen ? "rotate(180deg)" : "none", transition: "transform .15s" }}>▼</span>
           </button>
           {kindDdOpen && (
@@ -5497,11 +5527,12 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
                 { k: "comp" as NcKind, label: "🎁 NC COMP — free give-away, max ₹1000, no tax" },
                 { k: "billdue" as NcKind, label: "🧾 NC BILL DUE — full bill (SC+GST), running tab" },
                 { k: "owner" as NcKind, label: "👑 OWNERS — owed at item price, waive-off" },
+                { k: "ladies" as NcKind, label: "💃 LADIES FREE DRINKS — item price, no tax, NO limit" },
               ]).map((o, idx, arr) => {
                 const sel = kind === o.k;
                 return (
                   <button key={o.k} type="button"
-                    onClick={() => { setKind(o.k); setKindDdOpen(false); setPickedOpenId(null); setTabSearch(""); if (o.k === "owner") setRole("OWNER"); }}
+                    onClick={() => { setKind(o.k); setKindDdOpen(false); setPickedOpenId(null); setTabSearch(""); if (o.k === "owner") setRole("OWNER"); else if (o.k === "ladies") setRole("LADIES"); else if (role === "OWNER" || role === "LADIES") setRole("DJ"); }}
                     style={{ width: "100%", boxSizing: "border-box", textAlign: "left", padding: "12px 14px", background: sel ? "#FF90E8" : "#fff", border: "none", borderBottom: idx < arr.length - 1 ? "1px solid #EEE" : "none", color: "#000", fontSize: 13.5, fontWeight: sel ? 900 : 700, cursor: "pointer" }}>
                     {o.label}
                   </button>
@@ -5576,7 +5607,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
             <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="numeric" name="hod-nc-phone" autoComplete="off" data-lpignore="true" data-1p-ignore="" data-form-type="other"
               style={{ width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 8, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 600 }} />
           </div>
-          {kind !== "owner" && (
+          {kind !== "owner" && kind !== "ladies" && (
           <div>
             <label style={{ display: "block", fontSize: 10.5, fontWeight: 800, color: "#000", letterSpacing: 1.2, marginBottom: 6, textTransform: "uppercase" }}>Role</label>
             {/* 🆕 2026-06-24 (Khushi) — native browser <select> REPLACED with an
@@ -5675,6 +5706,12 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
                 </div>
               )}
             </>)}
+            {kind === "ladies" && (
+              <div style={{ display: "flex", justifyContent: "space-between", padding: "13px 12px", fontSize: 18, fontWeight: 900, color: "#000", background: "#FFD6F2" }}>
+                <span>💃 LADIES FREE (no tax, no limit)</span>
+                <span style={{ fontFamily: "'Space Grotesk', monospace" }}>₹{subtotalRaw.toLocaleString("en-IN")}</span>
+              </div>
+            )}
             {kind === "owner" && (<>
               <div style={{ display: "flex", justifyContent: "space-between", padding: "13px 12px", fontSize: 18, fontWeight: 900, color: "#000", background: "#FFE9C2" }}>
                 <span>👑 {ownerMatch ? "THIS ROUND OWED" : "OWNER OWED (no tax)"}</span>
@@ -5726,7 +5763,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
         {err && <div style={{ fontSize: 12, color: "#FF5733", marginBottom: 10 }}>{err}</div>}
         <button type="button" onClick={submit} disabled={busy}
           style={{ width: "100%", padding: "16px 12px", borderRadius: 10, background: GOLD, border: "2px solid #000", color: "#000", fontSize: 15, fontWeight: 900, cursor: busy ? "wait" : "pointer", letterSpacing: 0.6, textTransform: "uppercase" }}>
-          {busy ? "LOGGING…" : kind === "comp" ? "🖨 PRINT KOT + LOG COMP (MGR PIN)" : kind === "owner" ? "🖨 PRINT KOT + LOG OWNER (MGR PIN)" : "🖨 PRINT KOT + ADD TO BILL DUE (MGR PIN)"}
+          {busy ? "LOGGING…" : kind === "comp" ? "🖨 PRINT KOT + LOG COMP (MGR PIN)" : kind === "owner" ? "🖨 PRINT KOT + LOG OWNER (MGR PIN)" : kind === "ladies" ? "🖨 PRINT KOT + LOG LADIES FREE (MGR PIN)" : "🖨 PRINT KOT + ADD TO BILL DUE (MGR PIN)"}
         </button>
         </form>
 

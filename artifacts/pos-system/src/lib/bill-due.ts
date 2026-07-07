@@ -26,7 +26,7 @@ import { computeHodBreakdown, type HodOrderItem } from "./firestore-hod";
 
 // 🆕 2026-05-27 v3.115 — MANAGER added to the role list (Khushi: floor
 // managers eat/drink on the house too; need their own audit bucket).
-export type NcRole = "DJ" | "OWNER" | "INFLUENCER" | "PROMOTER" | "MANAGER" | "OTHER";
+export type NcRole = "DJ" | "OWNER" | "INFLUENCER" | "PROMOTER" | "MANAGER" | "LADIES" | "OTHER";
 
 // 🆕 2026-06-30 (Khushi NC rework) — the TYPE of NC entry. Replaces the old
 // single "first ₹1000 comp + charge overage" model with 3 explicit kinds, ALL
@@ -40,8 +40,13 @@ export type NcRole = "DJ" | "OWNER" | "INFLUENCER" | "PROMOTER" | "MANAGER" | "O
 //                 the balance is cleared).
 //   • "owner"   — owner consumption, item price only (NO SC/GST), NEVER in
 //                 Net/Gross, with a "Waive off" to zero it. Own dashboard tab.
+//   • "ladies"  — 🆕 2026-07-07 (Khushi) LADIES FREE DRINKS. Pure give-away at
+//                 item price, NO SC/GST, NO ₹1000 cap, NEVER in Net/Gross.
+//                 One-shot rows like "comp" (amountDue 0, compApplied = value);
+//                 rows stay status:"open" forever so the live open-NC listener
+//                 doubles as the RUNNING total (same pattern comp rows follow).
 // Legacy rows (pre-v3.4xx) omit `kind` → treated as the old comp+overage model.
-export type NcKind = "comp" | "billdue" | "owner";
+export type NcKind = "comp" | "billdue" | "owner" | "ladies";
 
 // 🆕 2026-05-27 v3.115 — payment method captured on settlement so the
 // morning report can split NC RECOVERED (cash/upi/card) vs NC WAIVED

@@ -3459,6 +3459,12 @@ export async function markTablePaid(
     complimentaryReason?: string;
     complimentaryApprovedBy?: string;
     complimentaryValue?: number;
+    /** 🆕 2026-07-07 (Khushi) — NC COMP settle from Captain mode (items value
+     *  ≤ ₹1000, NO SC/GST). Rides on the `complimentary` exclusion path for
+     *  Net/Gross, but the ₹ value is accounted on the NC ledger (billDue
+     *  kind:"comp" row written by the caller) → venue-sales SKIPS this table
+     *  from the "Captain Comp Bills" list so it's never shown twice. */
+    ncComp?: boolean;
     /** 🆕 2026-07-01 (Khushi) — BILL DUE (staff friends & family). The table's
      *  consumption is moved to a cross-day NC "billdue" running tab (settled later
      *  via SALARY deduction), so NOTHING is collected now: `amount` is 0 and
@@ -3484,6 +3490,7 @@ export async function markTablePaid(
     upd.complimentaryReason = payment.complimentaryReason || "";
     upd.complimentaryApprovedBy = payment.complimentaryApprovedBy || "";
     if (payment.complimentaryValue !== undefined) upd.complimentaryValue = payment.complimentaryValue;
+    if (payment.ncComp) upd.ncComp = true; // NC COMP — value lives on the NC ledger
   }
   // 🆕 2026-07-01 (Khushi) — BILL DUE settle: mark the table as moved to an NC
   // billdue running tab. `movedToBillDue` is the flag venue-sales reads to EXCLUDE

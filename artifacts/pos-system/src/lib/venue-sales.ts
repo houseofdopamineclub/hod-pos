@@ -222,6 +222,7 @@ export interface VenueSales {
   ncWaived: number;           // full NC bills written off (waived)
   ncDue: number;              // chargeable overage billed on legacy NC tabs (must be collected)
   ncOwner: number;            // 🆕 OWNER kind: item-price owed (non-waived); EXCLUDED from Net/Gross
+  ncLadies: number;           // 🆕 2026-07-07 LADIES kind: free drinks give-away (item value); EXCLUDED from Net/Gross
   ncBillDueBilled: number;    // 🆕 BILLDUE kind: real-bill value accrued on rounds punched THIS night (incl SC+GST); INCLUDED in Net/Gross
   ncBillDueOutstanding: number; // 🆕 BILLDUE balance still unpaid — a LIVE snapshot, filled by the dashboard, NOT by night aggregation (always 0 here)
 
@@ -270,7 +271,7 @@ const zeroSales = (night: string): VenueSales => ({
   entryCollected: 0,
   coverChargesAtDoor: 0, recharges: 0, redeemed: 0, notRedeemed: 0,
   ncComp: 0, ncDiscount: 0, ncWaived: 0, ncDue: 0,
-  ncOwner: 0, ncBillDueBilled: 0, ncBillDueOutstanding: 0,
+  ncOwner: 0, ncLadies: 0, ncBillDueBilled: 0, ncBillDueOutstanding: 0,
   pay: zeroPay(),
   aggByPlatform: zeroAggByPlatform(),
   grossTally: zeroGrossTally(),
@@ -434,18 +435,30 @@ export function aggregateNight(
     const comp = (r as { complimentary?: boolean }).complimentary;
     if (comp) {
       const compVal = num((r as { complimentaryValue?: number }).complimentaryValue) || (subtotal + sc + tax - disc);
-      out.pay.comp += compVal;
-      out.compNet += Math.max(0, subtotal - disc); // 🆕 reconciliation slice (net basis)
-      out.compGross += grossHere;                  // 🆕 SAME gross basis tableGross uses → cancels exactly
-      gt.comp += grossHere;
       // 🆕 2026-07-02 — lite row for the NC tab's "Captain Comp Bills" list.
       // All fields defaulted to ""/0 (never undefined) so the summary-cache
       // setDoc serializes cleanly.
       const rr = r as {
         captainName?: string; complimentaryReason?: string; complimentaryApprovedBy?: string;
-        customerName?: string; createdBy?: string;
+        customerName?: string; createdBy?: string; ncComp?: boolean;
       };
-      out.compBills.push({
+      // 🆕 2026-07-07 (Khushi) — NC COMP settles also write a billDue
+      // kind:"comp" ledger row, and the NC roll-up below ALREADY adds that
+      // row's value to pay.comp (out.pay.comp += out.ncComp). Skip the
+      // table-side pay.comp add for ncComp tables so the same ₹ is counted
+      // EXACTLY ONCE in the give-away bucket. Gross-reconciliation slices
+      // (compNet/compGross/grossTally) stay table-side — they cancel against
+      // tableGross and are not part of pay.comp.
+      if (!rr.ncComp) out.pay.comp += compVal;
+      out.compNet += Math.max(0, subtotal - disc); // 🆕 reconciliation slice (net basis)
+      out.compGross += grossHere;                  // 🆕 SAME gross basis tableGross uses → cancels exactly
+      gt.comp += grossHere;
+      // 🆕 2026-07-07 (Khushi) — NC COMP settles (captain, items ≤ ₹1000, no
+      // SC/GST) are accounted on the NC ledger (billDue kind:"comp" → the
+      // "NC Comp Given" tile/list). Skip the Captain-Comp-Bills row so the
+      // same ₹ never shows twice. Money math above is untouched (excluded
+      // from Net/Gross via the same complimentary path).
+      if (!rr.ncComp) out.compBills.push({
         night,
         tableId: String(r.tableId || ""),
         name: String(rr.customerName || r.customerName || ""),
@@ -542,6 +555,7 @@ export function aggregateNight(
   //  operationalNight), so re-filter the legacy/comp/owner kinds by night here.
   const ncLegacy = ncRows.filter((r) => !r.kind && r.operationalNight === night);
   const ncCompRows = ncRows.filter((r) => r.kind === "comp" && r.operationalNight === night);
+  const ncLadiesRows = ncRows.filter((r) => r.kind === "ladies" && r.operationalNight === night);
   const ncOwnerRows = ncRows.filter((r) => r.kind === "owner" && r.operationalNight === night);
   const ncBillDueRows = ncRows.filter((r) => r.kind === "billdue");
 
@@ -716,6 +730,9 @@ export function aggregateNight(
   // legacy comp lines + the new COMP-kind give-aways (both ≤₹1000, no SC/GST)
   out.ncComp = [...ncLegacy, ...ncCompRows].reduce((s, r) => s + ncCompOf(r), 0);
   out.pay.comp += out.ncComp;
+  // 🆕 2026-07-07 LADIES FREE DRINKS — report-only bucket (mirrors ncOwner):
+  // EXCLUDED from Net/Gross AND from pay.comp (Khushi: never in sales).
+  out.ncLadies = ncLadiesRows.reduce((s, r) => s + ncCompOf(r), 0);
 
   out.netSales = out.tableNet + out.barNet;
   out.grossSales = out.tableGross + out.barGross;
@@ -742,7 +759,7 @@ function sumSales(nights: VenueSales[]): VenueSales {
     t.coverChargesAtDoor += n.coverChargesAtDoor; t.recharges += n.recharges;
     t.redeemed += n.redeemed; t.notRedeemed += n.notRedeemed;
     t.ncComp += n.ncComp; t.ncDiscount += n.ncDiscount; t.ncWaived += n.ncWaived; t.ncDue += n.ncDue;
-    t.ncOwner += n.ncOwner; t.ncBillDueBilled += n.ncBillDueBilled; t.ncBillDueOutstanding += n.ncBillDueOutstanding;
+    t.ncOwner += n.ncOwner; t.ncLadies += n.ncLadies; t.ncBillDueBilled += n.ncBillDueBilled; t.ncBillDueOutstanding += n.ncBillDueOutstanding;
     t.pay.wallet += n.pay.wallet; t.pay.cash += n.pay.cash; t.pay.card += n.pay.card;
     t.pay.upi += n.pay.upi; t.pay.online += n.pay.online; t.pay.aggregator += n.pay.aggregator;
     t.pay.comp += n.pay.comp; t.pay.other += n.pay.other;
@@ -1467,7 +1484,7 @@ function summaryFromDoc(night: string, data: Record<string, unknown>): VenueSale
     coverChargesAtDoor: n("coverChargesAtDoor"), recharges: n("recharges"),
     redeemed: n("redeemed"), notRedeemed: n("notRedeemed"),
     ncComp: n("ncComp"), ncDiscount: n("ncDiscount"), ncWaived: n("ncWaived"), ncDue: n("ncDue"),
-    ncOwner: n("ncOwner"), ncBillDueBilled: n("ncBillDueBilled"), ncBillDueOutstanding: n("ncBillDueOutstanding"),
+    ncOwner: n("ncOwner"), ncLadies: n("ncLadies"), ncBillDueBilled: n("ncBillDueBilled"), ncBillDueOutstanding: n("ncBillDueOutstanding"),
     pay: {
       wallet: num(p.wallet), cash: num(p.cash), card: num(p.card), upi: num(p.upi),
       online: num(p.online), aggregator: num(p.aggregator), comp: num(p.comp), other: num(p.other),
@@ -1648,5 +1665,5 @@ function isEmptyNight(s: VenueSales): boolean {
     s.entryCollected === 0 &&
     s.redeemed === 0 && s.notRedeemed === 0 && s.coverChargesAtDoor === 0 &&
     s.ncComp === 0 && s.ncDiscount === 0 && s.ncWaived === 0 && s.ncDue === 0 &&
-    s.ncOwner === 0 && s.ncBillDueBilled === 0;
+    s.ncOwner === 0 && s.ncLadies === 0 && s.ncBillDueBilled === 0;
 }
