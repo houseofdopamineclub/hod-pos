@@ -772,7 +772,7 @@ export default function AdminPage() {
     if (!hasRole("admin") && (isElevatedRole(role) || roles.some(isElevatedRole))) {
       setStaffMsg("❌ ONLY OWNERS CAN ASSIGN MANAGER / OWNER ACCESS"); return;
     }
-    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null } as Partial<StaffMember>;
+    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null, menuAccess: !!editStaff.menuAccess } as Partial<StaffMember>;
     // 🆕 Path A (VITE_STAFF_AUTH=1) — PIN changes go to the setStaffPin cloud
     // function (hashed server-side); the roster doc never carries plaintext.
     if (newPin && !STAFF_AUTH_ENABLED) patch.pin = newPin;
@@ -1268,6 +1268,24 @@ export default function AdminPage() {
                       || (editStaff.roles || []).some(r => r === "admin" || r === "manager")) && (
                       <div className="text-[10px] font-semibold" style={{ color: "#555" }}>Admins &amp; managers can always settle bills.</div>
                     )}
+                    {/* 🆕 2026-07-07 (Khushi) — per-staff MENU access. When ON, this
+                        staff member sees the 📖 MENU tile on the home screen after
+                        login. Admins/managers always see Menu regardless of this flag. */}
+                    {(() => {
+                      const alwaysMenu = editStaff.role === "admin" || editStaff.role === "manager"
+                        || (editStaff.roles || []).some(r => r === "admin" || r === "manager");
+                      const on = alwaysMenu || !!editStaff.menuAccess;
+                      return (
+                        <button type="button"
+                          disabled={alwaysMenu}
+                          onClick={() => setEditStaff(p => p && ({ ...p, menuAccess: !p.menuAccess }))}
+                          className="w-full px-3 py-2 text-xs font-black uppercase flex items-center justify-between"
+                          style={{ background: on ? "#23A094" : "#F4F4F0", color: on ? "#fff" : "#000", border: "2px solid #000", boxShadow: SHADOW_SM, cursor: alwaysMenu ? "not-allowed" : "pointer", opacity: alwaysMenu ? 0.85 : 1 }}>
+                          <span>📖 Menu access</span>
+                          <span>{on ? (alwaysMenu ? "✅ ALWAYS ON" : "✅ ON") : "OFF"}</span>
+                        </button>
+                      );
+                    })()}
                     {/* 🆕 2026-07-03 (Khushi) — KDS station access: which chips this
                         person sees on the kitchen/bar KDS screen. ALL = every chip
                         (default, admins/managers always ALL); KITCHEN = MAIN +

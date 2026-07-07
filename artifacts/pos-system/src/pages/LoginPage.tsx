@@ -196,21 +196,15 @@ const ORB_CSS = `
 `;
 
 export default function LoginPage() {
-  const { login, loginByStaffId, loginByStaffIdServer, loginPinOnlyServer, allStaff, currentStaff, hasRole, isLoggedIn, logout, setActiveMode } = useStaff();
+  const { loginByStaffId, loginByStaffIdServer, allStaff, currentStaff, isLoggedIn, logout, setActiveMode } = useStaff();
   const [, setLocation] = useLocation();
   const [pin, setPin] = useState("");
   const [staffId, setStaffId] = useState("");
   const [error, setError] = useState("");
   const [seeding, setSeeding] = useState(false);
-  const [pendingMode, setPendingMode] = useState<PendingMode | null>(null);
-  const idInputRef = useRef<HTMLInputElement>(null);
   const loginInFlightRef = useRef(false);
 
-  // 🆕 2026-06-05 v3.227 (Khushi) — WRONG-PIN LOCKOUT. 5 wrong attempts (across
-  // Boss + any staff mode, this device/session) → 60s lockout before the LOGIN
-  // button works again. Counters live in sessionStorage so they survive the
-  // tile-picker ↔ PIN-view remounts but clear on app close. Fail-open: any
-  // storage error just means no lockout (never strands a real staffer).
+  // ── WRONG-PIN LOCKOUT (5 fails → 60s, same as before)
   const MAX_FAILS = 5;
   const LOCK_MS = 60 * 1000;
   const readLock = (): number => {
@@ -232,36 +226,23 @@ export default function LoginPage() {
       } else {
         sessionStorage.setItem("hod_login_fails", String(fails));
       }
-    } catch { /* fail-open: no lockout */ }
+    } catch { /* fail-open */ }
   };
   const clearFails = () => {
     try { sessionStorage.removeItem("hod_login_fails"); sessionStorage.removeItem("hod_login_lock"); } catch {}
     setLockUntil(0);
   };
 
-  // Tick once a second while locked so the countdown + button re-enable live.
   useEffect(() => {
     if (!lockUntil) return;
     const t = setInterval(() => {
-      if (Date.now() >= lockUntil) { setLockUntil(0); }
+      if (Date.now() >= lockUntil) setLockUntil(0);
       setNowTick((n) => n + 1);
     }, 500);
     return () => clearInterval(t);
   }, [lockUntil]);
 
-  // ── Build visible tiles, respecting feature flags + Boss role gating.
-  const tiles = TILES.filter((t) => {
-    if (t.key === "bar")     return FEATURES.barMode;
-    if (t.key === "captain") return FEATURES.captainMode;
-    if (t.key === "boss")    return FEATURES.admin && (!currentStaff || hasRole("admin", "manager"));
-    if (t.key === "door")    return FEATURES.doorMode;
-    if (t.key === "kds")     return FEATURES.kitchenMode;
-    if (t.key === "menu")    return FEATURES.admin && (!currentStaff || hasRole("admin", "manager"));
-    if (t.key === "hodApp")  return true; // external customer-site shortcut, always shown
-    return false;
-  });
-
-  // ── Seed default staff/aggregator settings on a fresh DB.
+  // ── Seed default staff on a fresh DB
   useEffect(() => {
     if (allStaff.length === 0 && !seeding) {
       setSeeding(true);
@@ -272,229 +253,97 @@ export default function LoginPage() {
     }
   }, [allStaff.length, seeding]);
 
-  // ── When PIN entry view opens, auto-focus the appropriate field.
-  useEffect(() => {
-    if (!pendingMode) return;
-    if (pendingMode.authMode === "id-pin") idInputRef.current?.focus();
-  }, [pendingMode]);
-
-  // ── Reset to tile picker
-  const cancel = () => { setPendingMode(null); setPin(""); setStaffId(""); setError(""); };
-
-  const handleTileTap = (m: PendingMode) => {
-    // 🆕 v3.239 — HOD APP is an EXTERNAL shortcut, not a POS route. Open the
-    // customer site in a new tab and bail before any login/navigation logic.
-    if (m.key === "hodApp") {
-      window.open(HOD_APP_URL, "_blank", "noopener,noreferrer");
-      return;
-    }
-    // If currently logged in AND the active staff can enter this mode, skip
-    // PIN entirely (same convenience as v3.106).
-    if (isLoggedIn && (hasRole("admin") || hasRole(...m.roles))) {
-      // Commit to the chosen mode so the picker stays suppressed AND the
-      // target mode page auto-logs in (mode pages gate on activeMode).
-      setActiveMode(TILE_MODE[m.key]);
-      setLocation(m.href);
-      return;
-    }
-    // Else (logged out, OR logged in as a role that can't enter this mode):
-    // start fresh — clear any stale session so the new login owns attribution.
-    if (isLoggedIn) logout();
-    setPin(""); setStaffId(""); setError("");
-    setPendingMode(m);
-  };
-
-  // ── Submit logic — branches on Boss (PIN only) vs staff modes (id + PIN).
-  // 🆕 v3.113: navigate IMMEDIATELY on success (was: deferred to useEffect on
-  // isLoggedIn). The previous effect-based nav was racing the parent
-  // <AuthGate> in App.tsx — when isLoggedIn flipped true, AuthGate swapped
-  // <LoginPage/> for <POSRouter/> on the SAME render, unmounting LoginPage
-  // before its effect could fire. POSRouter then matched the current URL
-  // ("/") and re-rendered LoginPage (tile picker). User had to tap twice.
-  // setLocation BEFORE login() ensures the URL is "/bar" by the time the
-  // parent swap happens → POSRouter mounts BarMode directly.
-  const navigateAndClear = (target: string) => {
-    setLocation(target);
-    setPendingMode(null);
-    setPin(""); setStaffId(""); setError("");
-  };
-
-  // 🆕 2026-07-07 Path A (VITE_STAFF_AUTH=1) — server-verified login for both
-  // tile types. Boss tile (PIN-only) → pinOnlyManager mode (manager/admin
-  // roster staff only); staff tiles → EmpID+PIN. Server enforces hashing +
-  // 5-fails/10-min lockout on top of the local counter.
-  const tryLoginServer = async (fullPin: string) => {
-    if (!pendingMode) return;
-    // Synchronous in-flight guard — repeated keypad taps / Enter must never
-    // fire concurrent staffLogin calls (overlapping signInWithCustomToken +
-    // navigation is flaky-session territory).
-    if (loginInFlightRef.current) return;
-    if (lockUntil > Date.now()) {
-      flashError(`LOCKED — WAIT ${Math.ceil((lockUntil - Date.now()) / 1000)}S`);
-      return;
-    }
-    loginInFlightRef.current = true;
-    try {
-      await doLoginServer(fullPin);
-    } finally {
-      loginInFlightRef.current = false;
-    }
-  };
-
-  const doLoginServer = async (fullPin: string) => {
-    if (!pendingMode) return;
-    const target = pendingMode.href;
-    const flashFail = (reason?: string, retryAfterSec?: number) => {
-      if (reason === "locked") {
-        flashError(`LOCKED — WAIT ${Math.ceil((retryAfterSec || 600) / 60)} MIN (SERVER)`);
-        return;
-      }
-      if (reason === "network") { flashError("NETWORK ERROR — CHECK WIFI"); return; }
-      registerFail();
-      flashError(pendingMode.authMode === "pin" ? "WRONG PIN" : "WRONG ID OR PIN");
-    };
-    if (pendingMode.authMode === "pin") {
-      const res = await loginPinOnlyServer(fullPin, TILE_MODE[pendingMode.key]);
-      if (!res.ok) { flashFail(res.reason, res.retryAfterSec); return; }
-      clearFails();
-      navigateAndClear(target);
-      return;
-    }
-    const id = staffId.trim().toUpperCase();
-    if (!id) { flashError("ENTER EMPLOYEE ID"); return; }
-    const modeLabel = pendingMode.label;
-    const modeRoles = pendingMode.roles;
-    const res = await loginByStaffIdServer(id, fullPin, TILE_MODE[pendingMode.key]);
-    if (!res.ok || !res.staff) { flashFail(res.reason, res.retryAfterSec); return; }
-    const allowed = hasRoleOnStaff(res.staff.role, res.staff.roles, ["admin", ...modeRoles]);
-    if (!allowed) {
-      registerFail();
-      flashError(`NOT AUTHORISED FOR ${modeLabel.toUpperCase()}`);
-      logout();
-      return;
-    }
-    clearFails();
-    navigateAndClear(target);
-  };
-
-  const tryLogin = (fullPin: string) => {
-    if (!pendingMode) return;
-    if (STAFF_AUTH_ENABLED) { void tryLoginServer(fullPin); return; }
-    // 🆕 v3.227 — hard stop while locked out after too many wrong PINs.
-    if (lockUntil > Date.now()) {
-      flashError(`LOCKED — WAIT ${Math.ceil((lockUntil - Date.now()) / 1000)}S`);
-      return;
-    }
-    if (pendingMode.authMode === "pin") {
-      // Boss Mode: PIN-only against admin/manager-tier staff.
-      const target = pendingMode.href;
-      const ok = login(fullPin, TILE_MODE[pendingMode.key]);
-      if (!ok) { registerFail(); flashError("WRONG PIN"); return; }
-      clearFails();
-      navigateAndClear(target);
-      return;
-    }
-    // Staff mode: must have an employee ID typed.
-    const id = staffId.trim().toUpperCase();
-    if (!id) { flashError("ENTER EMPLOYEE ID"); return; }
-    const target = pendingMode.href;
-    const modeLabel = pendingMode.label;
-    const modeRoles = pendingMode.roles;
-    const found = loginByStaffId(id, fullPin, TILE_MODE[pendingMode.key]);
-    if (!found) { registerFail(); flashError("WRONG ID OR PIN"); return; }
-    // Role-gate: ensure this staff can actually enter the chosen mode.
-    const allowed = hasRoleOnStaff(found.role, found.roles, ["admin", ...modeRoles]);
-    if (!allowed) {
-      registerFail();
-      flashError(`NOT AUTHORISED FOR ${modeLabel.toUpperCase()}`);
-      logout();
-      return;
-    }
-    clearFails();
-    navigateAndClear(target);
-  };
-
   const flashError = (msg: string) => {
     setError(msg);
     setTimeout(() => { setPin(""); setError(""); }, 1100);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (!pendingMode) return;
-    if (e.key === "Escape") cancel();
+  // ── 2026-07-07 (Khushi) — UNIFIED LOGIN: Employee ID + PIN for everyone,
+  // including the owner (OWNER111 + their pin). No tile-select before login.
+  const tryLogin = async () => {
+    if (loginInFlightRef.current) return;
+    if (lockedNow) { flashError(`LOCKED — WAIT ${lockSecs}S`); return; }
+    const id = staffId.trim().toUpperCase();
+    if (!id) { flashError("ENTER EMPLOYEE ID"); return; }
+    if (pin.length < 4) { flashError("ENTER PIN"); return; }
+    loginInFlightRef.current = true;
+    try {
+      if (STAFF_AUTH_ENABLED) {
+        const res = await loginByStaffIdServer(id, pin, null);
+        if (!res.ok) {
+          if (res.reason === "locked") { flashError(`LOCKED — WAIT ${Math.ceil((res.retryAfterSec || 600) / 60)} MIN`); return; }
+          if (res.reason === "network") { flashError("NETWORK ERROR — CHECK WIFI"); return; }
+          registerFail(); flashError("WRONG ID OR PIN"); return;
+        }
+      } else {
+        const found = loginByStaffId(id, pin, null);
+        if (!found) { registerFail(); flashError("WRONG ID OR PIN"); return; }
+      }
+      clearFails();
+      setStaffId(""); setPin(""); setError("");
+    } finally {
+      loginInFlightRef.current = false;
+    }
+  };
+
+  // ── 2026-07-07 (Khushi) — After login, tiles visible = role-based.
+  // admin/manager → ALL; hostess → door; bartender → bar; captain/steward →
+  // captain; chef → kds; menuAccess=true → menu. HOD App = everyone always.
+  const visibleKeys: ModeKey[] = (() => {
+    if (!currentStaff) return [];
+    const myRoles = new Set<StaffRole>(
+      currentStaff.roles && currentStaff.roles.length > 0 ? currentStaff.roles : [currentStaff.role]
+    );
+    const isAdmin = myRoles.has("admin") || myRoles.has("manager");
+    const keys: ModeKey[] = [];
+    if (FEATURES.doorMode    && (isAdmin || myRoles.has("hostess")))                          keys.push("door");
+    if (FEATURES.barMode     && (isAdmin || myRoles.has("bartender") || myRoles.has("cashier"))) keys.push("bar");
+    if (FEATURES.captainMode && (isAdmin || myRoles.has("captain")   || myRoles.has("steward"))) keys.push("captain");
+    if (FEATURES.admin       && isAdmin)                                                      keys.push("boss");
+    if (FEATURES.kitchenMode && (isAdmin || myRoles.has("chef")))                            keys.push("kds");
+    if (FEATURES.admin       && (isAdmin || !!currentStaff.menuAccess))                      keys.push("menu");
+    keys.push("hodApp"); // everyone after login
+    return keys;
+  })();
+
+  // ── Tile tap when logged in → direct navigation, no second PIN needed
+  const handleTileTap = (m: PendingMode) => {
+    if (m.key === "hodApp") {
+      window.open(HOD_APP_URL, "_blank", "noopener,noreferrer");
+      return;
+    }
+    setActiveMode(TILE_MODE[m.key]);
+    setLocation(m.href);
   };
 
   return (
-    <div
-      className="min-h-screen flex flex-col items-center justify-center px-4"
-      style={{ background: "#F4F4F0" }}
-      onKeyDown={handleKeyDown}
-      tabIndex={0}
-    >
+    <div className="min-h-screen flex flex-col items-center justify-center px-4" style={{ background: "#F4F4F0" }}>
       <style>{ORB_CSS}</style>
 
-      {pendingMode && (
-        <button
-          onClick={cancel}
-          className="fixed top-4 left-4 text-sm font-bold tracking-widest px-4 py-2 rounded-lg transition-all active:scale-95"
-          style={{
-            background: "#fff",
-            border: "2px solid #000",
-            color: "#000",
-            zIndex: 50,
-          }}
-        >
-          ← BACK
-        </button>
-      )}
-
+      {/* ── H.O.D header — always shown ── */}
       <div className="text-center mb-10">
-        <h1
-          className="text-5xl font-bold tracking-wider mb-2"
-          style={{ color: "#000", fontFamily: "Playfair Display, serif" }}
-        >
+        <h1 className="text-5xl font-bold tracking-wider mb-2" style={{ color: "#000", fontFamily: "Playfair Display, serif" }}>
           H.O.D
         </h1>
-        <p className="text-sm tracking-widest font-bold" style={{ color: "#000" }}>
-          HOUSE OF DOPAMINE
-        </p>
-        <p className="text-xs mt-1 tracking-wide" style={{ color: "#6B6B6B" }}>
-          Point of Sale System
-        </p>
+        <p className="text-sm tracking-widest font-bold" style={{ color: "#000" }}>HOUSE OF DOPAMINE</p>
+        <p className="text-xs mt-1 tracking-wide" style={{ color: "#6B6B6B" }}>Point of Sale System</p>
       </div>
 
-      {/* ────────── PIN / LOGIN VIEW (after tile tap) ────────── */}
-      {pendingMode ? (
+      {!isLoggedIn ? (
+        // ── LOGIN FORM (first screen — no tiles until logged in) ──
         <div className="flex flex-col items-center w-full" style={{ maxWidth: 360 }}>
-          <div className="flex flex-col items-center gap-3 mb-5">
-            <AnimatedOrb mode={pendingMode.key} size={64} highlight />
-            <span className="text-base font-bold tracking-wide" style={{ color: "#000" }}>
-              {pendingMode.label.toUpperCase()}
-            </span>
-          </div>
-
-          {/* 🆕 v3.113: wrap inputs in a fake form with autocomplete="off" +
-              use type="text" with CSS dot-masking on the PIN field. This
-              kills the Chrome/Safari "Save password?" prompt that fires on
-              every login. Visual masking is identical to type="password". */}
           <form
-            className="w-full contents"
+            className="w-full flex flex-col gap-4"
             autoComplete="off"
-            onSubmit={(e) => { e.preventDefault(); tryLogin(pin); }}
+            onSubmit={(e) => { e.preventDefault(); void tryLogin(); }}
           >
-          {/* Decoy fields — some browsers ignore autoComplete=off unless
-              there's a dummy username+password pair to "save" instead. */}
-          <input type="text" name="username" autoComplete="username" tabIndex={-1} aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }} />
-          <input type="password" name="password" autoComplete="new-password" tabIndex={-1} aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }} />
+            {/* Decoy fields — suppresses browser "Save password?" prompt */}
+            <input type="text" name="username" autoComplete="username" tabIndex={-1} aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }} />
+            <input type="password" name="password" autoComplete="new-password" tabIndex={-1} aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }} />
 
-          {/* Boss = PIN only. Staff modes = ID + PIN. */}
-          {pendingMode.authMode === "id-pin" && (
-            <div className="w-full mb-4">
-              <label className="block text-[11px] mb-1 tracking-widest font-bold" style={{ color: "#000" }}>
-                EMPLOYEE ID
-              </label>
+            <div>
+              <label className="block text-[11px] mb-1 tracking-widest font-bold" style={{ color: "#000" }}>EMPLOYEE ID</label>
               <input
-                ref={idInputRef}
                 type="text"
                 name="hod-staff-id"
                 value={staffId}
@@ -508,135 +357,122 @@ export default function LoginPage() {
                 data-1p-ignore=""
                 data-form-type="other"
                 className="w-full px-3 py-3 rounded-lg text-center text-lg tracking-widest font-mono"
-                style={{
-                  background: "#fff",
-                  border: "2px solid #000",
-                  color: "#000",
-                  letterSpacing: "0.18em",
-                }}
+                style={{ background: "#fff", border: "2px solid #000", color: "#000", letterSpacing: "0.18em" }}
               />
             </div>
-          )}
 
-          <div className="w-full mb-3">
-            <label className="block text-[11px] mb-1 tracking-widest font-bold" style={{ color: "#000" }}>
-              {pendingMode.authMode === "pin" ? "BOSS PIN" : "PIN"}
-            </label>
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              name="hod-pin-code"
-              autoComplete="off"
-              data-lpignore="true"
-              data-1p-ignore=""
-              data-form-type="other"
-              value={pin}
-              maxLength={6}
-              onChange={(e) => { setPin(e.target.value.replace(/\D/g, "").slice(0, 6)); setError(""); }}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); tryLogin(pin); } }}
-              placeholder=""
-              className="w-full px-3 py-3 rounded-lg text-center text-xl tracking-widest font-mono"
-              style={{
-                background: "#fff",
-                border: `2px solid ${error ? "#FF5733" : "#000"}`,
-                color: "#000",
-                letterSpacing: "0.4em",
-                WebkitTextSecurity: "disc",
-                textSecurity: "disc",
-              } as React.CSSProperties}
-            />
-          </div>
+            <div>
+              <label className="block text-[11px] mb-1 tracking-widest font-bold" style={{ color: "#000" }}>PIN</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                name="hod-pin-code"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore=""
+                data-form-type="other"
+                value={pin}
+                maxLength={6}
+                onChange={(e) => { setPin(e.target.value.replace(/\D/g, "").slice(0, 6)); setError(""); }}
+                placeholder=""
+                className="w-full px-3 py-3 rounded-lg text-center text-xl tracking-widest font-mono"
+                style={{
+                  background: "#fff",
+                  border: `2px solid ${error ? "#FF5733" : "#000"}`,
+                  color: "#000",
+                  letterSpacing: "0.4em",
+                  WebkitTextSecurity: "disc",
+                  textSecurity: "disc",
+                } as React.CSSProperties}
+              />
+            </div>
 
-          {error && (
-            <p className="text-center text-xs mb-2 font-bold tracking-wide" style={{ color: "#FF5733" }}>
-              {error}
-            </p>
-          )}
+            {error && <p className="text-center text-xs font-bold tracking-wide" style={{ color: "#FF5733" }}>{error}</p>}
+            {lockedNow && <p className="text-center text-xs font-bold tracking-wide" style={{ color: "#FF5733" }}>🔒 TOO MANY WRONG ATTEMPTS — WAIT {lockSecs}S</p>}
 
-          {lockedNow && (
-            <p className="text-center text-xs mb-2 font-bold tracking-wide" style={{ color: "#FF5733" }}>
-              🔒 TOO MANY WRONG ATTEMPTS — WAIT {lockSecs}S
-            </p>
-          )}
-
-          <button
-            type="submit"
-            disabled={pin.length < 4 || lockedNow}
-            className="w-full py-3 rounded-lg text-sm font-bold tracking-widest transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
-            style={{
-              background: "#FF90E8",
-              color: "#000",
-              border: "2px solid #000",
-            }}
-          >
-            {lockedNow ? `LOCKED ${lockSecs}S` : "LOGIN →"}
-          </button>
+            <button
+              type="submit"
+              disabled={pin.length < 4 || !staffId.trim() || lockedNow}
+              className="w-full py-3 rounded-lg text-sm font-bold tracking-widest transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed"
+              style={{ background: "#FF90E8", color: "#000", border: "2px solid #000" }}
+            >
+              {lockedNow ? `LOCKED ${lockSecs}S` : "LOGIN →"}
+            </button>
           </form>
+          {seeding && <p className="text-xs mt-8" style={{ color: "#6B6B6B" }}>Setting up initial data...</p>}
         </div>
       ) : (
-        // ────────── TILE GRID (default landing) ──────────
-        // 🆕 v3.240 — PENTAGON 2-3-2 layout: top [Door · Bar/Cashier], middle
-        // [Menu · Boss · HOD App], bottom [Captain · KDS]. Boss stays the
-        // larger gold centrepiece; the other six are equal full-size tiles.
-        (() => {
-          const byKey = Object.fromEntries(tiles.map((t) => [t.key, t])) as Record<ModeKey, PendingMode | undefined>;
-          // 🆕 v3.240 — every tile renders full-size; BOSS is the larger gold
-          // centrepiece (option B). No more compact `small` row — MENU + HOD APP
-          // now sit equal-sized inside the pentagon's middle row.
-          const renderTile = (m?: PendingMode) => {
-            if (!m) return null;
-            const isBoss = m.key === "boss";
-            return (
-              <button
-                key={m.key}
-                onClick={() => handleTileTap(m)}
-                className={`tile-card flex flex-col items-center justify-center gap-3 rounded-2xl ${isBoss ? "tile-card-boss" : ""}`}
-                style={{
-                  width: isBoss ? 176 : 156,
-                  height: isBoss ? 196 : 176,
-                  background: "#fff",
-                  border: `${isBoss ? "3px" : "2px"} solid #000`,
-                  cursor: "pointer",
-                }}
-              >
-                <AnimatedOrb mode={m.key} size={isBoss ? 86 : 76} highlight={isBoss} />
-                <span
-                  className="text-[11px] font-bold tracking-[0.18em] uppercase"
-                  style={{ color: "#000" }}
-                >
-                  {m.label}
-                </span>
-              </button>
-            );
-          };
-          return (
-            <div className="flex flex-col items-center gap-5">
-              {/* Row 1 — Door · Bar/Cashier */}
-              <div className="flex gap-6 items-center">
-                {renderTile(byKey.door)}
-                {renderTile(byKey.bar)}
-              </div>
-              {/* Row 2 — Menu · BOSS (centrepiece) · HOD App */}
-              <div className="flex gap-6 items-center">
-                {renderTile(byKey.menu)}
-                {renderTile(byKey.boss)}
-                {renderTile(byKey.hodApp)}
-              </div>
-              {/* Row 3 — Captain · KDS */}
-              <div className="flex gap-6 items-center">
-                {renderTile(byKey.captain)}
-                {renderTile(byKey.kds)}
-              </div>
-            </div>
-          );
-        })()
-      )}
+        // ── TILE GRID (logged in — only tiles this staff member can access) ──
+        <div className="flex flex-col items-center w-full">
+          {/* LOG OUT button — fixed top-right */}
+          <div className="fixed top-4 right-4 flex items-center gap-3" style={{ zIndex: 50 }}>
+            <span className="text-xs font-bold tracking-wide" style={{ color: "#6B6B6B" }}>
+              👋 {currentStaff?.name?.toUpperCase() || "WELCOME"}
+            </span>
+            <button
+              onClick={() => logout()}
+              className="text-xs font-bold tracking-widest px-4 py-2 rounded-lg transition-all active:scale-95"
+              style={{ background: "#fff", border: "2px solid #000", color: "#000" }}
+            >
+              LOG OUT
+            </button>
+          </div>
+          {/* Horizontal divider under the H.O.D header */}
+          <div style={{ width: "100%", maxWidth: 480, borderTop: "2px solid #000", marginBottom: 32 }} />
 
-      {seeding && (
-        <p className="text-xs mt-8" style={{ color: "#6B6B6B" }}>
-          Setting up initial data...
-        </p>
+          {/* Pentagon 2-3-2 grid — only visible tiles rendered */}
+          {(() => {
+            const byKey = Object.fromEntries(
+              TILES.filter(t => visibleKeys.includes(t.key)).map(t => [t.key, t])
+            ) as Record<ModeKey, PendingMode | undefined>;
+
+            const renderTile = (k: ModeKey) => {
+              const m = byKey[k];
+              if (!m) return null;
+              const isBoss = k === "boss";
+              return (
+                <button
+                  key={k}
+                  onClick={() => handleTileTap(m)}
+                  className={`tile-card flex flex-col items-center justify-center gap-3 rounded-2xl ${isBoss ? "tile-card-boss" : ""}`}
+                  style={{
+                    width: isBoss ? 176 : 156,
+                    height: isBoss ? 196 : 176,
+                    background: "#fff",
+                    border: `${isBoss ? "3px" : "2px"} solid #000`,
+                    cursor: "pointer",
+                  }}
+                >
+                  <AnimatedOrb mode={k} size={isBoss ? 86 : 76} highlight={isBoss} />
+                  <span className="text-[11px] font-bold tracking-[0.18em] uppercase" style={{ color: "#000" }}>
+                    {m.label}
+                  </span>
+                </button>
+              );
+            };
+
+            // Fixed pentagon row order; skip tiles that aren't visible
+            const ROW_KEYS: ModeKey[][] = [
+              ["door", "bar"],
+              ["menu", "boss", "hodApp"],
+              ["captain", "kds"],
+            ];
+            const rows = ROW_KEYS
+              .map(row => row.filter(k => visibleKeys.includes(k)))
+              .filter(row => row.length > 0);
+
+            return (
+              <div className="flex flex-col items-center gap-5">
+                {rows.map((row, ri) => (
+                  <div key={ri} className="flex gap-6 items-center">
+                    {row.map(k => renderTile(k))}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        </div>
       )}
     </div>
   );

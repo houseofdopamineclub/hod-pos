@@ -224,6 +224,12 @@ export interface StaffMember {
    * Display-only chip gating; item routing/printing untouched.
    */
   kdsAccess?: "kitchen" | "bar";
+  /**
+   * 🆕 2026-07-07 (Khushi) — per-staff Menu access. When TRUE (or role is
+   * admin/manager, which always can), the staff member sees the 📖 MENU tile
+   * on the home screen after login. Set from Boss → Staff tab.
+   */
+  menuAccess?: boolean;
   phone?: string;
   active: boolean;
   createdAt?: Timestamp;
