@@ -565,6 +565,43 @@ function buildWalletRow(c: HodCover & { id: string }, bookings: Map<string, HodB
     else if (ty.startsWith("online")) loaded.wallet += amt;
     else loaded.other += amt;
   }
+  // 🆕 2026-07-07 (Khushi) — DIRECT bill payments (overage collected as
+  // cash/card/upi, NEVER loaded into the wallet) must still show in the
+  // tender columns: it IS money physically collected from this guest. Three
+  // sources: consumed `${method}_direct` / `split_direct` txns, the LIVE
+  // pendingDirect (collected but order not sent yet), and `void-direct-refund`
+  // (cashier handed direct money back at void — subtract from cash, same rule
+  // as the Sales CSV). The `direct_pending` audit txn is deliberately IGNORED
+  // here (it would double-count against pendingDirect / the consumed txns).
+  for (const t of ((c.transactions || []) as Array<{ type?: string; amount?: number; split?: { cash?: number; upi?: number; card?: number } }>)) {
+    const ty = String(t.type || "").toLowerCase();
+    const amt = Number(t.amount || 0);
+    if (amt <= 0) continue;
+    if (ty === "split_direct") {
+      const s = t.split || {};
+      const sc = Math.max(0, Number(s.cash || 0)), su = Math.max(0, Number(s.upi || 0)), sk = Math.max(0, Number(s.card || 0));
+      const partsSum = sc + su + sk;
+      if (partsSum > 0 && partsSum <= amt) {
+        loaded.cash += sc; loaded.upi += su; loaded.card += sk;
+        if (amt - partsSum > 0) loaded.other += amt - partsSum;
+      } else loaded.other += amt;
+    } else if (ty === "cash_direct") loaded.cash += amt;
+    else if (ty === "upi_direct") loaded.upi += amt;
+    else if (ty === "card_direct") loaded.card += amt;
+    else if (ty === "void-direct-refund") loaded.cash -= amt;
+  }
+  const pdLive = (c as { pendingDirect?: { amount?: number; tenders?: Array<{ method?: string; amount?: number }> } }).pendingDirect;
+  if (pdLive && Number(pdLive.amount) > 0) {
+    for (const tn of pdLive.tenders || []) {
+      const a = Math.max(0, Number(tn.amount || 0));
+      if (a <= 0) continue;
+      const m = String(tn.method || "").toLowerCase();
+      if (m === "cash") loaded.cash += a;
+      else if (m === "upi") loaded.upi += a;
+      else if (m === "card") loaded.card += a;
+      else loaded.other += a;
+    }
+  }
   const actLabel = actMethod === "cash" ? "CASH" : actMethod === "upi" ? "UPI"
     : actMethod === "card" ? "CARD" : (actMethod === "paid_online" || actMethod === "online") ? "ONLINE"
     : actMethod === "split" ? "SPLIT" : actMethod ? actMethod.toUpperCase() : "";
@@ -2063,8 +2100,11 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
                   <td style={{ padding: "6px 6px", textAlign: "right" }}>₹{w.coverUsed.toLocaleString()}</td>
                   <td style={{ padding: "6px 6px", textAlign: "right", color: w.coverBalance > 0 ? GREEN : "#ccc", fontWeight: 800 }}>₹{w.coverBalance.toLocaleString()}</td>
                   <td style={{ padding: "6px 6px", fontSize: 10, textTransform: "uppercase" }}>{w.paymentMethod || "—"}</td>
-                  <td style={{ padding: "6px 6px", textAlign: "center", color: w.walletBillPrints > 1 ? RED : "#666", fontWeight: w.walletBillPrints > 1 ? 900 : 400 }}>
-                    {w.walletBillPrints || 0}{w.walletBillPrints > 1 ? " ⚠" : ""}
+                  {/* 🆕 2026-07-07 (Khushi) — NO duplicate warning here: bar wallet
+                      bills are CASH & CARRY, one bill prints per ROUND, so 2+ prints
+                      is NORMAL (unlike table bills, where >1 print is a red flag). */}
+                  <td style={{ padding: "6px 6px", textAlign: "center", color: "#666" }}>
+                    {w.walletBillPrints || 0}
                   </td>
                   <td style={{ padding: "6px 6px", textAlign: "right", color: w.billTotal > 0 ? GOLD : "#ccc", fontWeight: 800 }}
                       title={w.billTotal > 0 ? `Subtotal ₹${w.billSubtotal.toLocaleString()} · Disc ₹${w.billDiscount.toLocaleString()} · SC ₹${w.billServiceCharge.toLocaleString()} · Tax ₹${w.billTax.toLocaleString()}${w.billNumber ? ` · ${w.billNumber}` : ""}` : "No bill printed"}>

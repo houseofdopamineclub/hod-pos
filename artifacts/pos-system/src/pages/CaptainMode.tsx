@@ -138,7 +138,7 @@ async function resolveTableInvoiceNumber(
   // pre-read + counter txn + record txn — on slow venue wifi it often lost and
   // the paper fell back to the legacy ref series (HODENT-1 / WALKIN-…-1), which
   // is exactly the "different sequences" Khushi flagged. Now even if the record
-  // txn is slow, the paper still carries the sequential HOD/FY/NNNNN number and
+  // txn is slow, the paper still carries the sequential HODfyNNN number (e.g. HOD2627001) and
   // the still-running record txn stamps the SAME serial on the doc when it lands.
   let allocated = "";
   try {

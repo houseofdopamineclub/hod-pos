@@ -106,6 +106,15 @@ export interface HodCover {
   coverUsed: number;
   coverPaid?: number;
   topUpTotal?: number;
+  /** 🆕 2026-07-07 (Khushi) — DIRECT overage payment collected at the bar but
+   *  NOT loaded into the wallet. When a bill exceeds the balance, the deficit
+   *  is collected as a direct payment (cash/card/upi) held here until the very
+   *  next activation consumes it (never credited to coverBalance/topUpTotal —
+   *  Khushi: "that 200 should NEVER load into his wallet"). */
+  pendingDirect?: { amount: number; tenders: Array<{ method: string; amount: number }>; at: string; by: string } | null;
+  /** Lifetime total of DIRECT payments consumed by bills on this cover.
+   *  Reduced when a bill with a direct portion is voided. */
+  directPaidTotal?: number;
   paymentMethod?: string;
   checkedIn?: boolean;
   actualArrivalTime?: string;
@@ -357,6 +366,11 @@ export interface HodTabRound {
    *  the cover-level billScOn/billDiscountPct (byte-identical old behaviour). */
   scOn?: boolean;
   discountPct?: number;
+  /** 🆕 2026-07-07 (Khushi) — portion of `roundTotal` paid DIRECTLY (cash/card/
+   *  upi bill-overage collection) instead of from the wallet. The wallet was
+   *  debited only `roundTotal − directPaid`. Void logic refunds the wallet the
+   *  wallet part only; the direct part is returned physically by the cashier. */
+  directPaid?: number;
 }
 
 export interface HodTransaction {
@@ -1944,6 +1958,42 @@ export async function rechargeCover(
   return { newBalance: currentBalance + amount, tx };
 }
 
+/** 🆕 2026-07-07 (Khushi) — DIRECT overage collection. When a bill exceeds the
+ *  wallet balance, the deficit is collected as a DIRECT payment that NEVER
+ *  enters the wallet (no coverBalance / coverActivated / topUpTotal change).
+ *  The money is parked on `pendingDirect` and consumed atomically by the very
+ *  next `activateCoverOrder` (which debits the wallet only the remainder).
+ *  If a pendingDirect already exists (rare: collect succeeded but send failed,
+ *  then bartender collects again), amounts/tenders are MERGED, never lost. */
+export async function recordPendingDirectPayment(
+  coverId: string,
+  amount: number,
+  tenders: Array<{ method: string; amount: number }>,
+  staffName: string,
+): Promise<{ pendingDirectTotal: number }> {
+  if (!(amount > 0)) throw new Error("Direct amount must be > 0");
+  const ref = doc(db, COVERS_COL, coverId);
+  const at = new Date().toISOString();
+  return await withTxnTimeout(runTransaction(db, async (txn) => {
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error("Cover not found");
+    const fd = snap.data();
+    const prev = (fd.pendingDirect || null) as HodCover["pendingDirect"];
+    const merged = {
+      amount: Math.round(((prev?.amount || 0) + amount) * 100) / 100,
+      tenders: [...(prev?.tenders || []), ...tenders.map((t) => ({ method: String(t.method || "cash"), amount: Number(t.amount) || 0 }))],
+      at, by: staffName,
+    };
+    txn.update(ref, {
+      pendingDirect: merged,
+      // Audit trail only — `direct_pending` is deliberately NOT a `_topup` type,
+      // so every wallet/tender aggregation keeps ignoring it (not wallet money).
+      transactions: arrayUnion({ type: "direct_pending", amount, note: `Direct overage collected (${tenders.map((t) => `${t.method} ₹${t.amount}`).join(" + ")})`, timestamp: at, staff: staffName }),
+    });
+    return { pendingDirectTotal: merged.amount };
+  }));
+}
+
 /**
  * Edit the items in the customer's PREPARING tabRound on the cover doc.
  * Used by BarMode when an item is out of stock or the bartender needs to adjust qty
@@ -2013,8 +2063,17 @@ export async function activateCoverOrder(
     if (!freshSnap.exists()) throw new Error("Cover not found");
     const fd = freshSnap.data();
     const freshBal = fd.coverBalance || 0;
-    const freshNewBal = freshBal - total;
-    if (freshNewBal < 0) throw new Error(`Insufficient balance (₹${freshBal} available, ₹${total} needed)`);
+    // 🆕 2026-07-07 (Khushi) — consume any pending DIRECT overage payment.
+    // The wallet is debited ONLY the remainder (total − direct); the direct
+    // part never touched the wallet. Direct is capped at the bill total; any
+    // excess (rare — cart shrank after collect) STAYS pending for the next
+    // bill rather than being silently converted to wallet money.
+    const pd = (fd.pendingDirect || null) as { amount?: number; tenders?: Array<{ method: string; amount: number }> } | null;
+    const pdAmount = Math.max(0, Number(pd?.amount) || 0);
+    const directUse = Math.min(pdAmount, total);
+    const walletDebit = Math.round((total - directUse) * 100) / 100;
+    const freshNewBal = freshBal - walletDebit;
+    if (freshNewBal < 0) throw new Error(`Insufficient balance (₹${freshBal} available, ₹${walletDebit} needed)`);
 
     const lastAct = fd.lastActivatedAt ? new Date(fd.lastActivatedAt).getTime() : 0;
     if (Date.now() - lastAct < 30000) {
@@ -2050,7 +2109,7 @@ export async function activateCoverOrder(
           consumedFirst = true;
           updRounds.push({ ...r, status: "activated" as const, activatedBy: staffName, activatedAt: now,
             items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}), ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}) })), roundTotal: total,
-            scOn: roundScOn, discountPct: roundDiscPct, ...(roundNoteClean ? { note: roundNoteClean } : {}) });
+            scOn: roundScOn, discountPct: roundDiscPct, ...(directUse > 0 ? { directPaid: directUse } : {}), ...(roundNoteClean ? { note: roundNoteClean } : {}) });
         } else {
           updRounds.push(r);
         }
@@ -2071,15 +2130,54 @@ export async function activateCoverOrder(
           // "bar" is what _isBarRoundSource matches, so this round now survives.
           source: "bartender_bar",
           scOn: roundScOn, discountPct: roundDiscPct,
+          ...(directUse > 0 ? { directPaid: directUse } : {}),
           ...(roundNoteClean ? { note: roundNoteClean } : {}),
         },
       ];
     }
 
+    // 🆕 2026-07-07 (Khushi) — write per-tender DIRECT transactions so Reports
+    // can show the overage in its REAL tender column (`${method}_direct` /
+    // `split_direct` — deliberately NOT `_topup`, so wallet-money aggregations
+    // keep ignoring them). If the collect exceeded the bill (cart shrank),
+    // tenders are consumed in order and the remainder STAYS on pendingDirect.
+    const directTxs: HodTransaction[] = [];
+    let pendingAfter: HodCover["pendingDirect"] = null;
+    if (directUse > 0 && pd) {
+      let toConsume = directUse;
+      const consumed: Array<{ method: string; amount: number }> = [];
+      const leftover: Array<{ method: string; amount: number }> = [];
+      for (const t of pd.tenders || []) {
+        const a = Math.max(0, Number(t.amount) || 0);
+        const take = Math.min(a, toConsume);
+        if (take > 0) consumed.push({ method: String(t.method || "cash"), amount: take });
+        if (a - take > 0) leftover.push({ method: String(t.method || "cash"), amount: a - take });
+        toConsume -= take;
+      }
+      // Tender list can under-cover the recorded amount (defensive) — dump the
+      // residue as cash so the txns always sum to directUse.
+      if (toConsume > 0.005) consumed.push({ method: "cash", amount: Math.round(toConsume * 100) / 100 });
+      const byMethod: Record<string, number> = {};
+      for (const c of consumed) byMethod[c.method] = (byMethod[c.method] || 0) + c.amount;
+      const methods = Object.keys(byMethod);
+      if (methods.length === 1) {
+        directTxs.push({ type: `${methods[0]}_direct`, amount: directUse, note: `Direct payment on bill (no wallet)`, timestamp: now, staff: staffName });
+      } else if (methods.length > 1) {
+        directTxs.push({ type: "split_direct", amount: directUse, note: `Direct payment on bill (no wallet)`, timestamp: now, staff: staffName,
+          split: { cash: Math.round((byMethod.cash || 0) * 100) / 100, upi: Math.round((byMethod.upi || 0) * 100) / 100, card: Math.round((byMethod.card || 0) * 100) / 100 } });
+      }
+      const remainder = Math.round((pdAmount - directUse) * 100) / 100;
+      pendingAfter = remainder > 0 ? { amount: remainder, tenders: leftover, at: now, by: staffName } : null;
+    } else if (pd) {
+      pendingAfter = pd as HodCover["pendingDirect"]; // untouched (directUse 0 can't happen with total>0, defensive)
+    }
+
     txn.update(ref, {
-      coverBalance: freshNewBal, coverUsed: (fd.coverUsed || 0) + total, pendingOrder: null,
+      coverBalance: freshNewBal, coverUsed: (fd.coverUsed || 0) + walletDebit, pendingOrder: null,
       lastActivatedAt: now, lastActivatedBy: staffName,
-      transactions: arrayUnion(tx), tabRounds: updRounds,
+      ...(directUse > 0 ? { directPaidTotal: (Number(fd.directPaidTotal) || 0) + directUse } : {}),
+      pendingDirect: pendingAfter,
+      transactions: arrayUnion(tx, ...directTxs), tabRounds: updRounds,
       // 🆕 2026-05-25 (Khushi READ-COST FIX) — Clear the incoming-order
       // flag so the BarMode dashboard tile (subscribeIncomingCustomerOrders)
       // auto-dismisses without re-reading every cover. See helper below.
@@ -3668,11 +3766,19 @@ export async function voidWalletBill(
     // discard separately). 'voided' rounds were already refunded — skip.
     const targetIdxs: number[] = [];
     let refund = 0;
+    // 🆕 2026-07-07 (Khushi) — DIRECT-paid portion never entered the wallet, so
+    // it must NEVER be refunded INTO the wallet. The wallet gets back only
+    // (roundTotal − directPaid); the direct part is handed back physically by
+    // the cashier (tracked via the `void-direct-refund` txn below).
+    let directRefund = 0;
     rounds.forEach((rd, i) => {
       if (!rd) return;
       if (rd.status === "activated" || rd.status === "served") {
         targetIdxs.push(i);
-        refund += Number(rd.roundTotal || 0);
+        const rTotal = Number(rd.roundTotal || 0);
+        const rDirect = Math.min(Math.max(0, Number((rd as { directPaid?: number }).directPaid || 0)), rTotal);
+        refund += rTotal - rDirect;
+        directRefund += rDirect;
       }
     });
     if (targetIdxs.length === 0) throw new Error("No activated rounds to void");
@@ -3686,22 +3792,31 @@ export async function voidWalletBill(
       rounds[i] = { ...rd, status: "voided" as unknown as HodTabRound["status"], voidLog: log } as unknown as HodTabRound;
     });
     refundedAmount = Math.round(refund * 100) / 100;
+    const directRefundR = Math.round(directRefund * 100) / 100;
+    const fullBillTotal = Math.round((refundedAmount + directRefundR) * 100) / 100;
     const oldBal = Number(data.coverBalance || 0);
     const oldUsed = Number(data.coverUsed || 0);
     newBalance = Math.round((oldBal + refundedAmount) * 100) / 100;
     voidedRounds = targetIdxs.map((i) => rounds[i]);
+    const voidTxs: object[] = [{ type: "void-refund", amount: refundedAmount, by: entry.by, reason: entry.reason, at }];
+    if (directRefundR > 0) {
+      // Audit the direct part separately — cashier hands this back physically;
+      // it never re-enters the wallet. Reports subtract it from direct totals.
+      voidTxs.push({ type: "void-direct-refund", amount: directRefundR, by: entry.by, reason: entry.reason, at });
+    }
     tx.update(ref, {
       tabRounds: rounds,
       coverBalance: newBalance,
       coverUsed: Math.max(0, Math.round((oldUsed - refundedAmount) * 100) / 100),
+      ...(directRefundR > 0 ? { directPaidTotal: Math.max(0, Math.round(((Number(data.directPaidTotal) || 0) - directRefundR) * 100) / 100) } : {}),
       billVoided: true,
       billVoidedAt: at,
       billVoidedBy: entry.by,
       billVoidReason: entry.reason,
       billVoidNotes: entry.notes || "",
-      voidedBillTotal: refundedAmount,
-      voidLog: arrayUnion({ at, kind: "bill-void", valueLost: refundedAmount, by: entry.by, reason: entry.reason, notes: entry.notes || "", customerName: data.name || "", customerPhone: data.phone || "" }),
-      transactions: arrayUnion({ type: "void-refund", amount: refundedAmount, by: entry.by, reason: entry.reason, at }),
+      voidedBillTotal: fullBillTotal,
+      voidLog: arrayUnion({ at, kind: "bill-void", valueLost: fullBillTotal, by: entry.by, reason: entry.reason, notes: entry.notes || "", customerName: data.name || "", customerPhone: data.phone || "" }),
+      transactions: arrayUnion(...voidTxs),
     });
   });
   // Best-effort customer notification (mirror voidBill's Anti-Fraud #A3 path).
@@ -4529,7 +4644,6 @@ export function financialYearOf(ymd: string): string {
 export async function allocateInvoiceNumber(): Promise<string> {
   try {
     const fy = financialYearOf(getOperationalNightStr());
-    const fyKey = `fy_${fy.replace(/-/g, "_")}`;
     // 🆕 2026-06-28 — the counter lives in posCounters/invoiceCounter (NOT a new
     // posConfig collection). posCounters is ALREADY a live, writable rule (it
     // backs the walk-in number counter), so the sequential GST invoice serial
@@ -4545,18 +4659,31 @@ export async function allocateInvoiceNumber(): Promise<string> {
     // if `fy_<fy>` is ever reset to a lower value (migration / manual edit), the
     // high-water mark floors the next serial above every number ever issued —
     // numbers stay unique and continue from where they left off.
-    const hwKey = `hw_${fy.replace(/-/g, "_")}`;
+    // (legacy `fy_<fy>` / `hw_<fy>` counter fields are no longer read or bumped)
+    // 🆕 2026-07-07 (Khushi) — COMPACT serial format `HOD2627001` (HOD + FY
+    // "2026-27" → "2627" + running number, min 3 digits). Khushi explicitly
+    // chose to RESTART the count at 001 for the new format, so the compact
+    // series uses its OWN counter fields (`fyc_`/`hwc_`) — the legacy
+    // `fy_`/`hw_` fields are left untouched (old HOD/2026-27/NNNNN numbers
+    // stay unique in their own series; the format itself distinguishes them).
+    // Same monotonic high-water guard as before: the series can never go
+    // backwards or repeat within a financial year. ONE sequence for
+    // EVERYTHING — bar wallet bills, walk-ins AND captain table bills all
+    // allocate from here.
+    const fycKey = `fyc_${fy.replace(/-/g, "_")}`;
+    const hwcKey = `hwc_${fy.replace(/-/g, "_")}`;
     const nextSeq = await runTransaction(db, async (txn) => {
       const cSnap = await txn.get(counterRef);
       const cData = cSnap.exists() ? cSnap.data() : {};
       const safeNum = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
-      const prevSeq = safeNum(cData[fyKey]);
-      const prevHw = safeNum(cData[hwKey]);
+      const prevSeq = safeNum(cData[fycKey]);
+      const prevHw = safeNum(cData[hwcKey]);
       const seq = Math.max(prevSeq, prevHw) + 1;
-      txn.set(counterRef, { [fyKey]: seq, [hwKey]: seq }, { merge: true });
+      txn.set(counterRef, { [fycKey]: seq, [hwcKey]: seq }, { merge: true });
       return seq;
     });
-    return `HOD/${fy}/${String(nextSeq).padStart(5, "0")}`;
+    const fyCompact = fy.slice(2, 4) + fy.slice(5, 7); // "2026-27" → "2627"
+    return `HOD${fyCompact}${String(nextSeq).padStart(3, "0")}`;
   } catch (e) {
     const err = e as { code?: string; message?: string };
     console.warn("[invoice] allocate failed", err?.code, err?.message);

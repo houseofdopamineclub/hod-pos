@@ -4,7 +4,7 @@ import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
-  sha256, searchCovers, searchBookingsAndGuestlist, subscribeToCover, rechargeCover, activateCoverOrder, parkBarOrder, subscribeBarParkedCovers, healBarParkedFlag,
+  sha256, searchCovers, searchBookingsAndGuestlist, subscribeToCover, rechargeCover, recordPendingDirectPayment, activateCoverOrder, parkBarOrder, subscribeBarParkedCovers, healBarParkedFlag,
   logBarSession, printKOT, printBill, recordWalletBillPrint, runBillBookkeepingBg, voidWalletBill, voidWalletRound, printBillVoid, printKOTVoid,
   recordPendingPaymentScreenshot,
   getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, allocateInvoiceNumber,
@@ -735,7 +735,11 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   const recentAct = sessionStorage.getItem(cooldownKey);
   const blocked = !!(recentAct && Date.now() - new Date(recentAct).getTime() < 30000);
 
-  const canActivate = !blocked && !isExpired && bal > 0 && (activeTotal === 0 || activeTotal <= bal) && hasItems;
+  // 🆕 2026-07-07 (Khushi) — DIRECT overage collected but not yet consumed by a
+  // send (e.g. COLLECT succeeded, send failed). Counts as spendable for THIS
+  // bill only — never wallet money.
+  const pendingDirectAmt = Math.max(0, Number((cv as unknown as { pendingDirect?: { amount?: number } }).pendingDirect?.amount) || 0);
+  const canActivate = !blocked && !isExpired && (bal + pendingDirectAmt) > 0 && (activeTotal === 0 || activeTotal <= bal + pendingDirectAmt) && hasItems;
 
   // ════════════════════════════════════════════════════════════════════
   // V4 2026-05-11 — RAZORPAY WEBHOOK TICK GATE (Khushi anti-fraud feature)
@@ -877,7 +881,9 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   // and standardises the recharge to the round-up nearest ₹50 so customer
   // doesn't end with awkward ₹3 leftover. Only auto-fills when bartender
   // hasn't typed in the field yet — never stomp on their input.
-  const deficit = hasItems && activeTotal > bal ? Math.max(0, activeTotal - bal) : 0;
+  // 🆕 2026-07-07 (Khushi) — subtract any already-collected pendingDirect so a
+  // send-fail retry never asks the customer to pay the same overage twice.
+  const deficit = hasItems && activeTotal > bal + pendingDirectAmt ? Math.max(0, activeTotal - bal - pendingDirectAmt) : 0;
   // 2026-05-11 (Khushi) — pre-fill MUST equal the EXACT shortfall.
   // Customers refuse to pay even ₹10 extra. No round-up to ₹50.
   const suggestedRecharge = deficit > 0 ? Math.ceil(deficit) : 0;
@@ -995,7 +1001,12 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     // on an already-discounted bill). After the collect posts we SEND the order in the
     // same tap (doActivate prints KOT+BILL). Net wallet: ₹0 → +bill → −bill → ₹0.
     const walkin = isWalkinCover;
-    if (walkin) {
+    // 🆕 2026-07-07 (Khushi) — DIRECT overage rule: any bill amount BEYOND the
+    // wallet balance is collected as a DIRECT payment that NEVER loads into the
+    // wallet (walk-ins: the whole bill is direct; covers: just the shortfall).
+    // Both cases auto-SEND right after collecting, so preflight the gates.
+    const willAutoSend = walkin || (hasItems && deficit > 0);
+    if (willAutoSend) {
       // PREFLIGHT the gates BEFORE charging — never collect money if the order can't be
       // sent right after (the 30s activate cooldown / webhook-tick gate would make the
       // immediately-following doActivate throw, leaving cash collected with no round).
@@ -1069,13 +1080,49 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       // preserved per-transaction (a later recharge with a different % can never
       // rewrite its history). `amt` is the NET; gross = the pre-discount figure
       // (the bartender's typed gross when available, else derived from net+%).
-      const rcGross = barDiscPct > 0
-        ? ((!walkin && rcAmtTouched && rcBaseAmt > amt) ? Math.round(rcBaseAmt) : Math.round(amt / (1 - barDiscPct / 100)))
-        : amt;
-      const { newBalance: newBal, tx: rcTx } = await rechargeCover(
-        cover.id, amt, rcMethod, staffName, splitArg, bal,
-        { discountPct: barDiscPct, grossAmount: rcGross },
-      );
+      // 🆕 2026-07-07 (Khushi) — split the collected amount into a DIRECT part
+      // (bill overage — never enters the wallet) and a WALLET part (genuine
+      // top-up beyond the shortfall). Walk-ins are 100% direct. Tenders are
+      // consumed in entry order: direct first, remainder to the wallet.
+      const directAmt = walkin ? amt : (deficit > 0 ? Math.min(amt, deficit) : 0);
+      const walletAmt = amt - directAmt;
+      const collectTenders: Array<{ method: string; amount: number }> = [];
+      if (rcMethod === "split" && splitArg) {
+        if (splitArg.cash) collectTenders.push({ method: "cash", amount: splitArg.cash });
+        if (splitArg.upi) collectTenders.push({ method: "upi", amount: splitArg.upi });
+        if (splitArg.card) collectTenders.push({ method: "card", amount: splitArg.card });
+      } else {
+        collectTenders.push({ method: rcMethod, amount: amt });
+      }
+      const directTenders: Array<{ method: string; amount: number }> = [];
+      const walletTenders: Array<{ method: string; amount: number }> = [];
+      let remDirect = directAmt;
+      for (const t of collectTenders) {
+        const take = Math.min(t.amount, remDirect);
+        if (take > 0) directTenders.push({ method: t.method, amount: take });
+        if (t.amount - take > 0) walletTenders.push({ method: t.method, amount: t.amount - take });
+        remDirect -= take;
+      }
+      if (directAmt > 0) {
+        await recordPendingDirectPayment(cover.id, directAmt, directTenders, staffName);
+      }
+      let newBal = bal;
+      let rcTx: HodTransaction | null = null;
+      if (walletAmt > 0) {
+        const rcGross = barDiscPct > 0
+          ? ((!walkin && rcAmtTouched && rcBaseAmt > amt && directAmt === 0) ? Math.round(rcBaseAmt) : Math.round(walletAmt / (1 - barDiscPct / 100)))
+          : walletAmt;
+        const wMethod = (walletTenders.length > 1 ? "split" : (walletTenders[0]?.method || rcMethod)) as typeof rcMethod;
+        const wSplit = walletTenders.length > 1
+          ? walletTenders.reduce((s, t) => { (s as Record<string, number>)[t.method] = ((s as Record<string, number>)[t.method] || 0) + t.amount; return s; }, {} as { cash?: number; upi?: number; card?: number })
+          : undefined;
+        const res = await rechargeCover(
+          cover.id, walletAmt, wMethod, staffName, wSplit, bal,
+          { discountPct: barDiscPct, grossAmount: rcGross },
+        );
+        newBal = res.newBalance;
+        rcTx = res.tx;
+      }
       // 🆕 2026-06-03 v3.217 (Khushi BUG) — COMPLETE optimistic update. Previously we
       // only patched coverBalance; the transactions array waited on the realtime
       // listener (which stalls on venue wifi). The "AWAIT TICK" gate reads
@@ -1087,17 +1134,21 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         const prevTxs = (prev as unknown as { transactions?: HodTransaction[] }).transactions || [];
         // Idempotent: if the realtime listener already delivered this exact tx
         // (same timestamp + type + amount), don't append a duplicate.
-        const already = prevTxs.some(
-          (t) => t && t.timestamp === rcTx.timestamp && t.type === rcTx.type && t.amount === rcTx.amount,
+        const already = !rcTx || prevTxs.some(
+          (t) => t && rcTx && t.timestamp === rcTx.timestamp && t.type === rcTx.type && t.amount === rcTx.amount,
         );
-        const nextTxs = already ? prevTxs : [...prevTxs, rcTx];
+        const nextTxs = already || !rcTx ? prevTxs : [...prevTxs, rcTx];
         // 🆕 2026-06-05 v3.222 — `newBal` is the OPTIMISTIC balance (our local
         // balance + amount). If the live listener already delivered a FRESHER
         // value (e.g. another tablet recharged this cover first), don't stomp it
         // with a stale-lower number — take the max. The next snapshot carries the
         // authoritative server total either way (increment keeps it correct).
         const prevBal = (prev as unknown as { coverBalance?: number }).coverBalance || 0;
-        return { ...prev, coverBalance: Math.max(prevBal, newBal), transactions: nextTxs } as typeof prev;
+        // 🆕 2026-07-07 — optimistic pendingDirect so the CTA math (canActivate,
+        // deficit) is right immediately, before the listener catches up.
+        const prevPd = Math.max(0, Number((prev as unknown as { pendingDirect?: { amount?: number } }).pendingDirect?.amount) || 0);
+        return { ...prev, coverBalance: Math.max(prevBal, newBal), transactions: nextTxs,
+          ...(directAmt > 0 ? { pendingDirect: { amount: prevPd + directAmt, tenders: directTenders, at: new Date().toISOString(), by: staffName } } : {}) } as typeof prev;
       });
       setLastRcAmt(amt);
       setLastRcTime(Date.now());
@@ -1112,30 +1163,22 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       // popover BEFORE showing the green popup, otherwise the yellow panel
       // visibly stays behind/around the popup and confuses the bartender.
       setRechargeOpen(false);
-      if (walkin) {
+      if (willAutoSend) {
         // 🆕 2026-07-04 (Khushi) — capture the tender(s) JUST collected so the
-        // walk-in chit prints "Paid by CASH/CARD/UPI". Built from rcMethod +
-        // splitArg (the validated split parts), NOT the rcSplit UI state which
-        // was already cleared above. Stashed in a ref so a send-fail RETRY (the
-        // green PRINT KOT+BILL CTA) reprints the same lines. Sums to `amt`.
-        const collectTenders: Array<{ method: string; amount: number }> = [];
-        if (rcMethod === "split" && splitArg) {
-          if (splitArg.cash) collectTenders.push({ method: "cash", amount: splitArg.cash });
-          if (splitArg.upi) collectTenders.push({ method: "upi", amount: splitArg.upi });
-          if (splitArg.card) collectTenders.push({ method: "card", amount: splitArg.card });
-        } else {
-          collectTenders.push({ method: rcMethod, amount: amt });
-        }
+        // chit prints "Paid by CASH/CARD/UPI". Stashed in a ref so a send-fail
+        // RETRY (the green PRINT KOT+BILL CTA) reprints the same lines.
+        // 🆕 2026-07-07 — now also fires for COVER deficit collects (direct
+        // overage), not just walk-ins. collectTenders was built above.
         pendingWalkInTendersRef.current = collectTenders.length ? collectTenders : null;
-        // 🆕 v3.275 — collected → SEND the order + print KOT+BILL in the same tap. The
-        // cover is now credited (newBal), so the server activate txn passes; pass
-        // balanceOverride so the stale client-side `bal` closure (still 0 this render)
-        // doesn't trip doActivate's guard — the server re-reads the REAL balance.
+        // 🆕 v3.275 — collected → SEND the order + print KOT+BILL in the same tap.
+        // Pass balanceOverride (wallet part only — direct money is NOT wallet) plus
+        // the just-recorded pendingDirect amount so the stale `bal`/`cv` closures
+        // don't trip doActivate's guard — the server re-reads the REAL numbers.
         // doActivate SWALLOWS its own errors (never throws), so we read its explicit
-        // boolean: false ⇒ money was collected but the SEND failed. The cover is
-        // already credited, so the normal green PRINT KOT+BILL CTA will send this
-        // exact order — warn the bartender NOT to collect again.
-        const sent = await doActivate(true, newBal, collectTenders.length ? collectTenders : undefined);
+        // boolean: false ⇒ money was collected but the SEND failed. The pendingDirect
+        // is persisted server-side, so the normal green PRINT KOT+BILL CTA will send
+        // this exact order — warn the bartender NOT to collect again.
+        const sent = await doActivate(true, newBal, collectTenders.length ? collectTenders : undefined, directAmt > 0 ? pendingDirectAmt + directAmt : undefined);
         if (!sent) {
           showToast(`✅ ₹${amt.toLocaleString("en-IN")} COLLECTED — tap PRINT KOT+BILL to send. DO NOT charge again.`);
         }
@@ -1235,7 +1278,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       // 🆕 2026-07-03 (Khushi — ONE bill series). Allocate the serial FIRST in
       // its own fast single-doc txn, then record with it pre-supplied. Even if
       // the record txn is slow (venue wifi), the paper still carries the
-      // sequential HOD/FY/NNNNN number instead of falling back to the legacy
+      // sequential HODfyNNN number (e.g. HOD2627001) instead of falling back to the legacy
       // ref series (HODENT-N / WALKIN-…-N) — the in-flight txn stamps the SAME
       // serial on the cover when it lands, so paper === doc.
       let allocated = "";
@@ -1309,7 +1352,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     }
   };
 
-  const doActivate = async (alsoBill: boolean = false, balanceOverride?: number, tendersOverride?: Array<{ method: string; amount: number }>) => {
+  const doActivate = async (alsoBill: boolean = false, balanceOverride?: number, tendersOverride?: Array<{ method: string; amount: number }>, pendingDirectOverride?: number) => {
     const allItems: HodOrderItem[] = [];
     // Carry tax class `t` end-to-end so wallet debit matches what the customer was shown.
     preOrderItems.forEach((it) => allItems.push({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc, v: it.v }));
@@ -1337,7 +1380,12 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     // activateCoverOrder transaction independently re-reads the REAL cover balance, so a
     // wrong/forged override can never let an order through unpaid.
     const effBal = (balanceOverride != null) ? balanceOverride : bal;
-    if (total > effBal) { showToast("Insufficient balance. Recharge first."); return false; }
+    // 🆕 2026-07-07 (Khushi) — a DIRECT overage payment (pendingDirect) counts
+    // toward this bill without ever entering the wallet. The COLLECT-&-SEND
+    // path passes the just-recorded amount via pendingDirectOverride (the cv
+    // closure is stale that render); otherwise read the live cover state.
+    const effPending = (pendingDirectOverride != null) ? pendingDirectOverride : pendingDirectAmt;
+    if (total > effBal + effPending) { showToast("Insufficient balance. Recharge first."); return false; }
 
     // V4 2026-05-11 — webhook tick gate. If a recent online recharge has not
     // yet been server-verified AND we're inside the 60-sec block window,
@@ -1397,7 +1445,10 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       setCv((prev) => ({
         ...prev,
         coverBalance: result.newBalance,
-        coverUsed: (prev.coverUsed || 0) + total,
+        // 🆕 2026-07-07 — the wallet was debited only (total − direct part);
+        // pendingDirect is consumed server-side by activateCoverOrder.
+        coverUsed: (prev.coverUsed || 0) + Math.max(0, total - Math.min(effPending, total)),
+        pendingDirect: null,
         tabRounds: result.updatedRounds,
         lastActivatedAt: new Date().toISOString(),
         lastActivatedBy: staffName,
@@ -1506,9 +1557,11 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
           // Rs.X" at the bottom. Scoped to walk-ins so a normal wallet cash-&-
           // carry bill (settled from pre-loaded balance) is never mislabelled.
           // Fail-open: no tender → the chit simply omits the line.
-          const walkInTenders = isWalkinCover
-            ? (tendersOverride && tendersOverride.length ? tendersOverride : (pendingWalkInTendersRef.current || undefined))
-            : undefined;
+          // 🆕 2026-07-07 — also print the tender line for COVER bills that had a
+          // direct overage collect (tendersOverride is passed by that path too).
+          const walkInTenders = (tendersOverride && tendersOverride.length)
+            ? tendersOverride
+            : (isWalkinCover ? (pendingWalkInTendersRef.current || undefined) : undefined);
           const okB = await printBill({
             tableId: cv.tableId || cv.ref || "WALLET",
             floorLabel: cv.floorLabel || "Wallet",
@@ -1556,10 +1609,14 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             sessionStorage.setItem(cooldownKey, new Date().toISOString());
             setCart({});
             // Same local-state sync as the primary path above (fixes ₹0 / Guest flash).
+            // 🆕 2026-07-07 — mirror the primary path's direct-payment math:
+            // wallet was debited only for (total − direct part), pendingDirect
+            // was consumed server-side by activateCoverOrder.
             setCv((prev) => ({
               ...prev,
               coverBalance: result.newBalance,
-              coverUsed: (prev.coverUsed || 0) + total,
+              coverUsed: (prev.coverUsed || 0) + Math.max(0, total - Math.min(effPending, total)),
+              pendingDirect: null,
               tabRounds: result.updatedRounds,
               lastActivatedAt: new Date().toISOString(),
               lastActivatedBy: staffName,
@@ -2208,13 +2265,17 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         const billVoided = !!(cv as unknown as { billVoided?: boolean }).billVoided;
         const refundAmtIfVoid = billableRounds.reduce((s, r) => s + Number(r.roundTotal || 0), 0);
         const canActivateNew = hasItems && canActivateFinal && !actBusy;
-        const canPrintBillOnly = !hasItems && billableRounds.length > 0 && !billBusy && !hasPreparing;
-        const over = activeTotal > bal;
-        const zero = bal <= 0;
+        // 🆕 2026-07-07 (Khushi "GO") — "PRINT BILL CHIT" mode REMOVED from the
+        // main CTA. KOT+BILL is the ONLY bill; reprints go through the grid's
+        // DUPLICATE button. (canPrintBillOnly deleted — no bill-only path.)
+        // Spendable = wallet balance + any already-collected direct overage.
+        const spendableCta = bal + pendingDirectAmt;
+        const over = activeTotal > spendableCta;
+        const zero = spendableCta <= 0;
         // 🆕 2026-06-13 v3.275 (Khushi) — WALK-INS: a deficit shows a SINGLE "💳 COLLECT
         // ₹X" button (the middle action) that opens the familiar payment page; the top
         // PRINT KOT+BILL CTA is NOT duplicated as a second collect button.
-        const canPrintKotBill = canActivateNew || canPrintBillOnly;
+        const canPrintKotBill = canActivateNew;
         const canReprint = printedCount > 0 && !reprintBusy && !billBusy;
         const canVoid = printedCount > 0 && !billVoided && refundAmtIfVoid > 0;
         const rechargePulseRed = over || zero;
@@ -2222,21 +2283,20 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         const rechargeBorder = rechargePulseRed ? "2px solid #000" : "2px solid #000";
         const rechargeColor = rechargePulseRed ? "#fff" : "#000";
         const rechargeAnim = rechargePulseRed ? "hodPulseRed 1.2s infinite" : "none";
-        const rechargeLabel = over ? `➕ RECHARGE ₹${activeTotal - bal}` : zero ? "➕ RECHARGE NOW" : "➕ RECHARGE";
-        // PRINT KOT+BILL label — bill-only path always safe (no activation gate).
+        // 🆕 2026-07-07 (Khushi "GO") — overage is COLLECTED direct (cash/card/
+        // upi, never loaded into the wallet), so the button says COLLECT.
+        const rechargeLabel = over ? `💳 COLLECT ₹${(activeTotal - spendableCta).toLocaleString("en-IN")}` : zero ? "➕ RECHARGE NOW" : "➕ RECHARGE";
         let kotLabel: string;
         if (actBusy) kotLabel = "PRINTING…";
         else if (billBusy) kotLabel = "BILLING…";
-        else if (canPrintBillOnly) kotLabel = "🖨 PRINT BILL CHIT";
         else if (blocked) kotLabel = "✅ PRINTED — RESCAN";
         else if (tickGateBlocked) kotLabel = `⏳ AWAIT TICK · ${Math.max(0, Math.ceil((PENDING_TICK_FAIL_OPEN_MS - pendingTickAgeMs) / 1000))}s`;
         else if (canActivateNew) kotLabel = `🖨 PRINT KOT+BILL · ₹${activeTotal.toLocaleString("en-IN")}`;
-        else if (over) kotLabel = `❌ RECHARGE ₹${activeTotal - bal}`;
-        else if (!hasItems && !billableRounds.length) kotLabel = "ADD ORDER FIRST";
+        else if (over && hasItems) kotLabel = `❌ COLLECT ₹${(activeTotal - spendableCta).toLocaleString("en-IN")}`;
+        else if (!hasItems) kotLabel = "ADD ORDER FIRST";
         else kotLabel = "NO BALANCE";
         const onKotBillTap = () => {
           if (canActivateNew) { doActivate(true); return; }
-          if (canPrintBillOnly) { handleThermalBill(); return; }
         };
         // Green when ready to activate fresh KOT+BILL; gold when print-bill-only path active.
         const kotIsGreen = canActivateNew;
@@ -2344,7 +2404,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                   color: isWalkinCover ? (over ? "#fff" : "#6B6B6B") : rechargeColor,
                   animation: isWalkinCover ? "none" : rechargeAnim,
                   boxShadow: "none"}}>
-                {isWalkinCover ? (over ? `💳 COLLECT ₹${(activeTotal - bal).toLocaleString("en-IN")}` : "💳 COLLECT") : rechargeLabel}
+                {isWalkinCover ? (over ? `💳 COLLECT ₹${(activeTotal - spendableCta).toLocaleString("en-IN")}` : "💳 COLLECT") : rechargeLabel}
               </button>
               {/* 3. VOID BILL (post-print only; hidden once voided) */}
               <button onClick={canVoid ? () => setShowVoidBill(true) : undefined} disabled={!canVoid}
@@ -2360,6 +2420,24 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                 {billVoided ? <>🚫 BILL<br />VOIDED</> : <>🚫 VOID<br />BILL</>}
               </button>
             </div>
+            {/* 🆕 2026-07-07 (Khushi: "WHERE IS PRINT BILL FOR PAPER JAMMING?")
+                — the standalone reprint button was accidentally lost when
+                PRINT BILL CHIT was removed from the main CTA. Restored here as
+                a compact secondary DUPLICATE button: only appears AFTER a bill
+                has printed, calls handleThermalBill() which already has the
+                anti-double-print confirms and auto-applies the DUPLICATE /
+                REPRINT header. For paper jams / torn chits only. */}
+            {canReprint && (
+              <button onClick={() => handleThermalBill()}
+                title="Reprint the last bill (paper jam / torn chit) — prints with a DUPLICATE marker"
+                style={{ width: "100%", marginTop: 6, padding: "9px 10px", borderRadius: 10,
+                  fontSize: 12, fontWeight: 900, cursor: "pointer", letterSpacing: 0.5,
+                  textTransform: "uppercase", lineHeight: 1.15,
+                  // 🆕 2026-07-07 (Khushi: "HIGHLIGHT THAT IN PINK") — Gumroad PINK
+                  background: "#FF90E8", border: "2px solid #000", color: "#000", boxShadow: "none" }}>
+                🖨 DUPLICATE BILL — REPRINT (PAPER JAM)
+              </button>
+            )}
             </div>
           </div>
         );

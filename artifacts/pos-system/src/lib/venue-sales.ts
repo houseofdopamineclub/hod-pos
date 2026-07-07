@@ -35,6 +35,7 @@ import { collection, doc, getDocs, query, setDoc, where } from "firebase/firesto
 import { db } from "./firebase";
 import {
   computeHodBreakdown,
+  computeCumulativeBreakdownFromRounds,
   type HodBooking,
   type HodCover,
   type HodTableReservation,
@@ -864,6 +865,17 @@ export interface SalesTicketRow {
   // tender split (sums to `total`)
   cash: number; swiggy: number; zomato: number; token: number;
   card: number; due: number; upi: number; prepaid: number;
+  /** 🆕 2026-07-07 (Khushi) — true for BAR-COVER rows, whose Cash/Card/UPI is
+   *  exclusively bar-cashier RECHARGE money re-labelled to its real tender
+   *  (2026-07-02 rule). Lets the reconciliation footer bridge the Prepaid
+   *  column back to the wallet-redeemed total to the rupee. */
+  barCover?: boolean;
+  /** 🆕 2026-07-07 (Khushi) — portion of this bar bill paid DIRECTLY (bill
+   *  overage collected as cash/card/upi, NEVER loaded into the wallet). Already
+   *  included inside the cash/card/upi columns; this figure lets the footer
+   *  separate "recharge money re-labelled" from "direct money" so the wallet
+   *  bridge stays exact. */
+  directPaid?: number;
   /** Item lines for the ACCOUNT SUMMARY department block (optional, display-only). */
   items?: TicketDeptItem[];
   /** 🆕 2026-07-03 — true for aggregator bills whose `discount` is the POST-TAX
@@ -991,15 +1003,52 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
   for (const c of raw.covers) {
     if (c.isTableBooking || (c.tableId || "").toUpperCase() === "NC") continue;
     const log = (c.walletBillPrintLog || []).filter((b) => !b.isDuplicate);
-    if (log.length === 0) continue;
     const atMs = (b: { at?: string }) => { const t = new Date(b?.at || 0).getTime(); return isNaN(t) ? 0 : t; };
-    const last = log.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a)); // final cumulative bill
-    const total = Math.round(num(last.total));
+    const liveRounds = (c.tabRounds || []).filter((rd) => rd && (rd.status === "activated" || rd.status === "served"));
+    let total: number, sc: number, tax: number, disc: number, subtotal: number;
+    let billNo: string, closeIso: string;
+    if (log.length > 0) {
+      const last = log.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a)); // final cumulative bill
+      total = Math.round(num(last.total));
+      sc = num(last.serviceCharge);
+      tax = num(last.tax);
+      disc = num(last.discount);
+      subtotal = num(last.subtotal) || Math.max(0, total - sc - tax + disc);
+      billNo = String(last.billNumber || (c as { ref?: string }).ref || c.tableId || "");
+      closeIso = String(last.at || "");
+    } else {
+      // 🆕 2026-07-07 (Khushi) — NO BILL EVER PRINTED (KOT-only cash-and-carry).
+      // Bar Mode debits the wallet round by round at activation, so the money
+      // is REAL even when nobody tapped PRINT BILL / KOT+BILL. Synthesize the
+      // settled bill from the activated/served rounds — same per-round
+      // scOn/discountPct math the KOT+BILL chit itself uses — so no bar spend
+      // ever goes missing from the Sales Report. Legacy unstamped rounds fall
+      // back to 0% discount / SC on. Row is tagged with a "-TAB" suffix so an
+      // accountant can spot bills that were reconstructed (train the bar to
+      // always print the final bill!).
+      // ⚠️ Covers can carry MIRRORED copies of TABLE rounds (table→cover mirror,
+      // see _mergeCoverRoundsPreserveBarOnly). Those rounds are billed on the
+      // TABLE reservation row already — synthesizing them here would DOUBLE
+      // COUNT. Bar-origin rounds reliably carry "bar" in `source` (the mirror
+      // itself depends on that to preserve them), so keep ONLY those.
+      const barRounds = liveRounds.filter(
+        (rd) => typeof rd.source === "string" && rd.source.toLowerCase().includes("bar"),
+      );
+      if (barRounds.length === 0) continue;
+      const amts = computeCumulativeBreakdownFromRounds(barRounds, 0, true);
+      total = Math.round(num(amts.total));
+      sc = num(amts.serviceCharge);
+      tax = num(amts.cgst) + num(amts.sgst);
+      disc = num(amts.discount);
+      subtotal = num(amts.subtotal);
+      billNo = `${String((c as { ref?: string }).ref || c.tableId || "").toUpperCase()}-TAB`;
+      const lastAt = barRounds.reduce((mx, rd) => {
+        const t = new Date(rd.activatedAt || rd.placedAt || 0).getTime();
+        return isNaN(t) ? mx : Math.max(mx, t);
+      }, 0);
+      closeIso = lastAt ? new Date(lastAt).toISOString() : "";
+    }
     if (total <= 0) continue;
-    const sc = num(last.serviceCharge);
-    const tax = num(last.tax);
-    const disc = num(last.discount);
-    const subtotal = num(last.subtotal) || Math.max(0, total - sc - tax + disc);
     const net = Math.max(0, subtotal - disc);
     const roundOff = Math.round((total - (net + sc + tax)) * 100) / 100;
     // dept items = all activated/served rounds (bar bill is the cumulative full tab)
@@ -1025,14 +1074,38 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
     // Prepaid. Allocation is capped at the ticket total so the row's tender
     // columns STILL sum exactly to Total (unspent recharge balance stays out).
     let rcCash = 0, rcCard = 0, rcUpi = 0;
+    // 🆕 2026-07-07 (Khushi) — DIRECT overage payments (`${method}_direct` /
+    // `split_direct`) are allocated FIRST: they are tied to THIS bill by
+    // construction (never wallet money), so they own their tender columns
+    // before any recharge re-labelling. Tracked separately (dSum) so the
+    // footer can split "direct" from "recharge re-labelled".
+    let dCash = 0, dCard = 0, dUpi = 0;
     let remaining = total;
+    const takeToD = (col: "cash" | "card" | "upi", amt: number) => {
+      const a = Math.min(Math.max(0, amt), remaining);
+      if (a <= 0) return;
+      if (col === "cash") dCash += a; else if (col === "card") dCard += a; else dUpi += a;
+      remaining -= a;
+    };
     const takeTo = (col: "cash" | "card" | "upi", amt: number) => {
       const a = Math.min(Math.max(0, amt), remaining);
       if (a <= 0) return;
       if (col === "cash") rcCash += a; else if (col === "card") rcCard += a; else rcUpi += a;
       remaining -= a;
     };
-    for (const tx of (c as { transactions?: HodTransaction[] }).transactions || []) {
+    const cTxs = (c as { transactions?: HodTransaction[] }).transactions || [];
+    for (const tx of cTxs) {
+      if (remaining <= 0) break;
+      const ty = String((tx as { type?: string }).type || "");
+      if (ty === "split_direct") {
+        const sp = (tx as { split?: { cash?: number; upi?: number; card?: number } }).split || {};
+        takeToD("cash", num(sp.cash)); takeToD("upi", num(sp.upi)); takeToD("card", num(sp.card));
+      } else {
+        const m = /^(cash|card|upi)_direct$/.exec(ty);
+        if (m) takeToD(m[1] as "cash" | "card" | "upi", num((tx as { amount?: number }).amount));
+      }
+    }
+    for (const tx of cTxs) {
       if (remaining <= 0) break;
       const ty = String((tx as { type?: string }).type || "");
       if (ty === "split_topup") {
@@ -1043,7 +1116,9 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
         if (m) takeTo(m[1] as "cash" | "card" | "upi", num((tx as { amount?: number }).amount));
       }
     }
-    rcCash = Math.round(rcCash); rcCard = Math.round(rcCard); rcUpi = Math.round(rcUpi);
+    dCash = Math.round(dCash); dCard = Math.round(dCard); dUpi = Math.round(dUpi);
+    const dSum = dCash + dCard + dUpi;
+    rcCash = Math.round(rcCash + dCash); rcCard = Math.round(rcCard + dCard); rcUpi = Math.round(rcUpi + dUpi);
     let barPrepaid = total - rcCash - rcCard - rcUpi; // residual → Prepaid, sums exactly
     while (barPrepaid < 0) { // per-column rounding pushed ₹1 over — shave the largest
       if (rcCash >= rcCard && rcCash >= rcUpi) rcCash -= 1;
@@ -1052,14 +1127,16 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
       barPrepaid += 1;
     }
     rows.push({
-      ticketNo: String(last.billNumber || (c as { ref?: string }).ref || c.tableId || ""),
+      ticketNo: billNo,
       night: String(c.date || ""),
       guests: num((c as { partySize?: number }).partySize) || num((c as { guests?: number }).guests) || 1,
-      closeAt: String(last.at || ""),
+      closeAt: closeIso,
       basePrice: subtotal, discount: disc, netSales: net,
       serviceCharge: sc, tax, roundOff, total,
       cash: rcCash, swiggy: 0, zomato: 0, token: 0, card: rcCard, due: 0, upi: rcUpi, prepaid: barPrepaid,
       items: barItems,
+      barCover: true,
+      ...(dSum > 0 ? { directPaid: dSum } : {}),
     });
   }
 
@@ -1204,7 +1281,14 @@ export function buildRunningTickets(raw: VenueRaw): SalesTicketRow[] {
     const log = (c.walletBillPrintLog || []).filter((b) => !b.isDuplicate);
     let items: Parameters<typeof computeHodBreakdown>[0];
     if (log.length === 0) {
-      items = (c.tabRounds || []).flatMap((rd) => (rd ? rd.items || [] : []));
+      // 🆕 2026-07-07 (Khushi) — activated/served rounds on a never-billed bar
+      // cover are now synthesized as a SETTLED bill in buildSalesTickets, so
+      // only not-yet-activated (preparing) rounds still count as "running"
+      // here — otherwise the same rupees would appear in BOTH the settled
+      // Sales Report and this running companion (double count).
+      items = (c.tabRounds || [])
+        .filter((rd) => rd && rd.status === "preparing")
+        .flatMap((rd) => rd.items || []);
     } else {
       // delta = rounds placed strictly AFTER the latest non-dup print. A round
       // without placedAt can't be dated → assume it was on the printed bill

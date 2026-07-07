@@ -12,7 +12,7 @@ import { createPortal } from "react-dom";
 import {
   PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend,
 } from "recharts";
-import { getOperationalNightStr } from "@/lib/utils-pos";
+import { getOperationalNightStr, zeroTenderMix, addCoverTender, tenderMixTotal, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
 import {
   getVenueSalesCached, fetchVenueRange, buildSalesTickets,
@@ -378,6 +378,121 @@ export default function SalesTab() {
         ].map(esc).join(","));
       }
       L.push(totalRow("Total"));
+
+      // 🆕 2026-07-07 (Khushi) — MONEY COLLECTED RECONCILIATION footer.
+      // Same math as the Door Reports "TOTAL AMOUNT COLLECTED" tiles + the
+      // "PAYMENT METHODS COLLECTED" box, computed from the SAME raw range this
+      // report was built from, so the two views tally inside ONE file:
+      //   A. money loaded into wallets  →  B. how it was physically paid
+      //   C. spent vs still-in-wallets  →  D. bridge to the Prepaid column.
+      const covers = raw.covers || [];
+      const cNum = (v: unknown) => { const n = Number(v); return isFinite(n) ? n : 0; };
+      const doorCollected = covers.reduce((t, c) => t + Math.max(0, cNum(c.coverActivated) - cNum((c as { topUpTotal?: number }).topUpTotal)), 0);
+      const totalRecharges = covers.reduce((t, c) => t + cNum((c as { topUpTotal?: number }).topUpTotal), 0);
+      const customerTopups = covers.reduce((t, c) => {
+        const txns = ((c as { transactions?: Array<{ type?: string; amount?: number }> }).transactions) || [];
+        return t + txns.reduce((x, tx) => x + (tx.type === "online_topup" ? cNum(tx.amount) : 0), 0);
+      }, 0);
+      const cashierRecharges = Math.max(0, totalRecharges - customerTopups);
+      const totalCollected = doorCollected + totalRecharges;
+      const redeemed = covers.reduce((t, c) => t + Math.max(0, cNum(c.coverActivated) - cNum(c.coverBalance)), 0);
+      const notRedeemed = covers.reduce((t, c) => t + Math.max(0, cNum(c.coverBalance)), 0);
+      const mix = zeroTenderMix();
+      for (const c of covers) addCoverTender(mix, c as Parameters<typeof addCoverTender>[1]);
+      // 🆕 2026-07-07 (Khushi) — DIRECT overage payments: bill amounts beyond
+      // the wallet balance collected straight as cash/card/upi, NEVER loaded
+      // into a wallet. Tracked per cover (directPaidTotal, already net of
+      // voids) + a tender mix from the `${method}_direct` / `split_direct`
+      // transactions. This money is NOT in "TOTAL AMOUNT COLLECTED" (that's
+      // wallets only) — it gets its own lines so the drawer count still tallies.
+      const directCollected = covers.reduce((t, c) => t + Math.max(0, cNum((c as { directPaidTotal?: number }).directPaidTotal)), 0);
+      const dMix = { cash: 0, upi: 0, card: 0 };
+      for (const c of covers) {
+        const txns = ((c as { transactions?: Array<{ type?: string; amount?: number; split?: { cash?: number; upi?: number; card?: number } }> }).transactions) || [];
+        for (const tx of txns) {
+          const ty = String(tx.type || "");
+          if (ty === "split_direct") {
+            dMix.cash += cNum(tx.split?.cash); dMix.upi += cNum(tx.split?.upi); dMix.card += cNum(tx.split?.card);
+          } else if (/^(cash|card|upi)_direct$/.test(ty)) {
+            dMix[ty.replace("_direct", "") as "cash" | "upi" | "card"] += cNum(tx.amount);
+          } else if (ty === "void-direct-refund") {
+            dMix.cash -= cNum(tx.amount); // refunds handed back in cash by the cashier
+          }
+        }
+      }
+      // Bar-row Cash/Card/UPI = direct money + recharge money re-labelled.
+      // Keep the two apart so the Section D wallet bridge stays exact.
+      const barDirectTender = tickets.reduce((t, r) => t + (r.barCover ? cNum(r.directPaid) : 0), 0);
+      const barRechargeTender = tickets.reduce((t, r) => t + (r.barCover ? r.cash + r.card + r.upi - cNum(r.directPaid) : 0), 0);
+      // 🆕 2026-07-07 (Khushi) — split the Prepaid COLUMN into its two REAL
+      // sources, both wallet money: (a) bar-cover rows = wallet spent at the
+      // bar, (b) table rows = cover wallet redeemed by the captain against a
+      // table bill (this is the same money the Captain report's "AMOUNT
+      // REDEEMED FROM COVER WALLET" tile counts). Online advance-booking
+      // payments are NOT in Prepaid — they land in the UPI column.
+      const barPrepaid = tickets.reduce((t, r) => t + (r.barCover ? r.prepaid : 0), 0);
+      const tablePrepaid = sum.prepaid - barPrepaid;
+      // Residual can be ± : wallet spend with no settled bill here (NC / comp /
+      // open tabs) pushes it positive; table bills settled TONIGHT from covers
+      // opened on an EARLIER night (cross-night) push it negative.
+      const walletOffBillsRaw = redeemed - sum.prepaid - barRechargeTender;
+      const walletOffBills = Math.abs(walletOffBillsRaw) < 1 ? 0 : walletOffBillsRaw; // hide ±₹1 rounding noise
+      // 🆕 Door-money attribution for Section C (accountant view): per cover,
+      // leftover balance is attributed to DOOR money first — so "door redeemed"
+      // matches the intuitive `collected at door − not redeemed` reading.
+      let doorRedeemed = 0, doorStillInWallets = 0;
+      for (const c of covers) {
+        const door = Math.max(0, cNum(c.coverActivated) - cNum((c as { topUpTotal?: number }).topUpTotal));
+        const dLeft = Math.min(Math.max(0, cNum(c.coverBalance)), door);
+        doorStillInWallets += dLeft;
+        doorRedeemed += door - dLeft;
+      }
+      const rechargeRedeemed = Math.max(0, redeemed - doorRedeemed);
+      const kv = (label: string, v: number) => L.push([label, moneyT(Math.round(v))].map(esc).join(","));
+      L.push("");
+      L.push("");
+      L.push([`MONEY COLLECTED RECONCILIATION (wallets) — same math as Door Reports Live tiles, for ${s} to ${e}`].map(esc).join(","));
+      L.push("");
+      L.push(["A. MONEY LOADED INTO WALLETS"].map(esc).join(","));
+      kv("Collected at Door (Rs)", doorCollected);
+      kv("Recharges by Cashier (Rs)", cashierRecharges);
+      kv("Top Up Recharges by Customer — online (Rs)", customerTopups);
+      kv("TOTAL AMOUNT COLLECTED (Rs)", totalCollected);
+      if (directCollected > 0) {
+        L.push("");
+        L.push(["A2. DIRECT BILL PAYMENTS (bill overage collected as cash/card/upi — NEVER loaded into wallets, so NOT in the wallet total above)"].map(esc).join(","));
+        kv("Direct payments — Cash (Rs)", dMix.cash);
+        kv("Direct payments — UPI (Rs)", dMix.upi);
+        kv("Direct payments — Card (Rs)", dMix.card);
+        kv("TOTAL DIRECT PAYMENTS (Rs)", directCollected);
+        kv("GRAND TOTAL IN DRAWER / BANK = WALLETS + DIRECT (Rs)", totalCollected + directCollected);
+      }
+      L.push("");
+      L.push(["B. HOW THAT MONEY WAS PHYSICALLY PAID (verify: cash count / bank statement / card batch / Razorpay)"].map(esc).join(","));
+      for (const b of TENDER_BUCKETS) kv(`${TENDER_LABELS[b]} (Rs)`, mix[b]);
+      kv("TOTAL (= TOTAL AMOUNT COLLECTED) (Rs)", tenderMixTotal(mix));
+      L.push("");
+      L.push(["C. WHERE THE MONEY STANDS"].map(esc).join(","));
+      kv("Total Amount Redeemed — spent by guests (Rs)", redeemed);
+      kv("... of which DOOR money redeemed (Rs)", doorRedeemed);
+      kv("... of which RECHARGE / top-up money redeemed (Rs)", rechargeRedeemed);
+      kv("Total Not Redeemed — balance left in wallets (Rs)", notRedeemed);
+      kv("... of which DOOR money still in wallets (Rs)", doorStillInWallets);
+      kv("REDEEMED + BALANCE = COLLECTED (Rs)", redeemed + notRedeemed);
+      kv("DOOR CHECK: door redeemed + door balance = COLLECTED AT DOOR (Rs)", doorRedeemed + doorStillInWallets);
+      L.push("");
+      L.push(["D. BRIDGE — WHY THE PREPAID COLUMN ABOVE IS NOT THE COLLECTED TOTAL"].map(esc).join(","));
+      kv("Prepaid column above — TOTAL (Rs)", sum.prepaid);
+      kv("... on BAR bills — wallet money spent at the bar (Rs)", barPrepaid);
+      kv("... on TABLE bills — cover wallet redeemed against table bills, same money as Captain report tile (Rs)", tablePrepaid);
+      kv("+ Bar recharges shown as Cash/Card/UPI above, not Prepaid (Rs)", barRechargeTender);
+      if (barDirectTender > 0) {
+        kv("(info) Bar bills also include DIRECT payments in Cash/Card/UPI — not wallet money, already counted in A2 (Rs)", barDirectTender);
+      }
+      kv("± Wallet spend timing difference — NC / comp / open tabs / covers opened another night (Rs)", walletOffBills);
+      kv("= TOTAL AMOUNT REDEEMED (Rs)", redeemed);
+      L.push(["Note: unspent wallet balance never appears on any bill — it is money already collected and held."].map(esc).join(","));
+
       const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
