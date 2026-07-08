@@ -9,6 +9,7 @@ import {
 import { getOperationalNightStr } from "@/lib/utils-pos";
 import { collection, query, where, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { fetchNcForRange, type BillDueDoc } from "@/lib/bill-due";
 import { closeOnBackdrop } from "@/lib/centered-ui";
 
 const GOLD = "#C9A84C";
@@ -66,6 +67,54 @@ function auditSearchText(ev: AuditEvent): string {
   }
   return parts.filter(Boolean).join(" ").toLowerCase();
 }
+
+/** Map a raw payment-method token to a human label. Combined modes like
+ *  "wallet+upi" are split on "+" and each part rendered separately. */
+const prettyPayMode = (raw: string | undefined): string => {
+  const s = (raw || "").trim().toLowerCase();
+  if (!s) return "";
+  const one = (t0: string): string => {
+    const t = t0.replace(/^split:/, "").trim();
+    if (!t) return "";
+    if (t.includes("swiggy")) return "Swiggy";
+    if (t.includes("zomato") || t.includes("district")) return "Zomato";
+    if (t.includes("eazy")) return "EazyDiner";
+    if (t.includes("magic")) return "Magicpin";
+    if (t === "cash") return "Cash";
+    if (t === "card") return "Card";
+    if (t === "upi") return "UPI";
+    if (t === "wallet" || t === "prepaid") return "Wallet (prepaid)";
+    if (t === "aggregator") return "Aggregator";
+    if (t === "complimentary" || t === "comp") return "Complimentary";
+    if (t === "waived") return "Waived";
+    if (t.includes("due") || t.includes("salary")) return "Bill Due";
+    if (t === "online") return "Online";
+    if (t === "other") return "Other";
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  };
+  const parts = s.split("+").map(one).filter(Boolean);
+  return parts.length ? parts.join(" + ") : "Unspecified";
+};
+
+/** Per-mode column keys for the CSV invoice register. Simple single-mode bills
+ *  map to the right column. Combined/split modes (wallet+upi, split:cash+card)
+ *  go to "Combined — see Payment column" so the owner can isolate them in Excel. */
+const BILL_MODE_COLS = ["Cash", "Card", "UPI", "Prepaid", "Swiggy", "Zomato", "EazyDiner", "Magicpin", "Bill Due", "Combined"] as const;
+type BillModeCol = typeof BILL_MODE_COLS[number];
+const singleModeCol = (raw: string): BillModeCol | null => {
+  const m = (raw || "").toLowerCase().replace(/^split:/, "").trim();
+  if (m === "cash") return "Cash";
+  if (m === "card") return "Card";
+  if (m === "upi" || m === "online" || m.includes("razorpay")) return "UPI";
+  if (m === "wallet" || m === "prepaid") return "Prepaid";
+  if (m.includes("swiggy")) return "Swiggy";
+  if (m.includes("zomato") || m.includes("district")) return "Zomato";
+  if (m.includes("eazy")) return "EazyDiner";
+  if (m.includes("magic")) return "Magicpin";
+  if (m.includes("due") || m.includes("salary")) return "Bill Due";
+  if (m === "complimentary" || m === "comp" || m === "waived") return "Combined";
+  return null; // compound/unknown → Combined
+};
 
 export default function AuditPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [events, setEvents] = useState<AuditEvent[]>([]);
@@ -172,7 +221,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
     setDownloading(true);
     try {
-      const { bills, kots } = await getBillKotPrintsByRange(start, end);
+      const [{ bills, kots }, ncRows] = await Promise.all([
+        getBillKotPrintsByRange(start, end),
+        fetchNcForRange(dlFrom, dlTo).catch(() => [] as BillDueDoc[]),
+      ]);
       const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
       const row = (cells: unknown[]) => cells.map(esc).join(",");
       const r2 = (n: number) => Math.round(n * 100) / 100; // 2-decimal rupees
@@ -181,36 +233,6 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         const date = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // YYYY-MM-DD
         const time = d.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false });
         return [date, time];
-      };
-      // 🆕 2026-06-28 (Khushi) — show HOW each bill was settled in plain words.
-      // The stored paymentMethod is a raw token (e.g. "cash", "wallet+cash",
-      // "split:cash+upi", or an aggregator slug like "zomato-district") — map it
-      // to clean labels so the report clearly reads "Cash", "Card", "UPI", or the
-      // actual platform "Swiggy"/"Zomato" instead of a slug. Combined modes
-      // ("wallet+cash") are split and re-joined with " + ".
-      const prettyPayMode = (raw: string | undefined): string => {
-        const s = (raw || "").trim().toLowerCase();
-        if (!s) return "Unspecified";
-        const one = (t0: string): string => {
-          const t = t0.replace(/^split:/, "").trim();
-          if (!t) return "";
-          if (t.includes("swiggy")) return "Swiggy";
-          if (t.includes("zomato") || t.includes("district")) return "Zomato";
-          if (t.includes("eazy")) return "EazyDiner";
-          if (t.includes("magic")) return "Magicpin";
-          if (t === "cash") return "Cash";
-          if (t === "card") return "Card";
-          if (t === "upi") return "UPI";
-          if (t === "wallet") return "Wallet (prepaid)";
-          if (t === "aggregator") return "Aggregator";
-          if (t === "complimentary" || t === "comp") return "Complimentary";
-          if (t === "waived") return "Waived";
-          if (t === "online") return "Online";
-          if (t === "other") return "Other";
-          return t.charAt(0).toUpperCase() + t.slice(1);
-        };
-        const parts = s.split("+").map(one).filter(Boolean);
-        return parts.length ? parts.join(" + ") : "Unspecified";
       };
       // GST back-calculation — must mirror the bill engine (computeHodBreakdown):
       //   gstBase = (food + non-alcoholic) + serviceCharge   ← alcohol is EXEMPT,
@@ -250,6 +272,60 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         const ex = finalByRef.get(key);
         if (!ex || b.at > ex.at) finalByRef.set(key, b);
       }
+
+      // ── SECONDARY PASS: remove NC/comp/owners/ladies from GST register ──────
+      // These bills must NOT appear in the Tax Invoice Register — nothing was
+      // collected, no GST is due. They go to the NC Register (Section 4).
+      //
+      // Step 1: when a captain settles as NC comp AFTER already printing a
+      //   numbered preview bill, a fire-and-forget printBill fires WITHOUT a bill
+      //   number. The original preview (with the number, paymentMethod null) and
+      //   the ₹0 NC comp receipt are both in posKOTs. Delete both.
+      // Step 2: filter out any remaining NC/comp/ladies/owners by payment method
+      //   (bar-mode NC comp, NC ladies, owners — these are standalone posKOTs
+      //   records with no prior numbered print to match against).
+      const isNcCompReceipt = (pm: string, total: number) =>
+        total === 0 &&
+        ((pm || "").toLowerCase().replace(/[\s_]/g, "").includes("nc") ||
+         (pm || "").toLowerCase().includes("comp") ||
+         (pm || "").toLowerCase() === "waived" ||
+         (pm || "").toLowerCase().includes("complimentary"));
+
+      for (const b of bills) {
+        if (b.billNumber || !isNcCompReceipt(b.paymentMethod, b.total)) continue;
+        const night = opNight(b.at);
+        const ncKey = `__${b.tableId}__${b.at}`;
+        for (const [key, inv] of finalByRef.entries()) {
+          if (inv.tableId === b.tableId && opNight(inv.at) === night && inv.billNumber) {
+            // Original preview print belonged to a comped table — exclude it
+            // entirely (no money collected, no GST due) and drop the ₹0 receipt.
+            finalByRef.delete(key);
+            finalByRef.delete(ncKey);
+            break;
+          }
+        }
+        // If unmatched (no prior numbered print), the Step-2 filter below
+        // will also catch it via paymentMethod check.
+      }
+
+      // Step 2 — exclude any remaining NC/comp/ladies/owners entries.
+      // Covers: bar NC comp ("COMPLIMENTARY"), NC ladies ("LADIES FREE DRINKS"),
+      // bar/captain owners ("OWNER — OWED", "owner"), captain NC comp ("NC COMP",
+      // "nc_comp"), and waived bills.
+      const isNcExclude = (pm: string): boolean => {
+        const t = (pm || "").toLowerCase().replace(/[\s_]/g, "");
+        return (
+          t === "nccomp" || t.startsWith("nc") && t.includes("comp") ||
+          t === "complimentary" || t.startsWith("complimentary") ||
+          t.startsWith("ladiesfree") || t === "ladiesfreedrinks" ||
+          t === "owner" || t.startsWith("owner") ||
+          t === "waived"
+        );
+      };
+      for (const [key, b] of finalByRef.entries()) {
+        if (isNcExclude(b.paymentMethod)) finalByRef.delete(key);
+      }
+
       const invoices = Array.from(finalByRef.values()).sort((a, b) => (a.at > b.at ? 1 : -1));
       const reprintCount = bills.length - invoices.length;
 
@@ -259,23 +335,37 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push(row(["Period (club nights)", `${dlFrom} to ${dlTo}`, "A club night = 7 AM to next 7 AM"]));
       L.push(row(["Generated", new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })]));
       L.push("");
-      L.push("THIS FILE HAS 3 PARTS:");
-      L.push("1) TAX INVOICE REGISTER = your actual GST bills (use this for GST filing). Reprints removed.");
+      L.push("THIS FILE HAS 4 PARTS:");
+      L.push("1) TAX INVOICE REGISTER = your actual GST bills (use this for GST filing). Reprints removed. NC/comp/ladies/owners EXCLUDED.");
       L.push("2) BILL ITEMS = the dishes/drinks on each bill (where the bill saved its items).");
       L.push("3) KOT REGISTER = kitchen/bar order tickets. These are NOT tax bills — operational only.");
+      L.push("4) NC REGISTER = all complimentary / ladies / owners NC tabs. Nothing collected — no GST. Internal audit trail only.");
       L.push("Note: alcohol is OUTSIDE GST (state excise). GST 5% (CGST 2.5% + SGST 2.5%) applies to food only.");
       L.push("");
 
       // ── GST SUMMARY (over final invoices only) ──
+      // byMode: per-mode totals using individual mode columns (not combined strings).
+      // Simple single-mode bills bucket exactly; combined/split bills (wallet+upi,
+      // split:cash+card) go to "Combined" so the owner can reconcile those rows.
+      const emptyModes = (): Record<BillModeCol, number> =>
+        Object.fromEntries(BILL_MODE_COLS.map((k) => [k, 0])) as Record<BillModeCol, number>;
       const sum = invoices.reduce((a, b) => {
         const g = gstBreakup(b);
         a.subtotal += b.subtotal; a.discount += b.discount; a.sc += b.serviceCharge;
         a.cgst += b.cgst; a.sgst += b.sgst; a.taxable += g.taxableValue; a.exempt += g.exempt;
         a.roundOff += b.roundOff; a.total += b.total;
-        const pm = prettyPayMode(b.paymentMethod);
-        a.byPm.set(pm, (a.byPm.get(pm) || 0) + b.total);
+        // Use per-tender splits for accurate mode bucketing when available.
+        if (b.tenders && b.tenders.length > 0) {
+          for (const t of b.tenders) {
+            const col = singleModeCol(t.method) ?? "Combined";
+            a.byMode[col] = (a.byMode[col] || 0) + t.amount;
+          }
+        } else {
+          const col = singleModeCol(b.paymentMethod || "") ?? "Combined";
+          a.byMode[col] = (a.byMode[col] || 0) + b.total;
+        }
         return a;
-      }, { subtotal: 0, discount: 0, sc: 0, cgst: 0, sgst: 0, taxable: 0, exempt: 0, roundOff: 0, total: 0, byPm: new Map<string, number>() });
+      }, { subtotal: 0, discount: 0, sc: 0, cgst: 0, sgst: 0, taxable: 0, exempt: 0, roundOff: 0, total: 0, byMode: emptyModes() });
       L.push("=== GST SUMMARY (final invoices only) ===");
       L.push(row(["Number of invoices", invoices.length]));
       L.push(row(["Taxable value @5% (food + soft drinks + service charge)", r2(sum.taxable)]));
@@ -289,8 +379,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push(row(["(of which discount given off item value)", r2(sum.discount)]));
       L.push("Check: Taxable@5% + Exempt + CGST + SGST + Round off = Grand Total.");
       L.push("");
-      L.push("Collected by payment mode:");
-      for (const [pm, amt] of Array.from(sum.byPm.entries()).sort((a, b) => b[1] - a[1])) L.push(row([pm, r2(amt)]));
+      L.push("Collected by payment mode (each bill bucketed to its primary mode; split/combined bills appear under Combined):");
+      for (const col of BILL_MODE_COLS) {
+        if (sum.byMode[col]) L.push(row([col, r2(sum.byMode[col])]));
+      }
       L.push("");
 
       // ── SECTION 1: TAX INVOICE REGISTER ──
@@ -317,12 +409,27 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       };
       L.push("=== 1) TAX INVOICE REGISTER (GST bills — reprints removed) ===");
       L.push("Each row reconciles: Taxable@5% + Exempt + CGST + SGST + Round Off = INVOICE TOTAL. Taxable@5% already includes service charge (GST is charged on it). Alcohol is exempt.");
+      L.push("Payment mode columns: simple bills have the full amount in one column. Split bills (cash+card etc.) are broken out per tender into the individual columns; genuinely combined/unknown modes appear under Combined.");
+      L.push("NC/comp/ladies/owners bills are excluded from this register — they appear in Section 4 (NC Register).");
       L.push(row(["Date", "Time", "Invoice No", "Table", "Customer", "Cashier", "Payment",
-        "Item Value", "Discount", "Service Charge", "Taxable @5%", "CGST", "SGST", "Exempt (alcohol)", "Round Off", "INVOICE TOTAL"]));
+        "Item Value", "Discount", "Service Charge", "Taxable @5%", "CGST", "SGST", "Exempt (alcohol)", "Round Off", "INVOICE TOTAL",
+        ...BILL_MODE_COLS]));
       for (const b of invoices) {
         const [date, time] = dt(b.at); const g = gstBreakup(b);
-        L.push(row([date, time, b.billNumber, b.tableId, b.customerName, cashierOf(b), prettyPayMode(b.paymentMethod),
-          r2(b.subtotal), r2(b.discount), r2(b.serviceCharge), g.taxableValue, r2(b.cgst), r2(b.sgst), g.exempt, r2(b.roundOff), r2(b.total)]));
+        const modeAmts = emptyModes();
+        if (b.tenders && b.tenders.length > 0) {
+          // Split per-tender: cash ₹500 + card ₹300 → separate columns
+          for (const t of b.tenders) {
+            const col = singleModeCol(t.method) ?? "Combined";
+            modeAmts[col] = (modeAmts[col] || 0) + t.amount;
+          }
+        } else {
+          const col = singleModeCol(b.paymentMethod || "") ?? "Combined";
+          modeAmts[col] = b.total;
+        }
+        L.push(row([date, time, b.billNumber, b.tableId, b.customerName, cashierOf(b), prettyPayMode(b.paymentMethod) || "Unspecified",
+          r2(b.subtotal), r2(b.discount), r2(b.serviceCharge), g.taxableValue, r2(b.cgst), r2(b.sgst), g.exempt, r2(b.roundOff), r2(b.total),
+          ...BILL_MODE_COLS.map((c) => modeAmts[c] || "")]));
       }
       if (invoices.length === 0) L.push("(no bills in this range)");
       L.push("");
@@ -364,6 +471,53 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       if (kotItemRows === 0) L.push("(no KOTs in this range)");
       L.push("");
       if (reprintCount > 0) L.push(`Note: ${reprintCount} reprint(s)/duplicate bill print(s) were excluded from the GST totals above (only the final print of each bill counts).`);
+
+      // ── SECTION 4: NC REGISTER ──
+      // comp = NC COMP (captain), ladies = NC LADIES (bar), owner = owners bar+captain.
+      // billdue is EXCLUDED here — those appear in the GST register (Section 1) because
+      // money was actually collected (or is owed under a deferred arrangement).
+      L.push("=== 4) NC REGISTER (complimentary / ladies / owners — no GST charged) ===");
+      L.push("These bills are excluded from the GST Invoice Register (Section 1). Internal audit trail only.");
+      L.push(row(["NC Bill No", "Night", "Date", "Time", "Type", "Customer", "Role",
+        "Items Gross (₹)", "Comp Applied (₹)", "Amt Due / Paid (₹)", "Approved By", "Staff", "Items"]));
+      const ncRegRows = (ncRows || [])
+        .filter((r) => r.kind === "comp" || r.kind === "ladies" || r.kind === "owner")
+        .sort((a, b) => {
+          const ta = a.createdAt && typeof (a.createdAt as Record<string, unknown>).seconds === "number"
+            ? (a.createdAt as { seconds: number }).seconds : 0;
+          const tb = b.createdAt && typeof (b.createdAt as Record<string, unknown>).seconds === "number"
+            ? (b.createdAt as { seconds: number }).seconds : 0;
+          return ta - tb;
+        });
+      // NC bill number: NC + DDDD (opening-day + next-day) + 3-digit seq.
+      // Derived from operationalNight "YYYY-MM-DD": nightId = "2627" for 2026-07-26.
+      const getNightId = (ymd: string): string => {
+        if (!ymd) return "0000";
+        const d = new Date(ymd + "T00:00:00Z");
+        const dd = String(d.getUTCDate()).padStart(2, "0");
+        const nd = new Date(d.getTime() + 86400_000);
+        return `${dd}${String(nd.getUTCDate()).padStart(2, "0")}`;
+      };
+      let ncSeq = 0;
+      for (const r of ncRegRows) {
+        ncSeq++;
+        const nightId = getNightId(r.operationalNight || "");
+        const ncNum = `NC${nightId}${String(ncSeq).padStart(3, "0")}`;
+        const caSec = r.createdAt && typeof (r.createdAt as Record<string, unknown>).seconds === "number"
+          ? (r.createdAt as { seconds: number }).seconds : null;
+        const caIso = caSec ? new Date(caSec * 1000).toISOString() : "";
+        const [ncDate, ncTime] = caIso ? dt(caIso) : ["", ""];
+        const kind = r.kind === "comp" ? "NC COMP" : r.kind === "ladies" ? "NC LADIES" : "NC OWNERS";
+        const gross = (r.subtotal ?? 0) + (r.serviceCharge ?? 0) + (r.tax ?? 0);
+        const compAmt = r.compApplied ?? 0;
+        const amtDue = r.finalAmount ?? r.amountDue ?? 0;
+        const itemDesc = (r.items || []).map((it) => `${it.n} x${it.qty}`).join("; ");
+        L.push(row([ncNum, r.operationalNight || "", ncDate, ncTime, kind,
+          r.customerName || "", r.role || "", r2(gross), r2(compAmt), r2(amtDue),
+          r.approvedBy || "", r.staff || "", itemDesc]));
+      }
+      if (ncRegRows.length === 0) L.push("(no NC comp / ladies / owners entries in this range)");
+      L.push("");
 
       const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
@@ -559,6 +713,14 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
               <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, paddingTop: 8, borderTop: "1px dashed #000", fontWeight: 900, fontSize: 16 }}>
                 <span>TOTAL</span><span>{money(ev.row.total)}</span>
               </div>
+              {ev.row.paymentMethod && (
+                <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid #e5e7eb", display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ fontSize: 11, color: "#555", fontWeight: 700 }}>PAID VIA</span>
+                  <span style={{ fontSize: 13, fontWeight: 900, background: "#F2C744", border: "1px solid #000", padding: "3px 10px" }}>
+                    {prettyPayMode(ev.row.paymentMethod) || ev.row.paymentMethod}
+                  </span>
+                </div>
+              )}
               {ev.row.subtotal === 0 && (
                 <div style={{ marginTop: 8, fontSize: 11, color: "#555", fontStyle: "italic" }}>
                   Tax breakdown was not saved for this older bill — only the printed total is on record.

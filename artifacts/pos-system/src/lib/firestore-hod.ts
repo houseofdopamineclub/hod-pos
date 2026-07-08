@@ -1840,6 +1840,22 @@ export async function getCoverByRef(ref: string): Promise<HodCover | null> {
   return { id: d.id, ...d.data() } as HodCover;
 }
 
+/** Fetch all covers in an inclusive operational-night range (YYYY-MM-DD strings).
+ *  Used by the Door Covers report page. Covers are indexed by `date` (operational
+ *  night). Large ranges (1-3 months) can be thousands of reads — UI should warn.
+ *  Returns ALL covers including voided ones; caller filters guestlist etc. */
+export async function fetchCoversForRange(startNight: string, endNight: string): Promise<HodCover[]> {
+  const snap = await getDocs(
+    query(
+      collection(db, COVERS_COL),
+      where("date", ">=", startNight),
+      where("date", "<=", endNight),
+      orderBy("date"),
+    ),
+  );
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() } as HodCover));
+}
+
 export async function searchCovers(searchQuery: string, tonightDate?: string): Promise<HodCover[]> {
   const q = searchQuery.toLowerCase();
   // 💰 COST FIX 2026-05-21 — scope to tonight's operational night + IST calendar
@@ -4270,6 +4286,9 @@ export interface RangeBillRow {
   gstin: string; items: RangePrintItem[];
   subtotal: number; discount: number; serviceCharge: number;
   cgst: number; sgst: number; roundOff: number; total: number;
+  /** Per-tender payment split (CASH/CARD/UPI amounts) — present on settle-time
+   *  prints; absent on preview prints. Use for accurate payment-column bucketing. */
+  tenders?: Array<{ method: string; amount: number }>;
 }
 export interface RangeKotRow {
   at: string; tableId: string; customerName: string; staff: string;
@@ -4325,6 +4344,11 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           sgst: Number(amt.sgst) || 0,
           roundOff: Number(amt.roundOff) || 0,
           total: Number(amt.total) || 0,
+          tenders: Array.isArray(data.tenders)
+            ? (data.tenders as Array<Record<string, unknown>>)
+                .filter((t) => t && t.method)
+                .map((t) => ({ method: String(t.method), amount: Number(t.amount) || 0 }))
+            : undefined,
         });
       } else {
         kots.push({
@@ -4431,6 +4455,11 @@ export interface BillAuditRow {
   // login literal). Derived from the doc's tabRounds; "" when no round carries
   // a real name (legacy rows). Display/CSV only.
   captain: string;
+  /** Raw payment mode token as stored on the doc (e.g. "cash", "wallet+upi",
+   *  "split:cash+card"). Used by the Audit bill-detail modal to show how the
+   *  bill was settled. Maps to `paymentMode` on table reservations and
+   *  `paymentMode`/`paymentChannel` on wallet covers. */
+  paymentMethod: string;
 }
 /** Latest round's placedBy with a REAL staff name — skips the legacy generic
  *  literals ("Captain"/"Staff"/…) and customer self-orders (no placedBy).
@@ -4493,6 +4522,7 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
         isDuplicate: e.isDuplicate, billNumber: e.billNumber, invoiceNumber: invNum, printIndex: i + 1,
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
         serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0, captain,
+        paymentMethod: String((data as any).paymentMode || (data as any).paymentChannel || ""),
       });
     });
   });
@@ -4513,6 +4543,7 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
         isDuplicate: e.isDuplicate, billNumber: e.billNumber, invoiceNumber: invNum, printIndex: i + 1,
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
         serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0, captain,
+        paymentMethod: String(data.paymentMode || ""),
       });
     });
   });

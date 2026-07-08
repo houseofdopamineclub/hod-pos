@@ -1007,7 +1007,14 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
             row[ticketTenderOf(sp.method)] += amt;
           });
         } else {
-          row[ticketTenderOf(String(r.paymentMode || ""))] += remainder;
+          // Strip "wallet+" prefix before bucketing so a "wallet+upi" remainder
+          // goes to UPI (not Prepaid — ticketTenderOf("wallet+upi") would hit
+          // the includes("wallet") branch and wrongly return "prepaid").
+          const rawMode = String(r.paymentMode || "");
+          const remainderMode = /^wallet\+/i.test(rawMode)
+            ? rawMode.slice(rawMode.indexOf("+") + 1)
+            : rawMode;
+          row[ticketTenderOf(remainderMode)] += remainder;
         }
       }
     }

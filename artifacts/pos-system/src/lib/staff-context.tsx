@@ -242,7 +242,13 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     for (const s of firestoreStaff) {
       if (!s.id) continue;
       const base = byId.get(s.id);
-      byId.set(s.id, base ? { ...base, ...s } : s);
+      const merged = base ? { ...base, ...s } : s;
+      // If the Staff-Auth migration cleared the plaintext pin from Firestore
+      // (pin → ""), keep the fallback seed pin so the dev preview stays usable.
+      // On production (VITE_STAFF_AUTH=1) this field is never used for auth —
+      // only the cloud-function hashed check matters there.
+      if (base?.pin && !merged.pin) merged.pin = base.pin;
+      byId.set(s.id, merged);
     }
     return Array.from(byId.values());
   })();

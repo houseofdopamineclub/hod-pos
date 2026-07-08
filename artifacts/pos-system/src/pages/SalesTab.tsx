@@ -1494,7 +1494,7 @@ function NcDashboard({
     const push = (type: string, inSales: string, d: BillDueDoc, vals: { value: number; sc: number; gst: number; billed: number; paid: number; bal: number }) =>
       L.push([
         type, inSales, d.customerName || "", d.customerPhone || "", d.role || "",
-        d.staffEmployeeId ? "CAPTAIN/STAFF" : "BAR",
+        d.staff || (d.staffEmployeeId ? "CAPTAIN/STAFF" : "BAR"),
         d.lastRoundNight || d.operationalNight || "", itemsOf(d),
         Math.round(vals.value), Math.round(vals.sc), Math.round(vals.gst),
         Math.round(vals.billed), Math.round(vals.paid), Math.round(vals.bal),
@@ -1528,6 +1528,58 @@ function NcDashboard({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // 🆕 2026-07-08 (Khushi) — NC COMP REGISTER download: Bill No | Date | Time |
+  // Customer Name | Given By | Reason | Approved By | Items | Amount
+  // Bill No = NC + DDDD (opening-day + next-day digits) + 3-digit seq per night.
+  // Seq restarts at 001 for every operational night, ordered by createdAt ASC.
+  const downloadNcCompRegister = () => {
+    const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const row = (cells: unknown[]) => cells.map(esc).join(",");
+    const getNightId = (ymd: string): string => {
+      if (!ymd) return "0000";
+      const d = new Date(ymd + "T00:00:00Z");
+      const dd = String(d.getUTCDate()).padStart(2, "0");
+      const nd = new Date(d.getTime() + 86400_000);
+      return `${dd}${String(nd.getUTCDate()).padStart(2, "0")}`;
+    };
+    const sorted = [...openComps].sort((a, b) => {
+      const na = a.operationalNight || ""; const nb = b.operationalNight || "";
+      if (na !== nb) return na < nb ? -1 : 1;
+      return (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0);
+    });
+    const L: string[] = [];
+    L.push("HOUSE OF DOPAMINE — NC COMP REGISTER");
+    L.push(row(["Downloaded", new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })]));
+    L.push(row(["Total NC comps", sorted.length, "Total comp value", `Rs ${sorted.reduce((s, d) => s + compValue(d), 0).toLocaleString("en-IN")}`]));
+    L.push("All comps: NO GST, NO Service Charge. Excluded from Gross, Net and all tax registers.");
+    L.push("");
+    L.push(row(["Bill No", "Date", "Time", "Customer Name", "Given By", "Reason", "Approved By", "Items", "Amount (Rs)"]));
+    let lastNight = ""; let seq = 0;
+    for (const d of sorted) {
+      const night = d.operationalNight || "";
+      if (night !== lastNight) { lastNight = night; seq = 0; }
+      seq++;
+      const billNo = `NC${getNightId(night)}${String(seq).padStart(3, "0")}`;
+      const caSec = d.createdAt?.seconds ?? null;
+      const caMs = caSec ? caSec * 1000 : null;
+      const dateStr = caMs
+        ? new Date(caMs).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" })
+        : night;
+      const timeStr = caMs
+        ? new Date(caMs).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" })
+        : "—";
+      const items = (d.items || []).map((it) => `${it.qty}x ${it.n} @Rs${it.p}`).join("; ");
+      L.push(row([billNo, dateStr, timeStr, d.customerName || "—", d.staff || "—", d.role || "—", d.approvedBy || "—", items || "—", compValue(d)]));
+    }
+    if (sorted.length === 0) L.push("(no NC comp entries found)");
+    const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `HOD_NC_Comp_Register_as_of_${tonight}.csv`;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
@@ -1635,6 +1687,28 @@ function NcDashboard({
             highlightCol={2}
           />
         )}
+        {/* 📥 NC COMP REGISTER — full detail download with Bill No, Date, Time,
+            Given By, Reason, Approved By, Items, Amount */}
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: `2px dashed ${C.ink}` }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginBottom: 6 }}>
+            📋 NC COMP REGISTER — full audit CSV (all nights · Bill No · items · given by)
+          </div>
+          <button
+            onClick={downloadNcCompRegister}
+            style={{
+              padding: "10px 20px", borderRadius: 8,
+              background: "#000", border: `2px solid ${C.ink}`,
+              color: "#fff", fontSize: 13, fontWeight: 900,
+              letterSpacing: 0.5, cursor: "pointer", boxShadow: SHADOW_SM,
+              display: "inline-flex", alignItems: "center", gap: 6,
+            }}
+          >
+            📥 Download NC Comp Register
+          </button>
+          <div style={{ fontSize: 10, color: C.grey, marginTop: 5 }}>
+            Columns: Bill No · Date · Time · Customer Name · Given By · Reason · Approved By · Items · Amount
+          </div>
+        </div>
       </Section>
 
       {/* ── 👨‍✈️ CAPTAIN COMPS — tonight + running (from LOADed venue-sales aggregate) ── */}

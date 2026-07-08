@@ -17,6 +17,7 @@ import ShiftView from "@/pages/ShiftView";
 import AdminPage from "@/pages/AdminPage";
 import MenuMode from "@/pages/MenuMode";
 import AuditPage from "@/pages/AuditPage";
+import DoorCoversPage from "@/pages/DoorCoversPage";
 // 🆕 2026-05-27 v3.106 (Khushi LIVE) — AggregatorPage RETIRED. Tab removed
 // from Boss Mode + /aggregator route dropped. File kept on disk for code
 // archeology (same as FloorView). Cloud Function `pollAggregatorEmails`
@@ -70,6 +71,7 @@ function POSRouter() {
           Gated behind the admin feature flag, same as the Boss tabs were. */}
       {FEATURES.admin && <Route path="/menu" component={MenuMode} />}
       {FEATURES.audit && <Route path="/audit"><AuditPage /></Route>}
+      {FEATURES.admin && <Route path="/door-covers"><DoorCoversPage /></Route>}
       <Route component={NotFound} />
     </Switch>
   );
