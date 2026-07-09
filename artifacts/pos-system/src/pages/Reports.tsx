@@ -176,6 +176,9 @@ interface WalletRow {
   loadedOther: number;
   // Human note: "Activated at door ₹800 by CASH" (initial cover activation only).
   activationNote: string;
+  // Non-redeemable entry fee paid at the door (entry-only bookings). Separate from
+  // the cover wallet — this money is NOT loaded into the F&B wallet.
+  entryFee: number;
 }
 
 function fmtTime(iso?: string): string {
@@ -631,6 +634,7 @@ function buildWalletRow(c: HodCover & { id: string }, bookings: Map<string, HodB
     tableId: c.tableId || "",
     walletBillPrints: c.walletBillPrintCount || 0,
     lastBillAt: c.lastWalletBillPrintedAt || "",
+    entryFee: Number((linkedBooking as any)?.entryFee || 0),
     ...latestBill,
   };
 }
@@ -1124,6 +1128,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
         loadedCash: 0, loadedCard: 0, loadedUpi: 0, loadedWallet: 0, loadedOther: 0, activationNote: "",
         paymentMethod: (b as any).paymentMethod || (b.paymentId ? "online" : ""),
         tableId: "", walletBillPrints: 0, lastBillAt: "",
+        entryFee: Number((b as any).entryFee || 0),
         billTotal: 0, billSubtotal: 0, billDiscount: 0, billServiceCharge: 0, billTax: 0, billNumber: "",
       });
       if (refKey) seenRefs.add(refKey);
@@ -1141,6 +1146,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
         rechargeGross: 0, rechargeDiscount: 0,
         loadedCash: 0, loadedCard: 0, loadedUpi: 0, loadedWallet: 0, loadedOther: 0, activationNote: "",
         paymentMethod: "", tableId: "", walletBillPrints: 0, lastBillAt: "",
+        entryFee: 0,
         billTotal: 0, billSubtotal: 0, billDiscount: 0, billServiceCharge: 0, billTax: 0, billNumber: "",
       });
       if (g.id) seenRefs.add(g.id);
@@ -2021,14 +2027,14 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
           <table className="hod-rpt-grid" style={{ width: "100%", borderCollapse: "collapse", fontSize: 11, color: "#000" }}>
             <thead>
               <tr style={{ background: "#F2C744", color: "#000", fontSize: 10, textTransform: "uppercase", letterSpacing: ".5px" }}>
-                {["Source", "Pay Channel", "Name", "Phone", "Email", "Event", "Agent", "Activated", "✓In", "Cover ₹", "Recharged ₹", "Door Activation", "Cash ₹", "Card ₹", "UPI ₹", "Wallet ₹", "Others ₹", "Redeemed ₹", "Balance ₹", "Pay", "Bill ×", "Bill ₹"].map((h) => (
+                {["Source", "Pay Channel", "Name", "Phone", "Email", "Event", "Agent", "Activated", "✓In", "Entry Fee ₹", "Cover ₹", "Recharged ₹", "Door Activation", "Cash ₹", "Card ₹", "UPI ₹", "Wallet ₹", "Others ₹", "Redeemed ₹", "Balance ₹", "Pay", "Bill ×", "Bill ₹"].map((h) => (
                   <th key={h} style={{ padding: "8px 6px", textAlign: "left", borderBottom: "2px solid #000" }}>{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {filteredWallets.length === 0 ? (
-                <tr><td colSpan={22} style={{ padding: 24, textAlign: "center", color: "#888" }}>No wallet/guestlist entries for this date.</td></tr>
+                <tr><td colSpan={23} style={{ padding: 24, textAlign: "center", color: "#888" }}>No wallet/guestlist entries for this date.</td></tr>
               ) : filteredWallets.map((w) => {
                 // 🔴 UX 2026-05-10 — color chip per category (matches hodclub.in flows)
                 const sourceColor = w.source === "guestlist" ? "#a855f7"
@@ -2086,6 +2092,10 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
                   <td style={{ padding: "6px 6px" }}>{w.agent || "—"}</td>
                   <td style={{ padding: "6px 6px", color: "#555" }}>{fmtTime(w.activatedAt)}</td>
                   <td style={{ padding: "6px 6px", color: w.checkedIn ? GREEN : "#ccc" }}>{w.checkedIn ? "✓" : "—"}</td>
+                  <td style={{ padding: "6px 6px", textAlign: "right", color: w.entryFee > 0 ? "#3b82f6" : "#ccc", fontWeight: w.entryFee > 0 ? 800 : 400 }}
+                      title="Non-redeemable entry fee collected at the door (not loaded into F&B wallet)">
+                    {w.entryFee > 0 ? `₹${w.entryFee.toLocaleString()}` : "—"}
+                  </td>
                   <td style={{ padding: "6px 6px", textAlign: "right" }}>₹{Math.max(0, w.coverActivated - w.topUpTotal).toLocaleString()}</td>
                   <td style={{ padding: "6px 6px", textAlign: "right", color: w.topUpTotal > 0 ? GOLD : "#ccc" }}
                       title={w.rechargeDiscount > 0 ? `Recharge gross ₹${w.rechargeGross.toLocaleString()} · discount given ₹${w.rechargeDiscount.toLocaleString()} (per-transaction, never overwritten)` : "No recharge discount given"}>

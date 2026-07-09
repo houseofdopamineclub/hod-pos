@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { Link } from "wouter";
 import { ArrowLeft, Download, RefreshCw } from "lucide-react";
 import {
-  fetchCoversForRange, fetchEntryOnlyBookingsForRange,
+  fetchCoversForRange, fetchBookingsByRefs,
   type HodCover, type HodBooking,
 } from "@/lib/firestore-hod";
 import { getOperationalNightStr } from "@/lib/utils-pos";
@@ -134,12 +134,22 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
   const load = useCallback(async (from: string, to: string) => {
     setLoading(true); setError("");
     try {
-      const [rows, bookings] = await Promise.all([
-        fetchCoversForRange(from, to),
-        fetchEntryOnlyBookingsForRange(from, to),
-      ]);
+      const rows = await fetchCoversForRange(from, to);
       setCovers(rows);
-      setEntryBookings(bookings);
+      // Derive entry-fee bookings from the cover docs themselves — using their
+      // bookingId/ref to fetch the corresponding booking doc directly. This avoids
+      // any date-field mismatch (cover stores activation date; booking stores event date).
+      const refs = Array.from(
+        new Set(rows.map((c) => String(c.bookingId || c.ref || "")).filter(Boolean))
+      );
+      const allBookings = await fetchBookingsByRefs(refs);
+      // Keep only bookings that collected an entry fee (non-wallet, non-redeemable).
+      const entryFeeBookings = allBookings.filter((b) => {
+        const ef = Number((b as any).entryFee || 0);
+        const et = String((b as any).entryType || "").toLowerCase();
+        return ef > 0 || et === "entryonly" || et === "entry_only" || et === "only_entry";
+      });
+      setEntryBookings(entryFeeBookings);
     } catch (e: any) { setError(e?.message || String(e)); }
     setLoading(false);
   }, []);

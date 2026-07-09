@@ -152,6 +152,11 @@ export interface HodCover {
     // Optional for back-compat with pre-v3.224 bill rows (treated as 0).
     subtotal?: number; discount?: number; serviceCharge?: number; tax?: number;
   }>;
+  /** 🔒 2026-07-09 — 128-bit random token written at cover activation time.
+   *  Appended as `&s=<token>` in every customer wallet URL so sequential cover
+   *  IDs cannot be enumerated. Absent on pre-feature covers (backward-compat:
+   *  wallet.js skips verification when field is missing). */
+  walletSecret?: string;
 }
 
 export interface HodOrderItem {
@@ -1172,6 +1177,12 @@ export interface ActivateCoverInput {
   staffName: string;
 }
 
+function generateWalletSecret(): string {
+  const arr = new Uint8Array(16);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export async function activateCoverForBooking(input: ActivateCoverInput): Promise<{ id: string; cover: HodCover }> {
   const { booking, amount, paymentMethod, paymentSplit, staffName } = input;
   if (paymentMethod === "split") {
@@ -1278,6 +1289,11 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
     // GUESTLIST, entry-only/group → their buckets (via entryType + isGuestList
     // flag, both already on this doc), stag/couple/female → COVER (default).
     source: booking._isGuestList ? "guestlist" : "inhouse_cover",
+    // 🔒 2026-07-09 — use the walletSecret already stored in the booking doc
+    // (generated at purchase time by hodclub.in saveBooking). This keeps the
+    // booking confirmation link valid after activation. Legacy bookings that
+    // pre-date this change have no walletSecret — fall back to a fresh one.
+    walletSecret: (booking as any).walletSecret || generateWalletSecret(),
   };
   // 🆕 2026-07-03 (architect review) — REACTIVATION-AFTER-FORCE-VOID guard.
   // A force-voided cover (voided:true with coverUsed > 0) keeps its redeemed
@@ -1405,7 +1421,7 @@ export async function ensureCoverForAggregatorArrival(input: {
   partySize?: number;
   tableId?: string;
   staffName: string;
-}): Promise<{ created: boolean; docId: string }> {
+}): Promise<{ created: boolean; docId: string; walletSecret?: string }> {
   const docId = input.bookingRef;
   if (!docId) throw new Error("Missing bookingRef");
   const ref = doc(db, COVERS_COL, docId);
@@ -1451,9 +1467,11 @@ export async function ensureCoverForAggregatorArrival(input: {
     // instead of TABLE-TAB view (open menu, order freely). Table guests should
     // never see a cover wallet — they pay at the bill, not up-front.
     isTableBooking: true,
+    walletSecret: generateWalletSecret(),
   };
   await setDoc(ref, cover);
-  return { created: true, docId };
+  const secret = cover.walletSecret as string;
+  return { created: true, docId, walletSecret: secret };
 }
 
 // 🎁 GUESTLIST FREE-ENTRY (2026-05-08): Door staff lets specific regulars in
@@ -1541,6 +1559,9 @@ export async function ensureZeroBalanceCoverForGuest(input: {
       groupSize: 1,
       coverDocId: docId,
       source: isFreeEntry ? "guestlist_free_entry" : "ticket_only_arrival",
+      // 🔒 2026-07-09 — secret token prevents cover-ID enumeration on the
+      // customer wallet. Used in outbound wallet links after arrival.
+      walletSecret: generateWalletSecret(),
     };
     txn.set(ref, cover);
     return true;
@@ -1666,6 +1687,9 @@ export async function createBarWalkinCover(staffName: string): Promise<HodCover>
       // Setting paymentId="walkin_bar_<seq>" stops the cover branch from
       // tagging this as UNKNOWN if anything ever re-classifies it.
       paymentId: `walkin_bar_${seq}`,
+      // 🔒 2026-07-09 — secret token prevents cover-ID enumeration on the
+      // customer wallet. Generated at cover creation; stamped on every outbound link.
+      walletSecret: generateWalletSecret(),
     };
     txn.set(counterRef, { seq, updatedAt: new Date().toISOString() }, { merge: true });
     txn.set(doc(db, COVERS_COL, refStr), cv);
@@ -1856,6 +1880,24 @@ export async function fetchCoversForRange(startNight: string, endNight: string):
   return snap.docs.map((d) => ({ id: d.id, ...d.data() } as HodCover));
 }
 
+/** Fetch booking docs by their `ref` field (up to 30 at once via Firestore `in`).
+ *  Used by DoorCoversPage to look up entry-fee data for bookings whose cover
+ *  has already been activated — avoids any date-field mismatch between the
+ *  cover doc (activation date) and the booking doc (event/booked date). */
+export async function fetchBookingsByRefs(refs: string[]): Promise<HodBooking[]> {
+  if (!refs.length) return [];
+  const results: HodBooking[] = [];
+  // Firestore `in` supports max 30 values per query.
+  for (let i = 0; i < refs.length; i += 30) {
+    const batch = refs.slice(i, i + 30);
+    const snap = await getDocs(
+      query(collection(db, BOOKINGS_COL), where("ref", "in", batch)),
+    );
+    snap.docs.forEach((d) => results.push({ id: d.id, ...d.data() } as HodBooking));
+  }
+  return results;
+}
+
 /** Fetch paid entry-only bookings (entryType "entryonly") that have been
  *  checked in for a given operational-night range. Used by DoorCoversPage to
  *  show entry-fee collection alongside wallet covers. */
@@ -1874,13 +1916,18 @@ export async function fetchEntryOnlyBookingsForRange(
   return snap.docs
     .map((d) => ({ id: d.id, ...d.data() } as HodBooking))
     .filter((b) => {
-      const et = String((b as any).entryType || "").toLowerCase();
-      if (et !== "entryonly" && et !== "entry_only" && et !== "only_entry") return false;
-      // Must be checked in (collected at door) OR paid online (Razorpay paymentId).
+      // Walk-in bookings (created at the door) never have checkedIn:true set —
+      // that field is only written by checkInGuest() for ticket-lookup flows.
+      // The correct paid test is: non-empty paymentId that isn't the "comp_"
+      // prefix (which marks ₹0 free-entry comps that collected no money).
       const pid = String(b.paymentId || "");
-      const paidOnline = !!pid && !pid.startsWith("cash_");
-      const cashCollected = pid.startsWith("cash_") && !!b.checkedIn;
-      return paidOnline || cashCollected;
+      if (!pid || pid.startsWith("comp_")) return false;
+      const et = String((b as any).entryType || "").toLowerCase();
+      const isEntryType = et === "entryonly" || et === "entry_only" || et === "only_entry";
+      // Also catch online bookings (hodclub.in) where entryFee > 0 but entryType
+      // may differ — the entryFee field is the ground truth for "entry money collected".
+      const hasEntryFee = Number((b as any).entryFee || 0) > 0;
+      return isEntryType || hasEntryFee;
     });
 }
 
@@ -5009,6 +5056,8 @@ export async function createWalkInTable(
     // 🔴 2026-05-22 (Khushi COST FIX) — date is REQUIRED so tonight-scoped
     // covers feed (subscribeToCoversForNight) catches this walk-in.
     date: getOperationalNightStr(),
+    // 🔒 2026-07-09 — secret token prevents cover-ID enumeration on the customer wallet.
+    walletSecret: generateWalletSecret(),
   }, { merge: true });
 
   const d = doc(db, TABLE_RES_COL, ref);

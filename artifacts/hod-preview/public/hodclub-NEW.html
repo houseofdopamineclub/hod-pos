@@ -4430,7 +4430,7 @@ function renderWalletPage(bookingRef){
         +'<div style="font-size:11px;color:var(--muted);">Show this to your captain on arrival</div>'
         +'<div style="font-family:monospace;font-size:14px;color:var(--gold);margin-top:8px;letter-spacing:2px;">'+sanitize(cv.ref||cv.bookingId||'')+'</div>';
       waitDiv.appendChild(qrWait);
-      generateLocalQR('wallet-qr-wait','https://hodclub.in/?verify='+encodeURIComponent(cv.ref||cv.bookingId||cv.id||''));
+      generateLocalQR('wallet-qr-wait','https://hodclub.in/?verify='+encodeURIComponent(cv.ref||cv.bookingId||cv.id||'')+(cv.walletSecret?'&s='+encodeURIComponent(cv.walletSecret):''));
       // Waiting message
       var waitMsg=document.createElement('div');
       waitMsg.style.cssText='background:rgba(201,168,76,.06);border:1.5px solid rgba(201,168,76,.25);border-radius:16px;padding:24px 20px;text-align:center;margin-bottom:16px;';
@@ -4513,7 +4513,7 @@ function renderWalletPage(bookingRef){
       +_walletNote
       +'<div style="font-size:11px;color:var(--gold);margin-top:6px;font-family:monospace;letter-spacing:1px;">'+sanitize(cv.ref||cv.bookingId||'')+'</div>';
     qrSec.appendChild(qrWrap);qrSec.appendChild(qrInfo2);inner.appendChild(qrSec);
-    generateLocalQR('wallet-qr-wrap','https://hodclub.in/?verify='+encodeURIComponent(cv.ref||cv.bookingId||cv.id||'')+'');
+    generateLocalQR('wallet-qr-wrap','https://hodclub.in/?verify='+encodeURIComponent(cv.ref||cv.bookingId||cv.id||'')+(cv.walletSecret?'&s='+encodeURIComponent(cv.walletSecret):''));
 
     // For event tickets — show bartender instruction then the menu below
     if(!cv.isTableBooking){
@@ -4979,7 +4979,7 @@ function renderWalletPage(bookingRef){
             overlay.onclick=function(e){if(e.target===overlay)overlay.remove();};
             document.body.appendChild(overlay);
             // Generate QR
-            setTimeout(function(){generateLocalQR('order-qr-popup','https://hodclub.in/?verify='+(cv.ref||cv.bookingId||'')+'');},100);
+            setTimeout(function(){generateLocalQR('order-qr-popup','https://hodclub.in/?verify='+(cv.ref||cv.bookingId||'')+(cv.walletSecret?'&s='+encodeURIComponent(cv.walletSecret):''));},100);
           }
 
           if(cv.isTableBooking&&cv.ref){
@@ -5297,8 +5297,8 @@ function renderWalletPage(bookingRef){
           +'<span>Total</span><span style="color:var(--gold);">₹'+total.toLocaleString('en-IN')+'</span></div></div>'
           +'<div style="font-size:12px;color:var(--muted);">Wallet Balance: ₹'+bal.toLocaleString('en-IN')+'</div>';
         inner.appendChild(conf);
-        generateLocalQR('conf-qr-wrap', 'https://hodclub.in/?verify='+encodeURIComponent(cv.ref||cv.bookingId||cv.id||'')+'');
-      setTimeout(function(){generateLocalQR('conf-qr-wrap','https://hodclub.in/?verify='+encodeURIComponent(cv.ref||cv.bookingId||cv.id||'')+'');
+        generateLocalQR('conf-qr-wrap', 'https://hodclub.in/?verify='+encodeURIComponent(cv.ref||cv.bookingId||cv.id||'')+(cv.walletSecret?'&s='+encodeURIComponent(cv.walletSecret):''));
+      setTimeout(function(){generateLocalQR('conf-qr-wrap','https://hodclub.in/?verify='+encodeURIComponent(cv.ref||cv.bookingId||cv.id||'')+(cv.walletSecret?'&s='+encodeURIComponent(cv.walletSecret):''));
         // Add feedback form below QR
         showCaptainFeedback(inner, total, true);},400);
       }).catch(function(e){
@@ -5380,7 +5380,7 @@ function renderWalletPage(bookingRef){
                     +'<div style="font-size:12px;color:var(--muted);line-height:1.7;">Show your QR at the entrance. Free entry before 9 PM.<br>After 9 PM, a cover charge may apply at the door.</div>'
                     +'</div>';
                   inner.appendChild(glDiv);
-                  setTimeout(function(){generateLocalQR('gl-qr-wrap','https://hodclub.in/?verify='+encodeURIComponent(bookingRef));},200);
+                  setTimeout(function(){generateLocalQR('gl-qr-wrap','https://hodclub.in/?verify='+encodeURIComponent(bookingRef)+(cv.walletSecret?'&s='+encodeURIComponent(cv.walletSecret):''));},200);
                 } else {
                   inner.innerHTML='<div style="text-align:center;padding:60px 20px;color:var(--muted);">Guest list entry not found.</div>';
                 }
@@ -5422,7 +5422,7 @@ function renderWalletPage(bookingRef){
                     '<div style="font-size:12px;color:var(--muted);line-height:1.7;">When you arrive, show your QR at the entrance. Our door staff will check you in and activate your cover wallet.<br><br>Your cover balance will be loaded and you can start ordering drinks & food!</div>'+
                   '</div>';
                 inner.appendChild(ticketDiv);
-                setTimeout(function(){generateLocalQR('ticket-qr-wrap','https://hodclub.in/?verify='+encodeURIComponent(bookingRef));},200);
+                setTimeout(function(){generateLocalQR('ticket-qr-wrap','https://hodclub.in/?verify='+encodeURIComponent(bookingRef)+(cv.walletSecret?'&s='+encodeURIComponent(cv.walletSecret):''));},200);
               } else {
                 inner.innerHTML='<div style="text-align:center;padding:60px 20px;">'+
                   '<div style="font-size:48px;margin-bottom:12px;">🎟️</div>'+

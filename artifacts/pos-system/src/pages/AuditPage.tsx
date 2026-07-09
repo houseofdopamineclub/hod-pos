@@ -372,6 +372,16 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       for (const [key, b] of finalByRef.entries()) {
         if ((b.total || 0) <= 0) finalByRef.delete(key);
       }
+      // Defence-in-depth: any bill from the NC bar tab (tableId = "NC") that has
+      // zero GST is a comp / ladies / owner bill regardless of paymentMethod string.
+      // NC Bill Due is the ONLY NC-tableId bill that carries real GST — it stays.
+      // This catches old records where paymentMethod was missing or mis-spelled.
+      for (const [key, b] of finalByRef.entries()) {
+        if (
+          (b.tableId || "").toUpperCase() === "NC" &&
+          (b.cgst || 0) === 0 && (b.sgst || 0) === 0
+        ) finalByRef.delete(key);
+      }
 
       const invoices = Array.from(finalByRef.values()).sort((a, b) => (a.at > b.at ? 1 : -1));
       const reprintCount = bills.length - invoices.length;

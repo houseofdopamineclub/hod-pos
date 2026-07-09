@@ -934,8 +934,10 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
       : `cmp:${(r.tableId || "").toUpperCase()}|${r.bookedAt || ""}|${num(r.amountPaid)}|${r.arrivalTime || ""}`;
     if (seen.has(dedupeKey)) return;
     seen.add(dedupeKey);
-    if ((r.paymentStatus || "").toLowerCase() !== "paid") return;     // settled only
+    const ps = (r.paymentStatus || "").toLowerCase();
+    if (ps !== "paid" && ps !== "settled") return;                    // settled only
     if ((r as { complimentary?: boolean }).complimentary) return;     // comp → NC dashboard
+    if ((r as { ownerTab?: boolean }).ownerTab) return;               // OWNER tab → NC register only, not a real sale
 
     const items = (r.tabRounds || []).flatMap((rd) => rd.items || []);
     const bd = computeHodBreakdown(items);

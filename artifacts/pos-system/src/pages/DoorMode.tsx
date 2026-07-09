@@ -10,7 +10,7 @@ import {
   updateReservationDetails,
   ensureZeroBalanceCoverForGuest,
   subscribeToHodEvents, subscribeToHodEventsRecent, type HodEvent,
-  getCoverForBooking, activateCoverForBooking, editCoverAmount, voidActivatedCover,
+  getCoverForBooking, getCoverByRef, activateCoverForBooking, editCoverAmount, voidActivatedCover,
   ensureCoverForAggregatorArrival, createAggregatorTableBooking,
   createWalkInTicketBooking, createWalkInGuestlistEntry, createWalkInTableReservation,
   createCorporateTableBooking,
@@ -23,6 +23,13 @@ import {
 import { subscribeToEdcDefaultVendor } from "@/lib/firestore";
 import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
+
+/** Builds a wallet URL. Appends &s=<walletSecret> when available so
+ *  customers cannot enumerate other wallets by guessing sequential cover IDs. */
+function mkWalletUrl(ref: string, walletSecret?: string): string {
+  const base = `https://hodclub.in/?wallet=${encodeURIComponent(ref)}`;
+  return walletSecret ? `${base}&s=${encodeURIComponent(walletSecret)}` : base;
+}
 
 // L-A1 — Manager PIN gate for door-side aggregator booking creation when
 // the door agent applies a discount higher than the source's default by more
@@ -339,7 +346,7 @@ function CoverActivationModal({ booking, agentName, onClose }: { booking: HodBoo
   const sendWhatsApp = (cover: HodCover) => {
     const phone = (booking.phone || "").replace(/\D/g, "").slice(-10);
     if (phone.length !== 10) return;
-    const link = `https://hodclub.in/?wallet=${encodeURIComponent(booking.ref || cover.id)}`;
+    const link = mkWalletUrl(booking.ref || cover.id, cover.walletSecret);
     const msg = encodeURIComponent(
       `Hi ${booking.name || "there"}! 🥳\n\nYour HOD Cover Wallet of ₹${cover.coverActivated.toLocaleString("en-IN")} is now ACTIVE! 🎉\n\n💰 Wallet Balance: ₹${cover.coverActivated.toLocaleString("en-IN")}\n100% redeemable on Food & Drinks\n\n📲 Pre-order here:\n${link}\n\nHouse of Dopamine | Koramangala 🎵`
     );
@@ -2322,10 +2329,11 @@ function buildBookingWhatsAppText(b: HodBooking, walletUrl: string): string {
 async function sendBookingWhatsApp(
   b: HodBooking,
   onShowQr: (m: { bookingRef: string; walletUrl: string; customerName: string; reason: string }) => void,
+  walletSecret?: string,
 ) {
   const phone = (b.phone || "").replace(/\D/g, "").slice(-10);
   const ref = b.ref || b.id;
-  const link = `https://hodclub.in/?wallet=${encodeURIComponent(ref)}`;
+  const link = mkWalletUrl(ref, walletSecret);
   const customerName = b.name || "Guest";
   // 🔴 2026-05-21 (Khushi) — category + paid-status aware template routing.
   // pickBookingTemplate picks one of the 7 approved templates (or returns
@@ -2366,6 +2374,7 @@ async function sendBookingWhatsApp(
 async function sendGuestlistWhatsApp(
   g: HodGuestlistEntry,
   onShowQr: (m: { bookingRef: string; walletUrl: string; customerName: string; reason: string }) => void,
+  walletSecret?: string,
 ) {
   const phone = (g.phone || "").replace(/\D/g, "").slice(-10);
   // 🔴 BUGFIX 2026-05-10 (Khushi spotted) — hodclub.in ONLY handles `?wallet=`.
@@ -2374,7 +2383,7 @@ async function sendGuestlistWhatsApp(
   // links opened a blank home page. Fallback: use ref → id so legacy guestlist
   // entries (no ref field) still get a working URL.
   const glRef = (g as any).ref || g.id;
-  const link = `https://hodclub.in/?wallet=${encodeURIComponent(glRef)}`;
+  const link = mkWalletUrl(glRef, walletSecret);
   const customerName = g.name || "Guest";
   const eventTitle = g.eventTitle || "Tonight at H.O.D";
   const dateNice = formatBookingDateNice((g as any).date);
@@ -3186,7 +3195,7 @@ function BookingsListTab({ kind, agentName, query, eventId, eventDate, onCover, 
           onClose={() => setDetail(null)}
           onCover={onCover}
           onShowQr={onShowQr}
-          onSendWhatsApp={(b) => sendBookingWhatsApp(b, onShowQr)}
+          onSendWhatsApp={(b) => sendBookingWhatsApp(b, onShowQr, covers.find(c => c.ref === b.ref || c.id === b.id)?.walletSecret)}
           eventDate={eventDate}
         />
       )}
@@ -4282,8 +4291,9 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
       // no covers doc and never got a HOD WhatsApp. Mint a zero-balance wallet
       // (so the menu URL unlocks for them) and fire WhatsApp via Meta Cloud API.
       if (isAggregator && r.bookingRef) {
+        let _aggSecret: string | undefined;
         try {
-          await ensureCoverForAggregatorArrival({
+          const _aggResult = await ensureCoverForAggregatorArrival({
             bookingRef: r.bookingRef,
             name: r.customerName || "",
             phone: r.phone || "",
@@ -4292,10 +4302,11 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
             tableId: r.tableId,
             staffName: agentName,
           });
+          _aggSecret = _aggResult.walletSecret;
         } catch (e) { console.warn("[door] aggregator cover mint failed", e); }
 
         const phone = (r.phone || "").replace(/\D/g, "").slice(-10);
-        const link = `https://hodclub.in/?wallet=${encodeURIComponent(r.bookingRef)}`;
+        const link = mkWalletUrl(r.bookingRef, _aggSecret);
         const customerName = r.customerName || "Guest";
         const tableLabel = r.tableId || "your table";
         const floorLabel = r.floorLabel || r.floor || "";
@@ -4404,7 +4415,8 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
   const handleWhatsapp = async (r: HodTableReservation) => {
     const phone = (r.phone || "").replace(/\D/g, "").slice(-10);
     const ref = r.bookingRef || "";
-    const link = ref ? `https://hodclub.in/?wallet=${encodeURIComponent(ref)}` : "https://hodclub.in";
+    const _cv = ref ? await getCoverByRef(ref).catch(() => null) : null;
+    const link = ref ? mkWalletUrl(ref, _cv?.walletSecret) : "https://hodclub.in";
     const customerName = r.customerName || "Guest";
     const tableLabel = r.tableId || "your table";
     const floorLabel = r.floorLabel || "";
@@ -5183,9 +5195,10 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
                     (their menu differs; no wallet). Show for all other rows. */}
                 {!isCorporateTableRes(r) && (
                 <button
-                  onClick={() => {
+                  onClick={async () => {
                     const refId = r.bookingRef || r._docId;
-                    const link = `https://hodclub.in/?wallet=${encodeURIComponent(refId)}`;
+                    const _cv = refId ? await getCoverByRef(refId).catch(() => null) : null;
+                    const link = mkWalletUrl(refId, _cv?.walletSecret);
                     onShowQr({
                       bookingRef: refId,
                       walletUrl: link,
@@ -6710,7 +6723,7 @@ function UnifiedWalkInModal({
 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [done, setDone] = useState<{ ref: string; phone: string; isCover: boolean; total: number; coverAmount: number } | null>(null);
+  const [done, setDone] = useState<{ ref: string; phone: string; isCover: boolean; total: number; coverAmount: number; walletSecret?: string } | null>(null);
   const [showQrModal, setShowQrModal] = useState<{ url: string; title: string } | null>(null);
   // 🆕 2026-06-30 (Khushi) — the wallet QR on the success screen is HIDDEN by
   // default. The door girl taps SHOW SCANNER (or SHOW QR) → Manager PIN (8888)
@@ -6974,7 +6987,7 @@ function UnifiedWalkInModal({
         }
       }
 
-      setDone({ ref: savedRef, phone: waPhone, isCover: kind === "cover" || (kind === "onlyentry" && walletAmount > 0), total, coverAmount: walletAmount });
+      setDone({ ref: savedRef, phone: waPhone, isCover: kind === "cover" || (kind === "onlyentry" && walletAmount > 0), total, coverAmount: walletAmount, walletSecret: verify?.walletSecret });
       setActionMsg(kind === "guestlist"
         ? `✅ GUEST LIST CONFIRMED · ENTRY LOGGED (no wallet · no WhatsApp)${linkMsg}`
         : kind === "onlyentry"
@@ -6987,7 +7000,9 @@ function UnifiedWalkInModal({
       // the instant it isn't confirmed (cold walk-ins can only be reached by
       // an APPROVED Meta template; free text can't deliver outside the 24h
       // window — so the QR is the reliable handoff).
-      const walletUrl = `https://hodclub.in/?wallet=${encodeURIComponent(savedRef)}`;
+      // 🔒 2026-07-09 — use walletSecret from the verified cover doc so every
+      // outbound link (WhatsApp, email, QR modal) carries the secret token.
+      const walletUrl = mkWalletUrl(savedRef, verify?.walletSecret);
 
       // 🆕 2026-06-02 (Khushi) — EMAIL the confirmation. Previously the door
       // walk-in flow ONLY sent WhatsApp; the email Cloud Function was never
@@ -7149,7 +7164,9 @@ function UnifiedWalkInModal({
     // link (https://hodclub.in/?wallet=REF), matching the auto-fired
     // WhatsApp message exactly. The customer's wallet page on hodclub.in
     // already shows the menu, so 1 link covers both. No more 2 messages.
-    const walletUrl = `https://hodclub.in/?wallet=${encodeURIComponent(done.ref)}`;
+    // 🔒 2026-07-09 — include walletSecret so QR, RESEND WALLET and SEND VIA
+    // WHATSAPP (THIS DEVICE) all carry the same secured link as the auto-fire.
+    const walletUrl = mkWalletUrl(done.ref, done.walletSecret);
 
     // 📲 RESEND WALLET — fallback in case the auto-fire WhatsApp didn't
     // land (Meta rate limit / customer blocked etc). Re-uses the SAME
@@ -9464,9 +9481,14 @@ export function LiveReportsModal({ agentName, tableResByDate, selectedEventId, e
   //   (b) Cash at door → checkedIn = true (door agent collected)
   const isActuallyPaid = (b: any) => {
     const pid = String(b?.paymentId || "");
-    const paidOnline = pid && !pid.startsWith("cash_");
-    const cashCollected = pid.startsWith("cash_") && !!b?.checkedIn;
-    return paidOnline || cashCollected;
+    if (!pid || pid.startsWith("comp_")) return false;
+    // Walk-in bookings created at the door (isWalkIn:true) always collected money
+    // at the door — no checkedIn flag is set on them by design.
+    if (b?.isWalkIn) return true;
+    // Online Razorpay: paymentId always starts with "pay_".
+    if (pid.startsWith("pay_")) return true;
+    // Legacy: cash at door where checkedIn was explicitly written.
+    return pid.startsWith("cash_") && !!b?.checkedIn;
   };
   const paidTicketBookings = ticketBookings.filter(isActuallyPaid);
   const paidEntryBookings  = entryBookings.filter(isActuallyPaid);
@@ -9481,8 +9503,13 @@ export function LiveReportsModal({ agentName, tableResByDate, selectedEventId, e
            Number((b as any).entryFee || 0) > 0 && isActuallyPaid(b)
   );
   const extraEntryFromCoverWalkins = coverWalkinWithEntry.reduce((s, b) => s + Number((b as any).entryFee || 0), 0);
-  // Entry-ONLY amount — entry-pass bookings + cover walk-ins that also paid an entry fee
-  const totalPaidEntryOnlyAmt = paidEntryBookings.reduce((s, b) => s + (Number(b.total) || 0), 0) + extraEntryFromCoverWalkins;
+  // Entry-ONLY amount — entry-pass bookings + cover walk-ins that also paid an entry fee.
+  // Use entryFee field (non-redeemable portion only) when present; fall back to total
+  // for legacy bookings created before the entryFee field was introduced.
+  const totalPaidEntryOnlyAmt = paidEntryBookings.reduce((s, b) => {
+    const entryPortion = Number((b as any).entryFee || 0) || Number(b.total) || 0;
+    return s + entryPortion;
+  }, 0) + extraEntryFromCoverWalkins;
   const totalEntryOnly = entryBookings.length;
   // CHECK-INS across all sources
   const totalCheckedIn =
