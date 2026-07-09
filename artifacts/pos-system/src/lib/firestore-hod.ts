@@ -2090,6 +2090,14 @@ export async function activateCoverOrder(
     const walletDebit = Math.round((total - directUse) * 100) / 100;
     const freshNewBal = freshBal - walletDebit;
     if (freshNewBal < 0) throw new Error(`Insufficient balance (₹${freshBal} available, ₹${walletDebit} needed)`);
+    // Guard: reject any debit against a wallet that has already expired (previous night's cover).
+    // Mirrors the same check in the captain-side redeemWalletForTable transaction.
+    if (fd.expiresAt) {
+      const exp = new Date(fd.expiresAt).getTime();
+      if (exp && exp < Date.now()) {
+        throw new Error(`Wallet expired at ${new Date(exp).toLocaleString()} — cannot charge a previous night's cover`);
+      }
+    }
 
     const lastAct = fd.lastActivatedAt ? new Date(fd.lastActivatedAt).getTime() : 0;
     if (Date.now() - lastAct < 30000) {
