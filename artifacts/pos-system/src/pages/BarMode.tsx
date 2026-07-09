@@ -7,7 +7,7 @@ import {
   sha256, searchCovers, searchBookingsAndGuestlist, subscribeToCover, rechargeCover, recordPendingDirectPayment, activateCoverOrder, parkBarOrder, subscribeBarParkedCovers, healBarParkedFlag,
   logBarSession, printKOT, printBill, recordWalletBillPrint, runBillBookkeepingBg, voidWalletBill, voidWalletRound, printBillVoid, printKOTVoid,
   recordPendingPaymentScreenshot,
-  getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, allocateInvoiceNumber,
+  getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, allocateInvoiceNumber, allocateNcInvoiceNumber,
   coverDocIdFor, subscribeToCoversForNight, subscribeToBookingsForNights, sumPaidEntryCollected, type HodBooking, getTabletFloor, setTabletFloor,
   // 2026-05-21 — KDS (Kitchen Display) — write food items to chef screen on KOT fire,
   // listen for ready-bumps so bartender can run-the-pass when food is up.
@@ -5245,6 +5245,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       if (kind === "comp") {
         // FREE give-away ≤ ₹1000, NO SC/GST, amountDue 0 (never surfaces in the
         // settle list). paymentMethod "complimentary" so the dashboard tags it.
+        const ncInvNum = await allocateNcInvoiceNumber();
         await createBillDue({
           kind: "comp",
           customerName: name.trim(),
@@ -5255,6 +5256,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           subtotal: compChk.subtotal, serviceCharge: 0, tax: 0, totalBill: compChk.subtotal,
           paymentMethod: "complimentary",
           staff: staffName, token,
+          ncInvoiceNumber: ncInvNum || null,
         });
         // 🆕 COMP bill — SUBTOTAL ONLY, NO SC/GST (comp is tax-free). Best-effort.
         billBestEffort(printBill({
@@ -5273,6 +5275,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
         // price, NO SC/GST, NO ₹1000 cap. One-shot row like COMP (amountDue 0,
         // compApplied = value). NEVER counts in Net/Gross — the NC dashboard
         // shows tonight + running totals from these rows.
+        const ncInvNum = await allocateNcInvoiceNumber();
         await createBillDue({
           kind: "ladies",
           customerName: name.trim(),
@@ -5283,6 +5286,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           subtotal: subtotalRaw, serviceCharge: 0, tax: 0, totalBill: subtotalRaw,
           paymentMethod: "complimentary",
           staff: staffName, token,
+          ncInvoiceNumber: ncInvNum || null,
         });
         // LADIES bill — SUBTOTAL ONLY, NO SC/GST (free give-away). Best-effort.
         billBestEffort(printBill({
@@ -6587,7 +6591,7 @@ function NcReportsTab({
       const s = v == null ? "" : String(v);
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
-    const cols = ["Time","Status","Guest","Phone","Role","Token","ApprovedBy","LoggedBy","ClearedBy","Method","Items","TotalBill","CompValue","Due","DiscountPct","DiscountValue","FinalPaid"];
+    const cols = ["NC Bill No","Time","Status","Guest","Phone","Role","Token","ApprovedBy","LoggedBy","ClearedBy","Method","Items","TotalBill","CompValue","Due","DiscountPct","DiscountValue","FinalPaid"];
     const lines = [cols.join(",")];
     for (const r of rows) {
       const items = (r.items || []) as Array<{ qty?: number; n?: string; name?: string; p?: number; price?: number; free?: boolean }>;
@@ -6609,6 +6613,7 @@ function NcReportsTab({
         : "";
       const ts = tsOf(r);
       lines.push([
+        r.ncInvoiceNumber || "",
         ts ? new Date(ts).toISOString() : "",
         r.status === "open" ? "OPEN" : (r.paymentMethod === "waived" ? "WAIVED" : "PAID"),
         r.customerName || "",
@@ -6712,7 +6717,10 @@ function NcReportsTab({
                   </div>
                   <div>
                     <div style={{ fontSize: 15, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.3 }}>{r.customerName || "—"}</div>
-                    <div style={{ fontSize: 12, color: "#6B6B6B", marginTop: 3, fontWeight: 600 }}>{r.customerPhone || ""}</div>
+                    {r.ncInvoiceNumber && (
+                      <div style={{ fontSize: 11, color: "#FF90E8", marginTop: 2, fontWeight: 900, letterSpacing: 0.8, fontFamily: "'Space Grotesk', sans-serif" }}>{r.ncInvoiceNumber}</div>
+                    )}
+                    <div style={{ fontSize: 12, color: "#6B6B6B", marginTop: 2, fontWeight: 600 }}>{r.customerPhone || ""}</div>
                   </div>
                   <div style={{ fontSize: 14, fontWeight: 800, color: "#000", letterSpacing: 0.4 }}>{r.role || "—"}</div>
                   <div style={{ fontSize: 13, color: "#6B6B6B", fontWeight: 600 }}>

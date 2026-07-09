@@ -136,6 +136,12 @@ export interface BillDueDoc {
   // ───────── 🆕 2026-06-30 NC rework fields (all OPTIONAL → legacy-safe) ─────────
   /** Which of the 3 NC kinds this row is. Undefined = legacy comp+overage row. */
   kind?: NcKind | null;
+  /** 🆕 2026-07-09 (Khushi) — Persistent NC invoice number (e.g. `NC2627001`)
+   *  allocated from a separate FY-sequential counter at the time the NC row is
+   *  created. Stored here so the NC Register CSV/AuditPage always shows the
+   *  authoritative number. Absent on legacy rows — the export falls back to a
+   *  generated placeholder for historical entries. */
+  ncInvoiceNumber?: string | null;
   /** Slug of customerName used to MATCH a person's persistent NC BILL DUE tab
    *  across nights (lower-cased, alnum-hyphenated). */
   nameKey?: string | null;

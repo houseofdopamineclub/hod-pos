@@ -5524,6 +5524,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
     setBusy(true);
     try {
       let refId = "";
+      let tableWalletSecret: string | undefined;
       let summary = "";
       const sharedExtras = {
         email: email.trim() || undefined,
@@ -5532,7 +5533,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
       };
       if (tab === "tables") {
         const unlockNow = shouldUnlockNow();
-        refId = await createWalkInTableReservation({
+        const _tblResult = await createWalkInTableReservation({
           customerName: name.trim(), phone: phone.trim(), partySize: pax,
           date: bookingDate, arrivalTime: arrival.trim(),
           tableId: tableId || undefined, floor: floor || undefined,
@@ -5544,6 +5545,10 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           markArrived: unlockNow, unlockMenu: unlockNow,
           ...sharedExtras,
         });
+        // 🔒 2026-07-09 — extract ref + walletSecret; secret only set when
+        // unlockMenu=true (menu unlock writes the cover with the secret token).
+        refId = _tblResult.ref;
+        tableWalletSecret = _tblResult.walletSecret;
         summary = "TABLE BOOKING (IN-HOUSE)";
       } else if (tab === "aggregator") {
         // Same-day arriving-now → unlock menu + stamp arrival immediately.
@@ -5584,7 +5589,9 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
       // WhatsApp AND email to the customer with the wallet link, then show an
       // IN-APP success screen (no more browser alert()). All sends are
       // fail-open: a notification problem must never block the booking.
-      const walletUrl = `https://hodclub.in/?wallet=${encodeURIComponent(refId)}`;
+      // 🔒 2026-07-09 — include walletSecret so WhatsApp, email, and the
+      // in-app QR all carry the &s= token required by the new wallet.js check.
+      const walletUrl = mkWalletUrl(refId, tableWalletSecret);
       const cleanPhone = phone.replace(/\D/g, "").slice(-10);
       const tableLabel = tableId ? (doorProxyLabel(tableId) || tableId) : "your table";
       const floorLabelStr = floorOpt?.label || "";
@@ -6521,7 +6528,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
               if (amenitiesTotal > 0 && !amenitiesPayMode) { setErr("Select how add-ons were paid (Cash / UPI / Card / Split)"); return; }
               setBusy(true);
               try {
-                const refId = await createWalkInTableReservation({
+                const _covTblResult = await createWalkInTableReservation({
                   customerName: name.trim(), phone: phone.trim(), partySize: pax,
                   date: bookingDate, arrivalTime: arrival.trim(),
                   tableId: tableId || undefined, floor: floor || undefined,
@@ -6537,7 +6544,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
                 // pre-filled + linked back to this reservation so activation
                 // patches both docs.
                 onActivateCoverTable({
-                  tableResRef: refId,
+                  tableResRef: _covTblResult.ref,
                   arrivalTime: arrival.trim(),
                   prefill: { name: name.trim(), phone: phone.trim(), email: email.trim(), pax, girls: Number(girls) || 0, boys: Number(boys) || 0 },
                   tableInfo: {

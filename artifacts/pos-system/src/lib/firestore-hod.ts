@@ -4583,6 +4583,10 @@ export interface BillAuditRow {
    *  bill was settled. Maps to `paymentMode` on table reservations and
    *  `paymentMode`/`paymentChannel` on wallet covers. */
   paymentMethod: string;
+  /** Per-tender split amounts (e.g. [{method:"cash",amount:300},{method:"upi",amount:200}]).
+   *  Present when the bill was settled with a split payment or when the KOT
+   *  print record carries a tenders array. Omitted for single-mode or older bills. */
+  tenders?: Array<{ method: string; amount: number }>;
 }
 /** Latest round's placedBy with a REAL staff name — skips the legacy generic
  *  literals ("Captain"/"Staff"/…) and customer self-orders (no placedBy).
@@ -4645,7 +4649,10 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
         isDuplicate: e.isDuplicate, billNumber: e.billNumber, invoiceNumber: invNum, printIndex: i + 1,
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
         serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0, captain,
-        paymentMethod: String((data as any).paymentMode || (data as any).paymentChannel || ""),
+        // Bar covers are always paid via the prepaid wallet balance — fall back
+        // to "wallet" so the Audit popup always shows a payment mode.
+        paymentMethod: String((data as any).paymentMode || (data as any).paymentChannel || "wallet"),
+        tenders: Array.isArray((data as any).tenders) ? (data as any).tenders : undefined,
       });
     });
   });
@@ -4658,7 +4665,13 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
     const items = flattenRoundItems(data.tabRounds);
     const invNum = String((data as { invoiceNumber?: string }).invoiceNumber || "");
     const captain = latestRoundPuncher(data.tabRounds);
-    log.forEach((e: typeof log[number] & { itemCount?: number; subtotal?: number; discount?: number; serviceCharge?: number; tax?: number }, i) => {
+    // Per-tender split stored on the reservation at markTablePaid time.
+    const resTenders: Array<{ method: string; amount: number }> | undefined =
+      Array.isArray((data as any).tenders) ? (data as any).tenders : undefined;
+    log.forEach((e: typeof log[number] & { itemCount?: number; subtotal?: number; discount?: number; serviceCharge?: number; tax?: number; tenders?: Array<{ method: string; amount: number }> }, i) => {
+      // Per-print tenders (saved alongside each log entry) take priority over
+      // the reservation-level tenders (which reflect the LAST settlement only).
+      const logTenders = Array.isArray(e.tenders) ? e.tenders : undefined;
       rows.push({
         at: e.at, source: "table", docId: d.id,
         ref: (data.tableId || d.id).toUpperCase(), customerName: data.customerName || "",
@@ -4667,6 +4680,7 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
         serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0, captain,
         paymentMethod: String(data.paymentMode || ""),
+        tenders: logTenders ?? resTenders,
       });
     });
   });
@@ -4683,6 +4697,8 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
   // exactly what was charged. The full log is still stored untouched (audit
   // trail); `printIndex` carries the total print count so a reprint is still
   // visible, but the kept row is the authoritative invoice (never a "DUPLICATE").
+  // Pass 1 — collapse multiple billPrintLog entries on the SAME Firestore doc
+  // (e.g. captain tapped PRINT BILL twice → both entries live in the same doc).
   const finalByDoc = new Map<string, BillAuditRow>();
   for (const r of rows) {
     const key = `${r.source}|${r.docId}`;
@@ -4691,7 +4707,31 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
     const latest = !prev || r.at > prev.at ? r : prev;
     finalByDoc.set(key, { ...latest, isDuplicate: false, printIndex: count });
   }
-  const deduped = Array.from(finalByDoc.values());
+  // Pass 2 — collapse the same bill that appears in BOTH a tableReservation and a
+  // wallet cover (or across multiple reservation docs for the same table across
+  // nights that are still in the collection). Key: stripped invoice base + tableRef
+  // + operational night (7 AM IST boundary), matching the loadPast de-dup logic.
+  // Inherit the NC/comp paymentMethod from whichever entry carries it so the
+  // isNcBillPm filter can exclude it correctly from the Bills tab count.
+  const _brf = (bn: string) => bn.replace(/-\d+$/, "");
+  const _opn = (at: string) =>
+    new Date(new Date(at).getTime() - 7 * 3600_000)
+      .toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const finalByBill = new Map<string, BillAuditRow>();
+  for (const r of Array.from(finalByDoc.values())) {
+    const key = r.invoiceNumber || r.billNumber
+      ? `${_brf(r.invoiceNumber || r.billNumber || "")}|${r.ref}|${_opn(r.at)}`
+      : `__${r.ref}__${r.at}`;
+    const prev = finalByBill.get(key);
+    if (!prev) {
+      finalByBill.set(key, r);
+    } else {
+      const pm = r.paymentMethod || prev.paymentMethod;
+      const latest = r.at > prev.at ? r : prev;
+      finalByBill.set(key, { ...latest, paymentMethod: pm });
+    }
+  }
+  const deduped = Array.from(finalByBill.values());
   deduped.sort((a, b) => (b.at > a.at ? 1 : -1));
   return deduped.slice(0, maxRows);
 }
@@ -4859,6 +4899,38 @@ export async function allocateInvoiceNumber(): Promise<string> {
   }
 }
 
+// 🆕 2026-07-09 (Khushi) — NC INVOICE NUMBER SERIES. Entirely separate from the
+// GST invoice counter (posCounters/invoiceCounter). Returns `NC2627001` format:
+// "NC" + FY compact ("2026-27" → "2627") + 3-digit zero-padded sequential.
+// Same monotonic high-water guard as allocateInvoiceNumber so the series never
+// goes backwards or repeats within a financial year even if the counter doc is
+// manually edited. Stored on the BillDueDoc (field `ncInvoiceNumber`) so the
+// NC Register CSV/AuditPage always shows the authoritative number.
+export async function allocateNcInvoiceNumber(): Promise<string> {
+  try {
+    const fy = financialYearOf(getOperationalNightStr());
+    const counterRef = doc(db, "posCounters", "ncInvoiceCounter");
+    const fycKey = `fyc_${fy.replace(/-/g, "_")}`;
+    const hwcKey = `hwc_${fy.replace(/-/g, "_")}`;
+    const nextSeq = await runTransaction(db, async (txn) => {
+      const cSnap = await txn.get(counterRef);
+      const cData = cSnap.exists() ? cSnap.data() : {};
+      const safeNum = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+      const prevSeq = safeNum(cData[fycKey]);
+      const prevHw = safeNum(cData[hwcKey]);
+      const seq = Math.max(prevSeq, prevHw) + 1;
+      txn.set(counterRef, { [fycKey]: seq, [hwcKey]: seq }, { merge: true });
+      return seq;
+    });
+    const fyCompact = fy.slice(2, 4) + fy.slice(5, 7); // "2026-27" → "2627"
+    return `NC${fyCompact}${String(nextSeq).padStart(3, "0")}`;
+  } catch (e) {
+    const err = e as { code?: string; message?: string };
+    console.warn("[nc-invoice] allocate failed", err?.code, err?.message);
+    return "";
+  }
+}
+
 export async function recordWalletBillPrint(
   coverId: string,
   entry: { by: string; total: number; itemCount: number; billNumberBase: string;
@@ -4900,8 +4972,15 @@ export async function recordWalletBillPrint(
     const data = snap.data();
     const prev = (data.walletBillPrintCount as number) || 0;
     const next = prev + 1;
-    // True duplicate ONLY if there's a prior bill AND no new round since.
-    const isDuplicate = prev > 0 && !entry.hasNewRoundSinceLastBill;
+    // 🛡 2026-07-09 — DUPLICATE means "items were added since the last bill
+    // print" (i.e. the guest ordered more and the bill was re-issued to cover
+    // old + new items).  A pure reprint for a customer copy is NOT a duplicate
+    // — no new KOT round happened.  The flag is used in the audit view and in
+    // the GST de-dup logic where the LATEST print of each ref wins; an actual
+    // amended-bill reprint (with new items) is operationally meaningful to
+    // surface.  Owner / NC settlement auto-prints are always pure reprints
+    // (no new round), so they will never be flagged duplicate under this rule.
+    const isDuplicate = prev > 0 && !!entry.hasNewRoundSinceLastBill;
     const billNumber = `${entry.billNumberBase}-${next}`;
     const now = new Date().toISOString();
     const log = Array.isArray(data.walletBillPrintLog) ? [...data.walletBillPrintLog] : [];
@@ -4999,7 +5078,7 @@ export async function createWalkInTable(
   // simplified floor-plan walk-in modal. Empty/blank values fall through to
   // the existing auto-now arrivalTime so legacy callers are unaffected.
   email = "", arrivalTimeOverride = ""
-): Promise<string> {
+): Promise<{ ref: string; walletSecret: string }> {
   const now = new Date();
   // 🆕 2026-06-08 (Khushi MIDNIGHT BUG) — operational night (rolls 7AM IST), NOT
   // the UTC calendar date. A live walk-in is always for the current night; UTC
@@ -5047,6 +5126,7 @@ export async function createWalkInTable(
   // The wallet (hodclub.in) reads this to unlock the menu immediately —
   // walk-ins are by definition "arrived" with no separate "Guest Arrived" step.
   // `name` mirrors `customerName` since some wallet code paths read `name`.
+  const walletSecret = generateWalletSecret();
   await setDoc(doc(db, COVERS_COL, ref), {
     isTableBooking: true, tableId, floor, floorLabel,
     customerName, name: customerName, phone: phone || "", partySize: partySize || 2,
@@ -5057,7 +5137,7 @@ export async function createWalkInTable(
     // covers feed (subscribeToCoversForNight) catches this walk-in.
     date: getOperationalNightStr(),
     // 🔒 2026-07-09 — secret token prevents cover-ID enumeration on the customer wallet.
-    walletSecret: generateWalletSecret(),
+    walletSecret,
   }, { merge: true });
 
   const d = doc(db, TABLE_RES_COL, ref);
@@ -5069,7 +5149,7 @@ export async function createWalkInTable(
     aggregator, aggregatorDiscount, tabRounds: [], tabTotal: 0,
     status: "confirmed", createdBy: captainName, isWalkIn: true,
   });
-  return ref;
+  return { ref, walletSecret };
 }
 
 // Door-side fallback for when a Zomato/Swiggy/EazyDiner booking didn't sync into
@@ -5509,7 +5589,7 @@ export async function createWalkInTableReservation(input: {
   //     exactly like createWalkInTable does.
   markArrived?: boolean;
   unlockMenu?: boolean;
-}): Promise<string> {
+}): Promise<{ ref: string; walletSecret?: string }> {
   const { customerName, phone, email, partySize, date, arrivalTime,
     tableId, floor, floorLabel, notes, amenities, amenitiesPaymentMode, staffName, hasLinkedCover,
     markArrived, unlockMenu } = input;
@@ -5547,6 +5627,9 @@ export async function createWalkInTableReservation(input: {
   // booking whose customer menu is permanently locked. The wallet (hodclub.in)
   // reads this covers doc to open the menu immediately. `date` uses the
   // operational-night string so the tonight-scoped covers feed catches it.
+  // 🔒 2026-07-09 — generate walletSecret here so it's available for both the
+  // cover write and the return value; callers use it to build the secure wallet URL.
+  const walletSecret = unlockMenu ? generateWalletSecret() : undefined;
   if (unlockMenu) {
     await setDoc(doc(db, COVERS_COL, ref), {
       isTableBooking: true,
@@ -5564,6 +5647,7 @@ export async function createWalkInTableReservation(input: {
       ref,
       isWalkIn: true,
       date: getOperationalNightStr(),
+      walletSecret,
     }, { merge: true });
   }
 
@@ -5626,7 +5710,7 @@ export async function createWalkInTableReservation(input: {
       console.warn("[createWalkInTableReservation] reconcile error (fail-open)", e);
     }
   }
-  return ref;
+  return { ref, walletSecret };
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -6169,7 +6253,7 @@ export async function createProxyTable(
   aggregator = "inhouse", aggregatorDiscount = 0,
   // 🆕 2026-05-20 (Khushi) — see createWalkInTable.
   email = "", arrivalTimeOverride = ""
-): Promise<string> {
+): Promise<{ ref: string; walletSecret: string }> {
   const now = new Date();
   // 🆕 2026-06-08 (Khushi MIDNIGHT BUG) — operational night (rolls 7AM IST), NOT
   // the UTC calendar date. A live walk-in is always for the current night; UTC
@@ -6178,6 +6262,8 @@ export async function createProxyTable(
   const date = getOperationalNightStr();
   const arrTime = arrivalTimeOverride.trim() || now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
   const ref = `PROXY-${proxyName.replace(/\s+/g, "-")}-${Date.now().toString(36).toUpperCase()}`;
+  // 🔒 2026-07-09 — generate secret before cover write so it's included in the doc.
+  const walletSecret = generateWalletSecret();
   // Write covers doc FIRST (see createWalkInTable for rationale).
   await setDoc(doc(db, COVERS_COL, ref), {
     isTableBooking: true, tableId: proxyName, floor, floorLabel,
@@ -6187,6 +6273,8 @@ export async function createProxyTable(
     bookingRef: ref, ref, isWalkIn: true, isProxy: true,
     // 🔴 2026-05-22 (Khushi COST FIX) — date REQUIRED for tonight-scoped feed.
     date: getOperationalNightStr(),
+    // 🔒 2026-07-09 — secret token prevents cover-ID enumeration on the customer wallet.
+    walletSecret,
   }, { merge: true });
   const d = doc(db, TABLE_RES_COL, ref);
   await setDoc(d, {
@@ -6197,7 +6285,7 @@ export async function createProxyTable(
     aggregator, aggregatorDiscount, tabRounds: [], tabTotal: 0,
     status: "confirmed", createdBy: captainName, isWalkIn: true, isProxy: true,
   });
-  return ref;
+  return { ref, walletSecret };
 }
 
 export async function addRoundToTable(

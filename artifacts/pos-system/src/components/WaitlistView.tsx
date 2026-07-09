@@ -165,7 +165,7 @@ export default function WaitlistView({ date }: { date: string }) {
       // the TABLES tab and behave like any normal walk-in table booking. Throws
       // on a slot conflict (someone grabbed the table first) → handled below.
       const arrivalTime = nowArrivalIST();
-      const refId = await createWalkInTableReservation({
+      const _wlResult = await createWalkInTableReservation({
         customerName: entry.customerName,
         phone: entry.phone,
         partySize: entry.partySize,
@@ -182,6 +182,7 @@ export default function WaitlistView({ date }: { date: string }) {
         markArrived: true,
         unlockMenu: true,
       });
+      const refId = _wlResult.ref;
 
       // 2) Mark the waitlist entry seated (fail-open — booking already exists).
       try { await markWaitlistSeated(entry._docId, tableId); }
@@ -189,7 +190,8 @@ export default function WaitlistView({ date }: { date: string }) {
 
       // 3) WhatsApp the guest the SAME table_confirmed template a normal booking
       // sends (fire-and-forget, fail-open). Reliable outside the 24h window.
-      const walletUrl = `https://hodclub.in/?wallet=${encodeURIComponent(refId)}`;
+      // 🔒 2026-07-09 — include walletSecret so the QR the guest opens carries the token.
+      const walletUrl = `https://hodclub.in/?wallet=${encodeURIComponent(refId)}${_wlResult.walletSecret ? `&s=${encodeURIComponent(_wlResult.walletSecret)}` : ""}`;
       const dateNice = formatDateNice(date);
       const tableLabelFull = `${friendlyTable}${fl?.label ? ` · ${fl.label}` : ""}`;
       const partySizeStr = String(Math.max(1, entry.partySize));

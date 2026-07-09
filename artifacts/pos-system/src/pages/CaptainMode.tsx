@@ -15,7 +15,7 @@ import {
   recordBillPrint, runBillBookkeepingBg,
   printKOT, printBill, AGGREGATOR_OPTIONS, getAggregatorDiscount,
   createWalkInTable, addRoundToTable, reassignTable, createProxyTable,
-  recordKotVoid, recordWalkInDiscountOverride, getTabletFloor, setTabletFloor, printKOTVoid, allocateInvoiceNumber,
+  recordKotVoid, recordWalkInDiscountOverride, getTabletFloor, setTabletFloor, printKOTVoid, allocateInvoiceNumber, allocateNcInvoiceNumber,
   voidBill, printBillVoid, assertCaptainCanVoid, recordCaptainVoidUsage,
   recordSilentPrePrintEdit,
   computeHodBreakdown, computeHodBreakdownAdjusted, isTableBillSettled, type TabletFloor,
@@ -1978,6 +1978,9 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         const empId = currentStaff?.id || "";
         // 1) NC ledger row — written ONCE (retry-safe via ncCompRowRef).
         if (!ncCompRowRef.current) {
+          // Allocate a persistent NC invoice number (NC2627001 format) from its own
+          // sequential counter — separate from the GST HOD invoice series.
+          const ncInvNum = await allocateNcInvoiceNumber();
           ncCompRowRef.current = await createBillDue({
             kind: "comp",
             customerName: reservation.customerName || "Guest",
@@ -1991,6 +1994,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             staff: captainName,
             staffEmployeeId: empId || null,
             token: getNextToken(),
+            ncInvoiceNumber: ncInvNum || null,
           });
         }
         // 2) Settle the table ₹0 — complimentary exclusion path + ncComp marker.
@@ -3305,20 +3309,23 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
       // path + the WhatsApp message; an empty/invalid field falls back to 2.
       const partySizeNum = typeof partySize === "number" && partySize > 0 ? partySize : 2;
       let createdRef = "";
+      let createdWalletSecret: string | undefined;
       if (isProxy) {
         const floorOpt = TABLE_OPTIONS.find(g => g.floor === proxyFloor);
-        createdRef = await createProxyTable(
+        const _r = await createProxyTable(
           proxyTableId, proxyFloor, floorOpt?.label || proxyFloor,
           customerName.trim(), fullPhone, partySizeNum, captainName,
           aggValue, discountPct, email.trim(), arrivalTime.trim()
         );
+        createdRef = _r.ref; createdWalletSecret = _r.walletSecret;
       } else {
         const opt = TABLE_OPTIONS.find((g) => g.tables.includes(selectedTable));
-        createdRef = await createWalkInTable(
+        const _r = await createWalkInTable(
           selectedTable, opt?.floor || "", opt?.label || "",
           customerName.trim(), fullPhone, partySizeNum, captainName,
           aggValue, discountPct, email.trim(), arrivalTime.trim()
         );
+        createdRef = _r.ref; createdWalletSecret = _r.walletSecret;
       }
       // D3 — log the over-threshold walk-in discount approval (best-effort,
       // outside the create txn so a logging glitch can't block table creation).
@@ -3334,7 +3341,9 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
       // Best-effort fire-and-forget: a WA failure MUST NOT block table creation
       // or closing the modal.
       if (createdRef && fullPhone) {
-        const walletUrl = `https://hodclub.in/?wallet=${encodeURIComponent(createdRef)}`;
+        // 🔒 2026-07-09 — include walletSecret so the QR the guest scans carries
+        // the encryption token, matching the live wallet.js security check.
+        const walletUrl = `https://hodclub.in/?wallet=${encodeURIComponent(createdRef)}${createdWalletSecret ? `&s=${encodeURIComponent(createdWalletSecret)}` : ""}`;
         const tableLabel = isProxy ? proxyName : (selectedTable || "Your table");
         const floorLabel = isProxy
           ? (TABLE_OPTIONS.find(g => g.floor === proxyFloor)?.label || proxyFloor || "")
@@ -4679,7 +4688,9 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       return;
     }
     const ref = r.bookingRef || r._docId;
-    const url = `https://hodclub.in/?wallet=${encodeURIComponent(ref)}`;
+    // 🔒 2026-07-09 — use walletSecret from the live-subscribed cover so the URL
+    // the captain sends matches the encrypted wallet the guest scans.
+    const url = `https://hodclub.in/?wallet=${encodeURIComponent(ref)}${linkedCover?.walletSecret ? `&s=${encodeURIComponent(linkedCover.walletSecret)}` : ""}`;
     const customerName = r.customerName || "Guest";
     // 🔴 2026-05-19 (Khushi LIVE-NIGHT FIX) — fallback every interpolated field.
     // Bot bookings & aggregator pre-arrival have no tableId / arrivalTime yet,
@@ -5543,7 +5554,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       )}
       {shareWalletQr && (r.linkedCoverRef || r.bookingRef) && (
         <WhatsAppQrFallbackModal
-          url={`https://hodclub.in/?wallet=${encodeURIComponent(r.linkedCoverRef || r.bookingRef || "")}`}
+          url={`https://hodclub.in/?wallet=${encodeURIComponent(r.linkedCoverRef || r.bookingRef || "")}${linkedCover?.walletSecret ? `&s=${encodeURIComponent(linkedCover.walletSecret)}` : ""}`}
           reason="captain shared on demand"
           customerName={r.customerName || "Guest"}
           tableId={r.tableId}
@@ -8466,8 +8477,10 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                               )}
                               {/* 🆕 2026-07-07 (Khushi) — OWNERS rows carry NO SC/GST
                                   (items value only) — hide the two tax lines instead
-                                  of printing ₹0s. */}
-                              {!row.isOwnerTab && (
+                                  of printing ₹0s.
+                                  🆕 2026-07-09 (Khushi) — NC COMP rows also carry
+                                  no SC/GST (comp is items-value only). */}
+                              {!row.isOwnerTab && !row.isComp && (
                                 <>
                                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 15, color: "#3A3A3A", fontWeight: 700, padding: "3px 0" }}>
                                     <span>Service charge (10%)</span><span>₹{Math.round(row.serviceCharge)}</span>

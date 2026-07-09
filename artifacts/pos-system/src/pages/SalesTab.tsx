@@ -19,7 +19,7 @@ import {
   buildRunningTickets, buildAccountSummary,
   type VenueSalesResult, type VenueSales, type PaymentMix,
 } from "@/lib/venue-sales";
-import { resetTonightData, sha256, isHodItemTobacco, type ResetTonightReport } from "@/lib/firestore-hod";
+import { resetTonightData, sha256, isHodItemTobacco, getBillKotPrintsByRange, type ResetTonightReport } from "@/lib/firestore-hod";
 import { checkManagerPin } from "@/lib/manager-pin";
 import {
   subscribeOpenNc, fetchNcForRange, fetchNcBillDueRoundsForNight, type BillDueDoc,
@@ -349,6 +349,81 @@ export default function SalesTab() {
     try {
       const raw = await fetchVenueRange(s, e);
       const tickets = buildSalesTickets(raw);
+
+      // ── posKOTs FALLBACK ────────────────────────────────────────────────────
+      // buildSalesTickets reads tableReservations + covers. Bills whose
+      // tableReservation was never marked "paid" (unusual payment mode, proxy
+      // tables, table reuse, captain printed but didn't close, late-night timing
+      // gap between download and settlement) appear in the Audit CSV (posKOTs)
+      // but would otherwise be invisible here. Fetch the posKOT bill records for
+      // the same range and add any HOD-invoiced bill not already in tickets so
+      // Audit and Sales Report are always in sync.
+      try {
+        // 7 AM IST = 1:30 AM UTC on the same calendar date.
+        const nightToMs = (night: string) => {
+          const [ny, nm, nd] = night.split("-").map(Number);
+          return Date.UTC(ny, nm - 1, nd, 1, 30, 0);
+        };
+        const { bills: kotBills } = await getBillKotPrintsByRange(nightToMs(s), nightToMs(e) + 86_400_000);
+        const seenInv = new Set(tickets.map((t) => t.ticketNo));
+        const isNcPm = (pm: string): boolean => {
+          const t = (pm || "").toLowerCase().replace(/[\s_]/g, "");
+          return t === "nccomp" || (t.startsWith("nc") && t.includes("comp")) ||
+            t === "complimentary" || t.startsWith("complimentary") ||
+            t.startsWith("ladiesfree") || t === "owner" || t.startsWith("owner") ||
+            t === "waived";
+        };
+        const kotTenderOf = (method: string): "cash" | "swiggy" | "zomato" | "token" | "card" | "due" | "upi" | "prepaid" => {
+          const m = (method || "").toLowerCase();
+          if (m.includes("wallet") || m.includes("prepaid")) return "prepaid";
+          if (m.includes("cash")) return "cash";
+          if (m.includes("card")) return "card";
+          if (m.includes("upi") || m.includes("online") || m.includes("razorpay")) return "upi";
+          if (m.includes("due") || m.includes("credit") || m.includes("later")) return "due";
+          if (m.includes("swiggy")) return "swiggy";
+          if (m.includes("zomato")) return "zomato";
+          return "cash";
+        };
+        for (const b of kotBills) {
+          if (b.isDuplicate) continue;
+          if (!b.billNumber || !/^HOD\d+/.test(b.billNumber)) continue; // HOD-numbered invoices only
+          if (seenInv.has(b.billNumber)) continue;                       // already in report
+          if (isNcPm(b.paymentMethod)) continue;                        // NC/comp/owner → excluded
+          if ((b.total || 0) <= 0) continue;
+          seenInv.add(b.billNumber);
+          const tax = (b.cgst || 0) + (b.sgst || 0);
+          const net = Math.max(0, (b.subtotal || 0) - (b.discount || 0));
+          const roundOff = Math.round((b.total - (net + (b.serviceCharge || 0) + tax)) * 100) / 100;
+          const row = {
+            ticketNo: b.billNumber, night: s, guests: 1,
+            closeAt: b.at,
+            basePrice: b.subtotal || 0, discount: b.discount || 0, netSales: net,
+            serviceCharge: b.serviceCharge || 0, tax, roundOff, total: b.total,
+            postTaxDiscount: false,
+            cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: 0,
+            items: b.items.map((it) => ({ n: it.n, qty: it.qty || 1, line: (it.p || 0) * (it.qty || 1) })),
+          };
+          // Attribute tender columns: prefer the tenders[] split (settle-time prints),
+          // fall back to bucketing the whole total under the paymentMethod string.
+          if (b.tenders && b.tenders.length > 0) {
+            let rem = b.total;
+            for (const tn of b.tenders) {
+              const col = kotTenderOf(tn.method);
+              const take = Math.min(Math.max(0, tn.amount), rem);
+              row[col] += take; rem -= take;
+            }
+            if (rem > 0.01) row[kotTenderOf(b.paymentMethod)] += rem;
+          } else {
+            row[kotTenderOf(b.paymentMethod)] += b.total;
+          }
+          tickets.push(row);
+        }
+      } catch {
+        // posKOTs fallback is best-effort: if the fetch fails, the main
+        // tickets still download correctly (never block the primary report).
+      }
+      // ── end posKOTs fallback ────────────────────────────────────────────────
+
       const esc = (v: unknown) => { const str = v == null ? "" : String(v); return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str; };
       const money = (n: number) => (!n ? "" : n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })); // blank on 0 (matches Digitory)
       const moneyT = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });            // totals always show

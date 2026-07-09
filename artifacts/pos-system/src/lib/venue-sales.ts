@@ -380,6 +380,22 @@ export function aggregateNight(
     // on the round night (see ncBillDueRows below). Counting the table here too
     // would DOUBLE-count the same consumption, so exclude the moved table.
     if ((r as { movedToBillDue?: boolean }).movedToBillDue) return;
+    // 🛡 2026-07-09 — OWNER-settled tables: the captain sends the item value to the
+    // NC OWNERS billDue tab (kind:"owner", counted below in ncOwnerRows). The
+    // reservation itself is also marked paid with paymentMode:"owner", so without
+    // this guard processRes would count it a second time as "other" tender inside
+    // Net/Gross. No SC or GST is charged on owner bills, so nothing is owed to
+    // GST — skip entirely and let ncOwnerRows carry the value.
+    const pm = String((r as { paymentMode?: string }).paymentMode || "").toLowerCase();
+    if (pm === "owner" || pm.startsWith("owner") ||
+        (r as { ownerTab?: boolean }).ownerTab) return;
+    // NC COMP tables: the captain settles the table as nc_comp / ncComp:true.
+    // The item value is ALREADY recorded on the NC billDue ledger (kind:"comp")
+    // and counted below in ncCompRows → out.ncComp. Skip here to prevent the
+    // same ₹ inflating tableNet / tableGross a second time. Ladies-free tables
+    // from BarMode never create a tableReservation, so no guard needed there.
+    if (pm === "nc_comp" || pm.includes("nc_comp") ||
+        (r as { ncComp?: boolean }).ncComp === true) return;
     const dedupeKey = r.bookingRef
       ? `ref:${r.bookingRef}`
       : `cmp:${(r.tableId || "").toUpperCase()}|${r.bookedAt || ""}|${num(r.amountPaid)}|${r.arrivalTime || ""}`;
@@ -1029,9 +1045,23 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
   for (const r of raw.reservations) pushTable(r);
   for (const r of raw.history) pushTable(r);
 
+  // Build a Set of cover refs that belong to owner-settled reservations.
+  // pushTable already excludes them via ownerTab; the cover loop must also
+  // skip them so the same ₹ never appears in sales via the cover path.
+  const ownerCoverRefs = new Set<string>();
+  for (const r of [...raw.reservations, ...raw.history]) {
+    if ((r as { ownerTab?: boolean }).ownerTab === true && r.bookingRef) {
+      ownerCoverRefs.add(r.bookingRef);
+    }
+  }
+
   // ── BAR covers (settled from the pre-loaded wallet → Prepaid column) ──
   for (const c of raw.covers) {
     if (c.isTableBooking || (c.tableId || "").toUpperCase() === "NC") continue;
+    const coverRef = String((c as { ref?: string }).ref || "");
+    // Skip owner covers (their tableReservation has ownerTab:true → already
+    // excluded on the table path; must also skip here to avoid a duplicate row).
+    if (coverRef && ownerCoverRefs.has(coverRef)) continue;
     const log = (c.walletBillPrintLog || []).filter((b) => !b.isDuplicate);
     const atMs = (b: { at?: string }) => { const t = new Date(b?.at || 0).getTime(); return isNaN(t) ? 0 : t; };
     const liveRounds = (c.tabRounds || []).filter((rd) => rd && (rd.status === "activated" || rd.status === "served"));
@@ -1044,7 +1074,10 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
       tax = num(last.tax);
       disc = num(last.discount);
       subtotal = num(last.subtotal) || Math.max(0, total - sc - tax + disc);
-      billNo = String(last.billNumber || (c as { ref?: string }).ref || c.tableId || "");
+      // Prefer the HOD GST invoice number stored on the cover doc (set at
+      // print time via resolveBarCoverInvoiceNumber) so the Sales Report
+      // Ticket No matches the invoice number shown in the Audit CSV.
+      billNo = String((c as { invoiceNumber?: string }).invoiceNumber || last.billNumber || coverRef || c.tableId || "");
       closeIso = String(last.at || "");
     } else {
       // 🆕 2026-07-07 (Khushi) — NO BILL EVER PRINTED (KOT-only cash-and-carry).
@@ -1071,7 +1104,7 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
       tax = num(amts.cgst) + num(amts.sgst);
       disc = num(amts.discount);
       subtotal = num(amts.subtotal);
-      billNo = `${String((c as { ref?: string }).ref || c.tableId || "").toUpperCase()}-TAB`;
+      billNo = `${(coverRef || c.tableId || "").toUpperCase()}-TAB`;
       const lastAt = barRounds.reduce((mx, rd) => {
         const t = new Date(rd.activatedAt || rd.placedAt || 0).getTime();
         return isNaN(t) ? mx : Math.max(mx, t);

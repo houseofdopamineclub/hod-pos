@@ -141,7 +141,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         fetchRecentReservationAuditEvents(),
       ]);
       const out: AuditEvent[] = [];
-      for (const b of bills) out.push({ kind: "bill", at: b.at, row: b });
+      for (const b of bills) out.push({ kind: "bill", at: b.at, row: b, tenders: b.tenders });
       for (const k of kots) {
         out.push({
           kind: "kot",
@@ -168,7 +168,33 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       const end = nightStartMsOf(pastTo || pastFrom) + 86_400_000 - 1;
       const { bills } = await getBillKotPrintsByRange(start, end);
       const money = (n: number) => Math.round(n * 100) / 100;
-      const loaded: AuditEvent[] = bills.map((b) => ({
+      // 🛡 2026-07-09 — posKOTs may contain TWO entries for the same bill when
+      // the NC-comp settle fires a second printBill() call (initial print + the
+      // ₹0 NC receipt). De-dup by base bill ref + tableId + operational night
+      // (7AM IST boundary), keeping the LATEST entry and carrying over any
+      // NC/comp paymentMethod so the Bill tab filter can exclude it correctly.
+      const _brf = (bn: string) => bn.replace(/-\d+$/, "");
+      const _opn = (at: string) =>
+        new Date(new Date(at).getTime() - 7 * 3600_000)
+          .toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      type RBill = typeof bills[number];
+      const _byRef = new Map<string, RBill>();
+      for (const b of bills) {
+        const key = b.billNumber
+          ? `${_brf(b.billNumber)}|${b.tableId}|${_opn(b.at)}`
+          : `__${b.tableId}__${b.at}`;
+        const ex = _byRef.get(key);
+        if (!ex) {
+          _byRef.set(key, b);
+        } else {
+          // Keep the later print; inherit NC/comp paymentMethod whichever entry has it
+          const pm = b.paymentMethod || ex.paymentMethod;
+          const latest = b.at > ex.at ? b : ex;
+          _byRef.set(key, { ...latest, paymentMethod: pm });
+        }
+      }
+      const deduped = Array.from(_byRef.values());
+      const loaded: AuditEvent[] = deduped.map((b) => ({
         kind: "bill" as const,
         at: b.at,
         tenders: b.tenders,
@@ -197,27 +223,63 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   // shown below tonight when a search term is active — no time gate so any bill
   // number from any date can be found here without downloading a CSV.
   const nightStart = operationalNightStartMs();
+  // 🛡 2026-07-09 — NC/owner/comp bill prints are NOT real GST bills.
+  // Exclude them from the Bills tab and count; they live in the NC Register.
+  const isNcBillPm = (pm: string): boolean => {
+    const t = (pm || "").toLowerCase().replace(/[\s_]/g, "");
+    return (
+      t === "nccomp" || (t.startsWith("nc") && t.includes("comp")) ||
+      t === "complimentary" || t.startsWith("complimentary") ||
+      t.startsWith("ladiesfree") || t === "ladiesfreedrinks" ||
+      t === "owner" || t.startsWith("owner") ||
+      t === "waived"
+    );
+  };
+  const isRealBill = (ev: AuditEvent) =>
+    ev.kind === "bill" && !isNcBillPm((ev.row as { paymentMethod?: string }).paymentMethod || "");
+
   const isTonight = (ev: AuditEvent) => new Date(ev.at).getTime() >= nightStart;
   const q = search.trim().toLowerCase();
   const filtered = useMemo(() => {
     const tonightFiltered = events.filter((ev) => {
       if (new Date(ev.at).getTime() < nightStart) return false;
       let tabOk: boolean;
+      // NC comp / owner / ladies / waived bills are invisible in all tabs —
+      // they live in the NC Register, not the Audit bill feed.
+      if (ev.kind === "bill" && isNcBillPm((ev.row as { paymentMethod?: string }).paymentMethod || "")) return false;
       if (filter === "tonight") tabOk = true;
-      else if (filter === "duplicates") tabOk = (ev.kind === "bill" && ev.row.isDuplicate) || (ev.kind === "kot" && ev.isDuplicate);
+      else if (filter === "duplicates") tabOk = (ev.kind === "bill" && !isNcBillPm(ev.row.paymentMethod) && ev.row.isDuplicate) || (ev.kind === "kot" && ev.isDuplicate);
       else if (filter === "voids") tabOk = ev.kind === "void";
       else if (filter === "overrides") tabOk = ev.kind === "override";
       else if (filter === "kots") tabOk = ev.kind === "kot";
-      else if (filter === "bills") tabOk = ev.kind === "bill";
+      else if (filter === "bills") tabOk = isRealBill(ev);
       else if (filter === "silent-edits") tabOk = ev.kind === "silent-edit";
       else tabOk = true;
       if (!tabOk) return false;
       if (q && !auditSearchText(ev).includes(q)) return false;
       return true;
     });
-    // Past-loaded bills: shown only when search is active so they don't flood the feed
+    // Past-loaded bills: shown alongside tonight's live feed so any bill from
+    // any date can be found without downloading a CSV. IMPORTANT: exclude any
+    // extraEvent whose timestamp falls inside tonight's window — those bills
+    // are already captured by the live feed (tonightFiltered) and showing them
+    // again creates duplicates for users who loaded a date range that includes
+    // today (e.g. the posKOTs initial-print entry + NC comp receipt posKOT
+    // both appear in extraEvents but are already in tonightFiltered via the
+    // tableReservations billPrintLog path).
     const extraFiltered = extraEvents.length > 0
-      ? extraEvents.filter((ev) => !q || auditSearchText(ev).includes(q))
+      ? extraEvents.filter((ev) => {
+          // Drop anything inside tonight's window — live feed already has it.
+          if (new Date(ev.at).getTime() >= nightStart) return false;
+          // Apply the same tab filters as tonightFiltered so past-loaded bills
+          // respect the Bills / Duplicates tab (NC comp, owner, etc. excluded).
+          if (filter === "bills" && !isRealBill(ev)) return false;
+          if (filter === "duplicates") {
+            const pm = ev.kind === "bill" ? (ev.row as { paymentMethod?: string }).paymentMethod || "" : "";
+            if (!(ev.kind === "bill" && !isNcBillPm(pm) && ev.row.isDuplicate)) return false;
+          }
+          return !q || auditSearchText(ev).includes(q);
+        })
       : [];
     return [...tonightFiltered, ...extraFiltered].sort((a, b) => (a.at < b.at ? 1 : -1));
   }, [events, extraEvents, filter, nightStart, q]);
@@ -225,11 +287,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   const tonightEvents = events.filter(isTonight);
   const counts = {
     tonight: tonightEvents.length,
-    duplicates: tonightEvents.filter((e) => (e.kind === "bill" && e.row.isDuplicate) || (e.kind === "kot" && e.isDuplicate)).length,
+    duplicates: tonightEvents.filter((e) => (e.kind === "bill" && !isNcBillPm(e.row.paymentMethod) && e.row.isDuplicate) || (e.kind === "kot" && e.isDuplicate)).length,
     voids: tonightEvents.filter((e) => e.kind === "void").length,
     overrides: tonightEvents.filter((e) => e.kind === "override").length,
     kots: tonightEvents.filter((e) => e.kind === "kot").length,
-    bills: tonightEvents.filter((e) => e.kind === "bill").length,
+    bills: tonightEvents.filter(isRealBill).length,
     silentEdits: tonightEvents.filter((e) => e.kind === "silent-edit").length,
   };
   const nightLabel = new Date(nightStart).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short" });
@@ -312,7 +374,22 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         const night = opNight(b.at);
         const key = b.billNumber ? `${baseRef(b.billNumber)}|${b.tableId}|${night}` : `__${b.tableId}__${b.at}`;
         const ex = finalByRef.get(key);
-        if (!ex || b.at > ex.at) finalByRef.set(key, b);
+        if (!ex || b.at > ex.at) {
+          // 🛡 2026-07-09 — preserve the settled entry's paymentMethod on duplicate
+          // reprints. When a different captain reprints an already-settled bill, the
+          // BillView initialises paymentMethod to "cash" (the UI default), so the
+          // reprint posKOT lands with paymentMethod="cash" even if the original was
+          // settled as "OWNER — OWED" / "NC COMP" / etc.  Taking the later entry
+          // verbatim would overwrite the real settlement method and let the bill slip
+          // through the isNcExclude check into the GST register.
+          // Rule: if the new entry is a duplicate-flagged print AND the prior entry
+          // carries a paymentMethod, keep the prior paymentMethod (settlement is
+          // immutable after the fact; only the paper copy is re-issued).
+          const inheritedPm = (b.isDuplicate && ex?.paymentMethod && !b.paymentMethod)
+            ? ex.paymentMethod
+            : b.paymentMethod;
+          finalByRef.set(key, { ...b, paymentMethod: inheritedPm });
+        }
       }
 
       // ── SECONDARY PASS: remove NC/comp/owners/ladies from GST register ──────
@@ -591,7 +668,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       for (const r of ncRegRows) {
         ncSeq++;
         const nightId = getNightId(r.operationalNight || "");
-        const ncNum = `NC${nightId}${String(ncSeq).padStart(3, "0")}`;
+        // Prefer the authoritative number stored on the doc (NC2627001 format).
+        // Fall back to the on-the-fly generated placeholder for legacy rows that
+        // predate the persistent counter (operationalNight day-pair format).
+        const ncNum = (r as BillDueDoc & { ncInvoiceNumber?: string | null }).ncInvoiceNumber
+          || `NC${nightId}${String(ncSeq).padStart(3, "0")}`;
         const caSec = r.createdAt && typeof (r.createdAt as Record<string, unknown>).seconds === "number"
           ? (r.createdAt as { seconds: number }).seconds : null;
         const caIso = caSec ? new Date(caSec * 1000).toISOString() : "";
