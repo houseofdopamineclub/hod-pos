@@ -2825,13 +2825,25 @@ async function _mirrorRoundsToCovers(
 }
 
 export async function markRoundServed(docId: string, roundIndex: number, bookingRef?: string): Promise<void> {
-  const snap = await getDoc(doc(db, TABLE_RES_COL, docId));
-  if (!snap.exists()) throw new Error("Reservation not found");
-  const data = snap.data();
-  const rounds = [...(data.tabRounds || [])];
-  if (rounds[roundIndex]) rounds[roundIndex].status = "served";
-  await updateDoc(doc(db, TABLE_RES_COL, docId), { tabRounds: rounds });
-  await _mirrorRoundsToCovers(rounds, bookingRef, (data as { linkedCoverDocId?: string }).linkedCoverDocId);
+  // 🔴 2026-07-09 (Khushi — race-condition fix) — was a plain getDoc+updateDoc.
+  // Two captains on the same table writing tabRounds concurrently caused last-
+  // write-wins: one captain's round update silently erased another's newly added
+  // round (food leakage: KOT printed in kitchen, item gone from billing).
+  // Wrapped in a transaction so the read and write are atomic.
+  const ref = doc(db, TABLE_RES_COL, docId);
+  let linkedCoverDocId: string | undefined;
+  let finalRounds: HodTabRound[] = [];
+  await runTransaction(db, async (txn) => {
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error("Reservation not found");
+    const data = snap.data();
+    linkedCoverDocId = (data as { linkedCoverDocId?: string }).linkedCoverDocId;
+    const rounds: HodTabRound[] = [...(data.tabRounds || [])];
+    if (rounds[roundIndex]) rounds[roundIndex] = { ...rounds[roundIndex], status: "served" };
+    finalRounds = rounds;
+    txn.update(ref, { tabRounds: rounds });
+  });
+  await _mirrorRoundsToCovers(finalRounds, bookingRef, linkedCoverDocId);
 }
 
 // 🆕 2026-06-25 (Khushi) — ROLE-BASED SETTLEMENT.
@@ -2879,23 +2891,36 @@ export function clearSettleRequest(docId: string): void {
 export async function markRoundActivated(
   docId: string, roundIndex: number, staffName: string, bookingRef?: string
 ): Promise<void> {
+  // 🔴 2026-07-09 (Khushi — race-condition fix) — was a plain getDoc+updateDoc.
+  // Two captains on the same table writing tabRounds concurrently caused last-
+  // write-wins: one captain's round update silently erased another's newly added
+  // round (food leakage: KOT printed in kitchen, item gone from billing).
+  // Wrapped in a transaction so the read and write are atomic.
   const now = new Date().toISOString();
-  const snap = await getDoc(doc(db, TABLE_RES_COL, docId));
-  if (!snap.exists()) throw new Error("Reservation not found");
-  const rounds = [...(snap.data().tabRounds || [])];
-  if (rounds[roundIndex]) {
-    rounds[roundIndex] = {
-      ...rounds[roundIndex],
-      status: "activated",
-      activatedBy: staffName,
-      activatedAt: now,
-    };
-  }
-  await updateDoc(doc(db, TABLE_RES_COL, docId), { tabRounds: rounds });
+  const ref = doc(db, TABLE_RES_COL, docId);
+  let linkedCoverDocId: string | undefined;
+  let finalRounds: HodTabRound[] = [];
+  await runTransaction(db, async (txn) => {
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error("Reservation not found");
+    const data = snap.data();
+    linkedCoverDocId = (data as { linkedCoverDocId?: string }).linkedCoverDocId;
+    const rounds: HodTabRound[] = [...(data.tabRounds || [])];
+    if (rounds[roundIndex]) {
+      rounds[roundIndex] = {
+        ...rounds[roundIndex],
+        status: "activated",
+        activatedBy: staffName,
+        activatedAt: now,
+      };
+    }
+    finalRounds = rounds;
+    txn.update(ref, { tabRounds: rounds });
+  });
   // 🆕 2026-06-08 — dual mirror (covers/{bookingRef} AND covers/{linkedCoverDocId})
   // so the "Ready to Serve" status reaches the customer wallet on COVER+TABLE
   // bookings too. See _mirrorRoundsToCovers comment above.
-  await _mirrorRoundsToCovers(rounds, bookingRef, (snap.data() as { linkedCoverDocId?: string }).linkedCoverDocId);
+  await _mirrorRoundsToCovers(finalRounds, bookingRef, linkedCoverDocId);
 }
 
 /**
@@ -2929,33 +2954,48 @@ export async function updateRoundItems(
    *  or clear it; pass undefined to leave the existing note untouched. */
   roundNote?: string,
 ): Promise<void> {
-  const snap = await getDoc(doc(db, TABLE_RES_COL, docId));
-  if (!snap.exists()) throw new Error("Reservation not found");
-  const data = snap.data();
-  if (isTableBillSettled(data)) throw new Error("Cannot edit orders on a settled table");
-  const rounds = [...(data.tabRounds || [])];
-  if (rounds[roundIndex]) {
-    const prevItems = [...(rounds[roundIndex].items || [])];
-    rounds[roundIndex].items = items;
-    rounds[roundIndex].roundTotal = roundTotal;
-    if (roundNote !== undefined) rounds[roundIndex].note = roundNote.trim().slice(0, 120);
-    const editHistory = rounds[roundIndex].editHistory || [];
-    editHistory.push({ prevItems, editedBy: editedBy || "unknown", editedAt: new Date().toISOString() });
-    rounds[roundIndex].editHistory = editHistory;
-    if (voidedAppend && voidedAppend.length) {
-      const prevVoided = Array.isArray(rounds[roundIndex].voidedItems) ? rounds[roundIndex].voidedItems : [];
-      const at = new Date().toISOString();
-      rounds[roundIndex].voidedItems = [
-        ...prevVoided,
-        ...voidedAppend.map((v) => ({ n: v.n, qty: v.qty, p: v.p, voidedBy: editedBy || "unknown", voidedAt: at })),
-      ];
+  // 🔴 2026-07-09 (Khushi — race-condition fix) — was a plain getDoc+updateDoc.
+  // Two captains on the same table writing tabRounds concurrently caused last-
+  // write-wins: one captain's round update silently erased another's newly added
+  // round (food leakage: KOT printed in kitchen, item gone from billing).
+  // Wrapped in a transaction so the read and write are atomic.
+  const ref = doc(db, TABLE_RES_COL, docId);
+  const now = new Date().toISOString();
+  let bookingRef: string | undefined;
+  let linkedCoverDocId: string | undefined;
+  let finalRounds: HodTabRound[] = [];
+  let finalBillStale = false;
+  await runTransaction(db, async (txn) => {
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error("Reservation not found");
+    const data = snap.data();
+    if (isTableBillSettled(data)) throw new Error("Cannot edit orders on a settled table");
+    bookingRef = data.bookingRef;
+    linkedCoverDocId = (data as { linkedCoverDocId?: string }).linkedCoverDocId;
+    const rounds: HodTabRound[] = [...(data.tabRounds || [])];
+    if (rounds[roundIndex]) {
+      const prevItems = [...(rounds[roundIndex].items || [])];
+      rounds[roundIndex] = { ...rounds[roundIndex] };
+      rounds[roundIndex].items = items;
+      rounds[roundIndex].roundTotal = roundTotal;
+      if (roundNote !== undefined) rounds[roundIndex].note = roundNote.trim().slice(0, 120);
+      const editHistory = ((rounds[roundIndex] as unknown as { editHistory?: unknown[] }).editHistory) || [];
+      (rounds[roundIndex] as unknown as { editHistory: unknown[] }).editHistory = [...editHistory, { prevItems, editedBy: editedBy || "unknown", editedAt: now }];
+      if (voidedAppend && voidedAppend.length) {
+        const prevVoided = Array.isArray(rounds[roundIndex].voidedItems) ? rounds[roundIndex].voidedItems : [];
+        rounds[roundIndex].voidedItems = [
+          ...prevVoided,
+          ...voidedAppend.map((v) => ({ n: v.n, qty: v.qty, p: v.p, voidedBy: editedBy || "unknown", voidedAt: now })),
+        ] as any;
+      }
     }
-  }
-  const tabTotal = rounds.reduce((s: number, r: any) => s + (r.roundTotal || 0), 0);
-  // L8: editing items after a bill print invalidates the printed chit.
-  const upd: Record<string, unknown> = { tabRounds: rounds, tabTotal };
-  if ((data.billPrintCount || 0) > 0) upd.billStale = true;
-  await updateDoc(doc(db, TABLE_RES_COL, docId), upd);
+    const tabTotal = rounds.reduce((s: number, r: any) => s + (r.roundTotal || 0), 0);
+    finalBillStale = (data.billPrintCount || 0) > 0;
+    const upd: Record<string, unknown> = { tabRounds: rounds, tabTotal };
+    if (finalBillStale) upd.billStale = true;
+    finalRounds = rounds;
+    txn.update(ref, upd);
+  });
   // 🔴 2026-05-13 — Khushi: edits done by the captain weren't reaching the
   // customer wallet (wallet subscribes to covers/{ref}.tabRounds for
   // in-house bookings). Mirror the full rounds array to covers (dual: bookingRef
@@ -2963,7 +3003,7 @@ export async function updateRoundItems(
   // _mirrorRoundsToCovers so the cover's BAR-only rounds are PRESERVED (union,
   // not replace) — a captain edit no longer wipes a guest's "I'M AT THE BAR"
   // rounds. Best-effort; safe to skip when no cover doc exists.
-  await _mirrorRoundsToCovers(rounds, data.bookingRef, (data as { linkedCoverDocId?: string }).linkedCoverDocId);
+  await _mirrorRoundsToCovers(finalRounds, bookingRef, linkedCoverDocId);
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -6103,8 +6143,15 @@ export async function addRoundToTable(
     // captain adds items in 3 separate taps and kitchen gets 3 tickets for one
     // order. Once the round is printed (status=activated), the next add
     // correctly starts a fresh Round N+1 — kitchen already has the prior one.
+    // 🔴 2026-07-09 (Khushi — food leakage fix) — merge is ONLY allowed when
+    // the preparing round was placed by the SAME captain. A different captain's
+    // preparing round must NEVER absorb new items silently: it hides items from
+    // the adding captain's tab view and makes them appear KOT-printed-but-
+    // missing-from-billing when the other round is eventually edited/voided.
     const lastIdx = rounds.length - 1;
-    const canMerge = lastIdx >= 0 && rounds[lastIdx].status === "preparing";
+    const canMerge = lastIdx >= 0
+      && rounds[lastIdx].status === "preparing"
+      && (rounds[lastIdx].placedBy || "") === staffName;
     if (canMerge) {
       const merged: any[] = [...(rounds[lastIdx].items || [])];
       // Dedupe by name + price + veg flag + per-item note — same item tapped
