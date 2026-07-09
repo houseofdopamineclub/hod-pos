@@ -33,7 +33,7 @@ function operationalNightStartMs(): number {
 }
 
 type AuditEvent =
-  | { kind: "bill"; at: string; row: BillAuditRow }
+  | { kind: "bill"; at: string; row: BillAuditRow; tenders?: Array<{ method: string; amount: number }> }
   | { kind: "kot"; at: string; id: string; tableId: string; staff: string;
       roundNum: number; itemCount: number; roundTotal: number; destinations: string[];
       isDuplicate: boolean; customerName?: string; items: HodOrderItem[]; punchedBy?: string }
@@ -96,10 +96,8 @@ const prettyPayMode = (raw: string | undefined): string => {
   return parts.length ? parts.join(" + ") : "Unspecified";
 };
 
-/** Per-mode column keys for the CSV invoice register. Simple single-mode bills
- *  map to the right column. Combined/split modes (wallet+upi, split:cash+card)
- *  go to "Combined — see Payment column" so the owner can isolate them in Excel. */
-const BILL_MODE_COLS = ["Cash", "Card", "UPI", "Prepaid", "Swiggy", "Zomato", "EazyDiner", "Magicpin", "Bill Due", "Combined"] as const;
+/** Per-mode column keys for the CSV invoice register. */
+const BILL_MODE_COLS = ["Cash", "Card", "UPI", "Prepaid", "Swiggy", "Zomato", "EazyDiner", "Magicpin", "Bill Due"] as const;
 type BillModeCol = typeof BILL_MODE_COLS[number];
 const singleModeCol = (raw: string): BillModeCol | null => {
   const m = (raw || "").toLowerCase().replace(/^split:/, "").trim();
@@ -112,8 +110,7 @@ const singleModeCol = (raw: string): BillModeCol | null => {
   if (m.includes("eazy")) return "EazyDiner";
   if (m.includes("magic")) return "Magicpin";
   if (m.includes("due") || m.includes("salary")) return "Bill Due";
-  if (m === "complimentary" || m === "comp" || m === "waived") return "Combined";
-  return null; // compound/unknown → Combined
+  return null;
 };
 
 export default function AuditPage({ embedded = false }: { embedded?: boolean } = {}) {
@@ -129,6 +126,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   const [dlFrom, setDlFrom] = useState(todayNight);
   const [dlTo, setDlTo] = useState(todayNight);
   const [downloading, setDownloading] = useState(false);
+  // Past-bill loader — fills extraEvents (shown when search is active, no time gate)
+  const [extraEvents, setExtraEvents] = useState<AuditEvent[]>([]);
+  const [pastFrom, setPastFrom] = useState("");
+  const [pastTo, setPastTo] = useState("");
+  const [pastLoading, setPastLoading] = useState(false);
 
   const load = async () => {
     setLoading(true); setError("");
@@ -158,27 +160,67 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   };
   useEffect(() => { load(); }, []);
 
-  // 🌙 Every tab is scoped to TONIGHT (since 7 AM IST) — the owner only wants the
-  // current night's KOTs/bills/etc on screen. Earlier nights are reached via the
-  // ⬇ Download KOTs + Bills export (already-loaded data → 0 extra reads).
+  const loadPast = async () => {
+    if (!pastFrom) { alert("Pick a From date first."); return; }
+    setPastLoading(true);
+    try {
+      const start = nightStartMsOf(pastFrom);
+      const end = nightStartMsOf(pastTo || pastFrom) + 86_400_000 - 1;
+      const { bills } = await getBillKotPrintsByRange(start, end);
+      const money = (n: number) => Math.round(n * 100) / 100;
+      const loaded: AuditEvent[] = bills.map((b) => ({
+        kind: "bill" as const,
+        at: b.at,
+        tenders: b.tenders,
+        row: {
+          at: b.at, source: "table" as const, docId: b.billNumber,
+          ref: b.tableId, customerName: b.customerName,
+          by: b.staff, total: money(b.total), itemCount: b.items.length,
+          isDuplicate: b.isDuplicate, billNumber: b.billNumber,
+          invoiceNumber: b.billNumber, printIndex: 1,
+          items: b.items as import("@/lib/firestore-hod").HodOrderItem[],
+          subtotal: money(b.subtotal), discount: money(b.discount),
+          serviceCharge: money(b.serviceCharge),
+          tax: money((b.cgst || 0) + (b.sgst || 0)),
+          captain: b.staff, paymentMethod: b.paymentMethod,
+        },
+      }));
+      setExtraEvents(loaded);
+      if (loaded.length === 0) alert("No bills found in that date range.");
+    } catch (e: any) {
+      alert("Could not load past bills: " + (e?.message || String(e)));
+    }
+    setPastLoading(false);
+  };
+
+  // 🌙 Tonight tab = events since 7 AM IST. Past-loaded bills (extraEvents) are
+  // shown below tonight when a search term is active — no time gate so any bill
+  // number from any date can be found here without downloading a CSV.
   const nightStart = operationalNightStartMs();
   const isTonight = (ev: AuditEvent) => new Date(ev.at).getTime() >= nightStart;
   const q = search.trim().toLowerCase();
-  const filtered = useMemo(() => events.filter((ev) => {
-    if (new Date(ev.at).getTime() < nightStart) return false; // every tab = TONIGHT only (history is via ⬇ Download)
-    let tabOk: boolean;
-    if (filter === "tonight") tabOk = true;
-    else if (filter === "duplicates") tabOk = (ev.kind === "bill" && ev.row.isDuplicate) || (ev.kind === "kot" && ev.isDuplicate);
-    else if (filter === "voids") tabOk = ev.kind === "void";
-    else if (filter === "overrides") tabOk = ev.kind === "override";
-    else if (filter === "kots") tabOk = ev.kind === "kot";
-    else if (filter === "bills") tabOk = ev.kind === "bill";
-    else if (filter === "silent-edits") tabOk = ev.kind === "silent-edit";
-    else tabOk = true;
-    if (!tabOk) return false;
-    if (q && !auditSearchText(ev).includes(q)) return false;
-    return true;
-  }), [events, filter, nightStart, q]);
+  const filtered = useMemo(() => {
+    const tonightFiltered = events.filter((ev) => {
+      if (new Date(ev.at).getTime() < nightStart) return false;
+      let tabOk: boolean;
+      if (filter === "tonight") tabOk = true;
+      else if (filter === "duplicates") tabOk = (ev.kind === "bill" && ev.row.isDuplicate) || (ev.kind === "kot" && ev.isDuplicate);
+      else if (filter === "voids") tabOk = ev.kind === "void";
+      else if (filter === "overrides") tabOk = ev.kind === "override";
+      else if (filter === "kots") tabOk = ev.kind === "kot";
+      else if (filter === "bills") tabOk = ev.kind === "bill";
+      else if (filter === "silent-edits") tabOk = ev.kind === "silent-edit";
+      else tabOk = true;
+      if (!tabOk) return false;
+      if (q && !auditSearchText(ev).includes(q)) return false;
+      return true;
+    });
+    // Past-loaded bills: shown only when search is active so they don't flood the feed
+    const extraFiltered = extraEvents.length > 0
+      ? extraEvents.filter((ev) => !q || auditSearchText(ev).includes(q))
+      : [];
+    return [...tonightFiltered, ...extraFiltered].sort((a, b) => (a.at < b.at ? 1 : -1));
+  }, [events, extraEvents, filter, nightStart, q]);
 
   const tonightEvents = events.filter(isTonight);
   const counts = {
@@ -325,6 +367,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       for (const [key, b] of finalByRef.entries()) {
         if (isNcExclude(b.paymentMethod)) finalByRef.delete(key);
       }
+      // Also exclude any ₹0 bill (NC comp that slipped through the paymentMethod filter —
+      // zero total means nothing was collected, no GST is due).
+      for (const [key, b] of finalByRef.entries()) {
+        if ((b.total || 0) <= 0) finalByRef.delete(key);
+      }
 
       const invoices = Array.from(finalByRef.values()).sort((a, b) => (a.at > b.at ? 1 : -1));
       const reprintCount = bills.length - invoices.length;
@@ -344,25 +391,45 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push("");
 
       // ── GST SUMMARY (over final invoices only) ──
-      // byMode: per-mode totals using individual mode columns (not combined strings).
-      // Simple single-mode bills bucket exactly; combined/split bills (wallet+upi,
-      // split:cash+card) go to "Combined" so the owner can reconcile those rows.
       const emptyModes = (): Record<BillModeCol, number> =>
         Object.fromEntries(BILL_MODE_COLS.map((k) => [k, 0])) as Record<BillModeCol, number>;
+
+      // Fills per-mode amounts for one bill.
+      // For wallet covers (HODENT* tableId), the cover-balance portion = total − sum(tenders)
+      // is added to Prepaid, because the cover-balance deduction happens on the cover doc
+      // itself and is never written as a tender entry.
+      const fillModeAmts = (b: (typeof invoices)[number]): { modeAmts: Record<BillModeCol, number>; walletAdded: number } => {
+        const modeAmts = emptyModes();
+        const isWalletCover = /^HODENT/i.test(b.tableId || "");
+        if (b.tenders && b.tenders.length > 0) {
+          for (const t of b.tenders) {
+            const col = singleModeCol(t.method);
+            if (col) modeAmts[col] = Math.round(((modeAmts[col] || 0) + t.amount) * 100) / 100;
+          }
+        } else if (b.paymentMethod) {
+          const col = singleModeCol(b.paymentMethod);
+          if (col) modeAmts[col] = b.total;
+        }
+        let walletAdded = 0;
+        if (isWalletCover) {
+          const tenderedSum = BILL_MODE_COLS.reduce((s, c) => s + (modeAmts[c] || 0), 0);
+          const walletPortion = Math.round((b.total - tenderedSum) * 100) / 100;
+          if (walletPortion > 0.5) {
+            modeAmts["Prepaid"] = Math.round(((modeAmts["Prepaid"] || 0) + walletPortion) * 100) / 100;
+            walletAdded = walletPortion;
+          }
+        }
+        return { modeAmts, walletAdded };
+      };
+
       const sum = invoices.reduce((a, b) => {
         const g = gstBreakup(b);
         a.subtotal += b.subtotal; a.discount += b.discount; a.sc += b.serviceCharge;
         a.cgst += b.cgst; a.sgst += b.sgst; a.taxable += g.taxableValue; a.exempt += g.exempt;
         a.roundOff += b.roundOff; a.total += b.total;
-        // Use per-tender splits for accurate mode bucketing when available.
-        if (b.tenders && b.tenders.length > 0) {
-          for (const t of b.tenders) {
-            const col = singleModeCol(t.method) ?? "Combined";
-            a.byMode[col] = (a.byMode[col] || 0) + t.amount;
-          }
-        } else {
-          const col = singleModeCol(b.paymentMethod || "") ?? "Combined";
-          a.byMode[col] = (a.byMode[col] || 0) + b.total;
+        const { modeAmts } = fillModeAmts(b);
+        for (const col of BILL_MODE_COLS) {
+          a.byMode[col] = (a.byMode[col] || 0) + (modeAmts[col] || 0);
         }
         return a;
       }, { subtotal: 0, discount: 0, sc: 0, cgst: 0, sgst: 0, taxable: 0, exempt: 0, roundOff: 0, total: 0, byMode: emptyModes() });
@@ -379,7 +446,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push(row(["(of which discount given off item value)", r2(sum.discount)]));
       L.push("Check: Taxable@5% + Exempt + CGST + SGST + Round off = Grand Total.");
       L.push("");
-      L.push("Collected by payment mode (each bill bucketed to its primary mode; split/combined bills appear under Combined):");
+      L.push("Collected by payment mode (HODENT wallet covers: cover-balance portion is attributed to Prepaid; additional tender goes to its own column):");
       for (const col of BILL_MODE_COLS) {
         if (sum.byMode[col]) L.push(row([col, r2(sum.byMode[col])]));
       }
@@ -407,29 +474,41 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         }
         return best || s;
       };
+      // Payment label — reflects all funds received, including cover-balance portion.
+      // For HODENT covers where the wallet portion was inferred (not stored as a tender),
+      // the label is updated to "Wallet (prepaid) + <method>" so the Payment column
+      // matches the mode columns.
+      const billPayLabel = (b: (typeof invoices)[number], walletAdded: number): string => {
+        const base = (() => {
+          if (b.paymentMethod) return prettyPayMode(b.paymentMethod) || "Unknown";
+          if (b.tenders && b.tenders.length > 0) {
+            const parts = b.tenders.map((t) => prettyPayMode(t.method)).filter(Boolean);
+            if (parts.length) return parts.join(" + ");
+          }
+          return "";
+        })();
+        if (walletAdded > 0 && !/wallet|prepaid/i.test(base)) {
+          return base && base !== "Unknown" ? `Wallet (prepaid) + ${base}` : "Wallet (prepaid)";
+        }
+        return base || "Unknown (check records)";
+      };
+
       L.push("=== 1) TAX INVOICE REGISTER (GST bills — reprints removed) ===");
       L.push("Each row reconciles: Taxable@5% + Exempt + CGST + SGST + Round Off = INVOICE TOTAL. Taxable@5% already includes service charge (GST is charged on it). Alcohol is exempt.");
-      L.push("Payment mode columns: simple bills have the full amount in one column. Split bills (cash+card etc.) are broken out per tender into the individual columns; genuinely combined/unknown modes appear under Combined.");
+      L.push("Payment mode columns: simple bills have the full amount in one column. HODENT cover bills: Prepaid = cover balance used; other column = top-up tender.");
       L.push("NC/comp/ladies/owners bills are excluded from this register — they appear in Section 4 (NC Register).");
       L.push(row(["Date", "Time", "Invoice No", "Table", "Customer", "Cashier", "Payment",
         "Item Value", "Discount", "Service Charge", "Taxable @5%", "CGST", "SGST", "Exempt (alcohol)", "Round Off", "INVOICE TOTAL",
-        ...BILL_MODE_COLS]));
+        ...BILL_MODE_COLS, "Items"]));
       for (const b of invoices) {
         const [date, time] = dt(b.at); const g = gstBreakup(b);
-        const modeAmts = emptyModes();
-        if (b.tenders && b.tenders.length > 0) {
-          // Split per-tender: cash ₹500 + card ₹300 → separate columns
-          for (const t of b.tenders) {
-            const col = singleModeCol(t.method) ?? "Combined";
-            modeAmts[col] = (modeAmts[col] || 0) + t.amount;
-          }
-        } else {
-          const col = singleModeCol(b.paymentMethod || "") ?? "Combined";
-          modeAmts[col] = b.total;
-        }
-        L.push(row([date, time, b.billNumber, b.tableId, b.customerName, cashierOf(b), prettyPayMode(b.paymentMethod) || "Unspecified",
+        const { modeAmts, walletAdded } = fillModeAmts(b);
+        const itemsDesc = b.items.length > 0
+          ? b.items.map((it) => `${it.n} x${it.qty}`).join("; ")
+          : "(items not saved on this bill)";
+        L.push(row([date, time, b.billNumber, b.tableId, b.customerName, cashierOf(b), billPayLabel(b, walletAdded),
           r2(b.subtotal), r2(b.discount), r2(b.serviceCharge), g.taxableValue, r2(b.cgst), r2(b.sgst), g.exempt, r2(b.roundOff), r2(b.total),
-          ...BILL_MODE_COLS.map((c) => modeAmts[c] || "")]));
+          ...BILL_MODE_COLS.map((c) => modeAmts[c] || ""), itemsDesc]));
       }
       if (invoices.length === 0) L.push("(no bills in this range)");
       L.push("");
@@ -576,13 +655,41 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         </div>
       </div>
 
-      {/* 🔍 Search — ref / table / name / phone / staff / item name. Filters the
-          on-screen tonight list (all tabs). For past dates use the Download above. */}
+      {/* 📅 Load Past Bills — pull any previous night's bills into the search list */}
+      <div style={{ border: "2px solid #000", background: "#FFFBEB", padding: 12, marginBottom: 16, boxShadow: "3px 3px 0px #000" }}>
+        <div style={{ fontSize: 14, fontWeight: 900, marginBottom: 2 }}>📅 Load Past Bills (view in list, search by bill no)</div>
+        <div style={{ fontSize: 11.5, fontWeight: 600, color: "#444", marginBottom: 10 }}>
+          Pick a past night, tap Load — bills appear in the list below so you can search by bill number, customer, or item.
+          {extraEvents.length > 0 && <span style={{ marginLeft: 8, color: "#16a34a", fontWeight: 800 }}>✓ {extraEvents.length} past bills loaded</span>}
+        </div>
+        <div style={{ display: "flex", alignItems: "flex-end", gap: 10, flexWrap: "wrap" }}>
+          <label style={{ fontSize: 11, fontWeight: 800 }}>From
+            <input type="date" value={pastFrom} max={todayNight} onChange={(e) => setPastFrom(e.target.value)}
+              style={{ display: "block", marginTop: 3, border: "2px solid #000", padding: "6px 8px", fontWeight: 700, fontSize: 13, fontFamily: "inherit" }} />
+          </label>
+          <label style={{ fontSize: 11, fontWeight: 800 }}>To (optional)
+            <input type="date" value={pastTo} max={todayNight} onChange={(e) => setPastTo(e.target.value)}
+              style={{ display: "block", marginTop: 3, border: "2px solid #000", padding: "6px 8px", fontWeight: 700, fontSize: 13, fontFamily: "inherit" }} />
+          </label>
+          <button onClick={loadPast} disabled={pastLoading}
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, background: pastLoading ? "#999" : "#F2C744", border: "2px solid #000", color: "#000", padding: "8px 16px", cursor: pastLoading ? "default" : "pointer", fontWeight: 800, boxShadow: "2px 2px 0px #000", fontSize: 13 }}>
+            {pastLoading ? "Loading…" : "Load Bills"}
+          </button>
+          {extraEvents.length > 0 && (
+            <button onClick={() => setExtraEvents([])}
+              style={{ padding: "8px 12px", fontSize: 12, fontWeight: 800, cursor: "pointer", background: "#fff", color: "#000", border: "2px solid #000", boxShadow: "2px 2px 0px rgba(0,0,0,.35)" }}>
+              ✕ Clear Past
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 🔍 Search — ref / table / name / phone / staff / item name */}
       <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center", flexWrap: "wrap" }}>
         <input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="🔍 Search ref / table / name / phone / staff / item"
+          placeholder="🔍 Search bill no / table / name / phone / staff / item"
           style={{ flex: "1 1 240px", padding: "10px 14px", background: "#fff", border: "2px solid #000", boxShadow: "2px 2px 0px rgba(0,0,0,.35)", color: "#000", fontSize: 13, fontWeight: 600 }}
         />
         {q && (
@@ -636,7 +743,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
       {!loading && !error && filtered.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {filtered.map((ev, i) => <AuditRow key={`${ev.kind}-${i}`} ev={ev} fmt={fmt} onSelect={setDetail} />)}
+          {filtered.map((ev, i) => <AuditRow key={`${ev.kind}-${i}`} ev={ev} fmt={fmt} onSelect={setDetail} past={extraEvents.includes(ev)} />)}
         </div>
       )}
 
@@ -660,7 +767,8 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
   // (always-from-saved-log) totals are never silently contradicted.
   const itemsSum = items.reduce((s, it) => s + (it.p || 0) * (it.qty || 0), 0);
   const itemsMismatch = isBill && ev.row.subtotal > 0 && Math.abs(itemsSum - ev.row.subtotal) > 1;
-  const title = isBill ? (ev.row.invoiceNumber || ev.row.billNumber || "BILL") : ev.kind === "kot" ? `KOT · R${ev.roundNum}` : "DETAILS";
+  const billNo = isBill ? (ev.row.invoiceNumber || ev.row.billNumber || "BILL") : "";
+  const title = billNo || (ev.kind === "kot" ? `KOT · R${ev.roundNum}` : "DETAILS");
   const sub = isBill ? `${ev.row.ref}${ev.row.customerName ? ` · ${ev.row.customerName}` : ""}`
                      : ev.kind === "kot" ? `${ev.tableId}${ev.customerName ? ` · ${ev.customerName}` : ""}` : "";
   const money = (n: number) => `₹${(Math.round(n * 100) / 100).toLocaleString("en-IN")}`;
@@ -669,7 +777,10 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
       <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", border: "3px solid #000", boxShadow: "6px 6px 0px #000", width: "100%", maxWidth: 460, maxHeight: "85vh", overflowY: "auto" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px", borderBottom: "2px solid #000", background: isBill ? "#F2C744" : "#6B9BE8" }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontFamily: "monospace", fontSize: 16, fontWeight: 900, color: "#000" }}>{title}</div>
+            {isBill && billNo && (
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1, color: "#555", textTransform: "uppercase", marginBottom: 2 }}>Bill No</div>
+            )}
+            <div style={{ fontFamily: "monospace", fontSize: isBill ? 20 : 16, fontWeight: 900, color: "#000", letterSpacing: isBill ? 1 : 0 }}>{title}</div>
             <div style={{ fontSize: 12, fontWeight: 700, color: "#000", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{sub}</div>
           </div>
           <button onClick={onClose} style={{ border: "2px solid #000", background: "#fff", fontWeight: 900, fontSize: 16, lineHeight: 1, padding: "4px 10px", cursor: "pointer", boxShadow: "2px 2px 0px #000" }}>✕</button>
@@ -713,14 +824,30 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
               <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, paddingTop: 8, borderTop: "1px dashed #000", fontWeight: 900, fontSize: 16 }}>
                 <span>TOTAL</span><span>{money(ev.row.total)}</span>
               </div>
-              {ev.row.paymentMethod && (
+              {/* Payment breakdown — uses per-tender amounts when available (past-loaded
+                  bills via getBillKotPrintsByRange), otherwise shows method labels */}
+              {(ev.tenders && ev.tenders.length > 0) ? (
+                <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid #e5e7eb" }}>
+                  <div style={{ fontSize: 11, color: "#555", fontWeight: 700, marginBottom: 6 }}>PAID VIA</div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    {ev.tenders.map((t, i) => (
+                      <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span style={{ fontSize: 13, fontWeight: 800, background: "#F2C744", border: "1px solid #000", padding: "3px 10px" }}>
+                          {prettyPayMode(t.method) || t.method}
+                        </span>
+                        <span style={{ fontSize: 14, fontWeight: 900 }}>₹{t.amount.toLocaleString("en-IN")}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : ev.row.paymentMethod ? (
                 <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid #e5e7eb", display: "flex", alignItems: "center", gap: 8 }}>
                   <span style={{ fontSize: 11, color: "#555", fontWeight: 700 }}>PAID VIA</span>
                   <span style={{ fontSize: 13, fontWeight: 900, background: "#F2C744", border: "1px solid #000", padding: "3px 10px" }}>
                     {prettyPayMode(ev.row.paymentMethod) || ev.row.paymentMethod}
                   </span>
                 </div>
-              )}
+              ) : null}
               {ev.row.subtotal === 0 && (
                 <div style={{ marginTop: 8, fontSize: 11, color: "#555", fontStyle: "italic" }}>
                   Tax breakdown was not saved for this older bill — only the printed total is on record.
@@ -753,16 +880,16 @@ function BillLine({ label, value, red }: { label: string; value: string; red?: b
   );
 }
 
-function AuditRow({ ev, fmt, onSelect }: { ev: AuditEvent; fmt: (iso: string) => string; onSelect: (ev: AuditEvent) => void }) {
+function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: string) => string; onSelect: (ev: AuditEvent) => void; past?: boolean }) {
   if (ev.kind === "bill") {
     const r = ev.row;
     const isDup = r.isDuplicate;
     const accent = isDup ? RED : "#000";
     return (
       <div onClick={() => onSelect(ev)} style={{ display: "grid", gridTemplateColumns: "auto 1fr auto", gap: 12, padding: 14, cursor: "pointer",
-        background: isDup ? "#FFF0EE" : "#fff",
-        border: `2px solid ${isDup ? RED : "#000"}`,
-        boxShadow: isDup ? `3px 3px 0px ${RED}` : "3px 3px 0px #000" }}>
+        background: isDup ? "#FFF0EE" : past ? "#F0FFF4" : "#fff",
+        border: `2px solid ${isDup ? RED : past ? "#16a34a" : "#000"}`,
+        boxShadow: isDup ? `3px 3px 0px ${RED}` : past ? "3px 3px 0px #16a34a" : "3px 3px 0px #000" }}>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minWidth: 52 }}>
           <div style={{ fontSize: 10, color: "#555", fontWeight: 600 }}>#{r.printIndex}</div>
           <div style={{ fontSize: 22 }}>{isDup ? "⚠️" : "🖨"}</div>

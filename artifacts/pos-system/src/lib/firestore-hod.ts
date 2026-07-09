@@ -1856,6 +1856,34 @@ export async function fetchCoversForRange(startNight: string, endNight: string):
   return snap.docs.map((d) => ({ id: d.id, ...d.data() } as HodCover));
 }
 
+/** Fetch paid entry-only bookings (entryType "entryonly") that have been
+ *  checked in for a given operational-night range. Used by DoorCoversPage to
+ *  show entry-fee collection alongside wallet covers. */
+export async function fetchEntryOnlyBookingsForRange(
+  startNight: string,
+  endNight: string,
+): Promise<HodBooking[]> {
+  const snap = await getDocs(
+    query(
+      collection(db, BOOKINGS_COL),
+      where("date", ">=", startNight),
+      where("date", "<=", endNight),
+      orderBy("date"),
+    ),
+  );
+  return snap.docs
+    .map((d) => ({ id: d.id, ...d.data() } as HodBooking))
+    .filter((b) => {
+      const et = String((b as any).entryType || "").toLowerCase();
+      if (et !== "entryonly" && et !== "entry_only" && et !== "only_entry") return false;
+      // Must be checked in (collected at door) OR paid online (Razorpay paymentId).
+      const pid = String(b.paymentId || "");
+      const paidOnline = !!pid && !pid.startsWith("cash_");
+      const cashCollected = pid.startsWith("cash_") && !!b.checkedIn;
+      return paidOnline || cashCollected;
+    });
+}
+
 export async function searchCovers(searchQuery: string, tonightDate?: string): Promise<HodCover[]> {
   const q = searchQuery.toLowerCase();
   // 💰 COST FIX 2026-05-21 — scope to tonight's operational night + IST calendar

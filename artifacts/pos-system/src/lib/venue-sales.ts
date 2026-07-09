@@ -361,7 +361,11 @@ export function aggregateNight(
   for (const b of bookings) {
     if (bIsGuestlist(b) || !bPaid(b)) continue;
     if (bIsOnlyEntry(b)) {
-      out.entryCollected += num(b.total);                 // full entry-pass amount
+      // Use the stored entryFee field (non-redeemable portion only) when the booking
+      // also carries a redeemable cover wallet (total = entryFee + coverAmount).
+      // Fall back to total for legacy bookings that predate the entryFee field.
+      const entryPortion = num((b as { entryFee?: number }).entryFee) || num(b.total);
+      out.entryCollected += entryPortion;
     } else if (!bIsTable(b)) {
       out.entryCollected += Math.max(0, num((b as { entryFee?: number }).entryFee)); // cover walk-in's door entry fee
     }
