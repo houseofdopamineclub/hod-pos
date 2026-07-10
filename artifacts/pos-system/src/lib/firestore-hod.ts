@@ -1525,6 +1525,14 @@ export async function ensureZeroBalanceCoverForGuest(input: {
       // customer-site floor-picker have NO expiresAt, so their wallets never
       // expired. Must use getCoverExpiryFor(today) — the same 2:00 AM IST
       // deadline used by every other cover-creation path.
+      // 🔴 2026-07-10 — ALWAYS backfill `date` (operational night string) if
+      // missing. Stubs written by the customer-site have no `date` field.
+      // Without it the cover is excluded from fetchVenueRange's
+      // where("date", ">=", ...) query, so the wallet's redeemed amount is
+      // invisible to the Sales Report / Door Reports until activateCoverForBooking
+      // runs (which stamps date: booking.date || today). Backfill-only — never
+      // overwrite a date that's already correct (e.g. a re-scan of a cover that
+      // already activated).
       txn.update(ref, {
         checkedIn: true,
         actualArrivalTime: arrivalLabel,
@@ -1534,6 +1542,8 @@ export async function ensureZeroBalanceCoverForGuest(input: {
         // Backfill identity in case the stub was written with sparse fields.
         ...(ex?.name ? {} : { name: input.name || "Guest" }),
         ...(ex?.phone ? {} : { phone: (input.phone || "").replace(/\D/g, "").slice(-10) }),
+        // Backfill operational night so cover appears in cover-query (date filter).
+        ...(ex?.date ? {} : { date: today }),
       } as any);
       return true;
     }

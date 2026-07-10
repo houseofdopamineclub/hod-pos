@@ -570,7 +570,7 @@ export default function SalesTab() {
       if (barDirectTender > 0) {
         kv("(info) Bar bills also include DIRECT payments in Cash/Card/UPI — not wallet money, already counted in A2 (Rs)", barDirectTender);
       }
-      kv("± Wallet spend timing difference — NC / comp / open tabs / covers opened another night (Rs)", walletOffBills);
+      kv("± Wallet spend timing difference — bills settled AFTER 11AM cutoff / NC / comp / open tabs / covers opened another night (Rs)", walletOffBills);
       kv("= TOTAL AMOUNT REDEEMED (Rs)", redeemed);
       L.push(["Note: unspent wallet balance never appears on any bill — it is money already collected and held."].map(esc).join(","));
 

@@ -952,8 +952,19 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
     seen.add(dedupeKey);
     const ps = (r.paymentStatus || "").toLowerCase();
     if (ps !== "paid" && ps !== "settled") return;                    // settled only
-    if ((r as { complimentary?: boolean }).complimentary) return;     // comp → NC dashboard
-    if ((r as { ownerTab?: boolean }).ownerTab) return;               // OWNER tab → NC register only, not a real sale
+    // movedToBillDue = Staff F&F — a real GST/SC sale regardless of any NC flags.
+    // Check this BEFORE complimentary/ncComp so Bill Due always reaches Sales Report.
+    const isBillDue = !!(r as { movedToBillDue?: boolean }).movedToBillDue;
+    if (!isBillDue) {
+      if ((r as { complimentary?: boolean }).complimentary) return;   // comp → NC dashboard
+      if ((r as { ownerTab?: boolean }).ownerTab) return;             // OWNER tab → NC register only, not a real sale
+      // Belt-and-suspenders NC comp guard matching aggregateNight.processRes:397.
+      // NC comp tables already carry complimentary:true (caught above), but an older
+      // write path may have only set ncComp without complimentary.
+      const pmLower = String((r as { paymentMode?: string }).paymentMode || "").toLowerCase();
+      if (pmLower === "nc_comp" || pmLower.includes("nc_comp") ||
+          (r as { ncComp?: boolean }).ncComp === true) return;
+    }
 
     const items = (r.tabRounds || []).flatMap((rd) => rd.items || []);
     const bd = computeHodBreakdown(items);
@@ -1045,26 +1056,110 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
   for (const r of raw.reservations) pushTable(r);
   for (const r of raw.history) pushTable(r);
 
-  // Build a Set of cover refs that belong to owner-settled reservations.
-  // pushTable already excludes them via ownerTab; the cover loop must also
-  // skip them so the same ₹ never appears in sales via the cover path.
+  // Build Sets of cover refs that belong to NC / owner-settled reservations.
+  // pushTable already excludes these via its guards; the cover loop must also
+  // skip them so the same item value never appears in sales via the cover path.
+  //
+  // ncCompCoverRefs catches NC COMP tables (complimentary:true / ncComp:true):
+  // DJs, artists, VIPs, owner-comped guests.  BILL DUE (STAFF F&F) is NOT
+  // in this set — it is a real GST/SC sale (deferred payment) and MUST stay
+  // in the Sales Report under the "Due Payment" tender column.
+  // When the captain marks a proxy/bar table NC comp, the RESERVATION doc gets
+  // complimentary:true + ncComp:true; the cover doc's `ref` = reservation.bookingRef,
+  // so we cross-reference here rather than relying on a flag on the cover itself.
   const ownerCoverRefs = new Set<string>();
+  const ncCompCoverRefs = new Set<string>();
   for (const r of [...raw.reservations, ...raw.history]) {
-    if ((r as { ownerTab?: boolean }).ownerTab === true && r.bookingRef) {
+    if (!r.bookingRef) continue;
+    if ((r as { ownerTab?: boolean }).ownerTab === true) {
       ownerCoverRefs.add(r.bookingRef);
+    }
+    if (
+      (r as { complimentary?: boolean }).complimentary === true ||
+      (r as { ncComp?: boolean }).ncComp === true
+    ) {
+      ncCompCoverRefs.add(r.bookingRef);
     }
   }
 
   // ── BAR covers (settled from the pre-loaded wallet → Prepaid column) ──
+  //
+  // 🔴 2026-07-10 (Khushi) — TABLE covers with BAR-MODE rounds.
+  // When a table-booking guest also orders directly at the bar through Bar Mode
+  // (bartender scans their wallet), the bar activation debits cover.coverUsed
+  // but does NOT touch reservation.walletPaidAmount (set only by
+  // redeemWalletForTable). The old guard `if (c.isTableBooking) continue` meant
+  // those bar rounds were invisible to the Prepaid column: redeemed >prepaid by
+  // exactly that bar amount → walletOffBills gap. Fix: for isTableBooking covers
+  // that have bar-source rounds, emit a synthetic -BAR ticket row for JUST the
+  // bar portion before skipping the rest of the bar-cover path. The table
+  // portion is already captured by processRes → walletPaidAmount, so there's
+  // no double-count.
   for (const c of raw.covers) {
-    if (c.isTableBooking || (c.tableId || "").toUpperCase() === "NC") continue;
+    if ((c.tableId || "").toUpperCase() === "NC") continue;
     const coverRef = String((c as { ref?: string }).ref || "");
     // Skip owner covers (their tableReservation has ownerTab:true → already
     // excluded on the table path; must also skip here to avoid a duplicate row).
     if (coverRef && ownerCoverRefs.has(coverRef)) continue;
+    // Skip NC comp / bill-due covers: the captain already marked the corresponding
+    // reservation as complimentary/ncComp/movedToBillDue (excluded by pushTable).
+    // The cover billing path must also skip them — otherwise the same item value
+    // appears in the Sales Report as a bar-cover row even though the bill is NC.
+    // Covers with no bookingRef (anonymous walk-ins) cannot be NC comp by design.
+    if (coverRef && ncCompCoverRefs.has(coverRef)) continue;
     const log = (c.walletBillPrintLog || []).filter((b) => !b.isDuplicate);
     const atMs = (b: { at?: string }) => { const t = new Date(b?.at || 0).getTime(); return isNaN(t) ? 0 : t; };
     const liveRounds = (c.tabRounds || []).filter((rd) => rd && (rd.status === "activated" || rd.status === "served"));
+
+    if (c.isTableBooking) {
+      // Only emit a row if there are bar-origin rounds on this table cover.
+      // Bar rounds carry "bar" in their `source` (set by activateCoverOrder /
+      // bartender_bar). Mirrored TABLE rounds (source = "customer_self_order"
+      // etc.) are already billed on the reservation — skip those.
+      const barOnlyRounds = liveRounds.filter(
+        (rd) => typeof (rd as { source?: string }).source === "string" &&
+                 (rd as { source?: string }).source!.toLowerCase().includes("bar"),
+      );
+      if (barOnlyRounds.length === 0) continue;
+      const bAmts = computeCumulativeBreakdownFromRounds(barOnlyRounds, 0, true);
+      const bTotal = Math.round(num(bAmts.total));
+      if (bTotal <= 0) continue;
+      const bSc = num(bAmts.serviceCharge);
+      const bTax = num(bAmts.cgst) + num(bAmts.sgst);
+      const bDisc = num(bAmts.discount);
+      const bSubtotal = num(bAmts.subtotal);
+      const bNet = Math.max(0, bSubtotal - bDisc);
+      const bRoundOff = Math.round((bTotal - (bNet + bSc + bTax)) * 100) / 100;
+      const bLastAt = barOnlyRounds.reduce((mx, rd) => {
+        const t = new Date((rd as { activatedAt?: string }).activatedAt || (rd as { placedAt?: string }).placedAt || 0).getTime();
+        return isNaN(t) ? mx : Math.max(mx, t);
+      }, 0);
+      const bItems: TicketDeptItem[] = [];
+      for (const rd of barOnlyRounds) {
+        for (const it of (rd.items || []) as Array<{ n?: string; p?: number; qty?: number; cat?: string; t?: string; alc?: boolean }>) {
+          bItems.push({
+            n: String(it.n || "—"),
+            cat: String(it.cat || "") || undefined,
+            t: it.t,
+            alc: it.alc,
+            qty: num(it.qty) || 1,
+            line: num(it.p) * (num(it.qty) || 1),
+          });
+        }
+      }
+      rows.push({
+        ticketNo: `${(coverRef || c.tableId || "").toUpperCase()}-BAR`,
+        night: String(c.date || ""),
+        guests: 0, // already counted on the table reservation row
+        closeAt: bLastAt ? new Date(bLastAt).toISOString() : "",
+        basePrice: bSubtotal, discount: bDisc, netSales: bNet,
+        serviceCharge: bSc, tax: bTax, roundOff: bRoundOff, total: bTotal,
+        cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: bTotal,
+        items: bItems,
+        barCover: true,
+      });
+      continue;
+    }
     let total: number, sc: number, tax: number, disc: number, subtotal: number;
     let billNo: string, closeIso: string;
     if (log.length > 0) {

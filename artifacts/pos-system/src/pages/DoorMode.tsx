@@ -106,7 +106,7 @@ import {
   EDC_CLIENT_TIMEOUT_MS,
   type EdcVendor, type EdcTransactionDoc,
 } from "@/lib/edc-charge";
-import { getOperationalNightStr, zeroTenderMix, tenderMixTotal, addCoverTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
+import { getOperationalNightStr, getCoverExpiryFor, zeroTenderMix, tenderMixTotal, addCoverTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { unmarkGuestArrived, markGuestArrived, addToWaitlist, linkCoverToTable, subscribeToDoorPricingSettings, subscribeToCoversForNight, subscribeWaitlist } from "@/lib/firestore-hod";
 import WaitlistView from "@/components/WaitlistView";
 import WaitlistAutoMatch from "@/components/WaitlistAutoMatch";
@@ -6861,6 +6861,21 @@ function UnifiedWalkInModal({
     // wallet saves the booking THEN fails activation = partial state).
     if ((kind === "cover" || kind === "onlyentry") && coverAmount > 50000) {
       setErr("Cover amount can't exceed ₹50,000 per wallet"); return;
+    }
+    // 🛡 2026-07-10 (Khushi) — Block new wallet covers after 2 AM closing time.
+    // Cover expiry = 2:00 AM IST on the morning after the operational night.
+    // Creating a cover after that stamps an already-past expiresAt, making the
+    // customer's wallet expire the instant it's activated. Guest-list entries
+    // (no wallet money) are still allowed — they just log the arrival.
+    if ((kind === "cover" || (kind === "onlyentry" && coverAmount > 0))) {
+      const expiry = getCoverExpiryFor(getOperationalNightStr());
+      if (expiry <= new Date()) {
+        setErr(
+          `Event wallets closed at 2 AM — new cover wallets can't be created after closing time. ` +
+          `Use GUEST LIST to log entry-only arrivals, or open tomorrow's event.`
+        );
+        return;
+      }
     }
     if (total > 0 && payMethod === "split") {
       // 🛟 SPLIT + NON-REDEEMABLE guard. The wallet is credited with COVER ONLY,
