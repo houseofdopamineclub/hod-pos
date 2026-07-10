@@ -1515,12 +1515,20 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
           // so this 2nd Firestore transaction can't add a 15s stall to the print.
           const billBaseB = (cv.ref || cv.id.slice(-6)).toUpperCase();
           const optBillNumberB = `${billBaseB}-${(cv.walletBillPrintCount || 0) + 1}`;
+          // 🆕 2026-07-09 (Khushi) — persist payment mode on the cover doc so
+          // Audit popup can show "Paid by CASH / UPI / CARD" for walk-in covers.
+          // tendersOverride = collectTenders passed in by doRecharge.
+          const _pmMode = tendersOverride && tendersOverride.length === 1
+            ? tendersOverride[0].method
+            : tendersOverride && tendersOverride.length > 1 ? "split" : undefined;
           const recordArgsB = {
             by: staffName, total: finalB, itemCount: billItems.length,
             billNumberBase: billBaseB,
             hasNewRoundSinceLastBill: true,
             subtotal: amtsB.subtotal, discount: amtsB.discount,
             serviceCharge: amtsB.serviceCharge, tax: amtsB.cgst + amtsB.sgst,
+            paymentMode: _pmMode,
+            tenders: tendersOverride && tendersOverride.length > 0 ? tendersOverride : undefined,
           };
           // 🆕 2026-06-28 — sequential GST invoice number (see PRINT BILL path).
           // Reuse the cover's existing number instantly; allocate on first bill.

@@ -135,13 +135,80 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   const load = async () => {
     setLoading(true); setError("");
     try {
-      const [bills, kots, reservationEvents] = await Promise.all([
+      const nightStartMs = operationalNightStartMs();
+      const [bills, kots, reservationEvents, kotResult] = await Promise.all([
         getRecentBillPrints(500),
         getRecentKotPrints(300),
         fetchRecentReservationAuditEvents(),
+        // posKOTs is the authoritative source for tenders/paymentMethod — it is written
+        // at print time by printBill() with the exact cash/UPI/card/split breakdown.
+        // Covers and tableReservations often only carry paymentMode (no tenders array).
+        getBillKotPrintsByRange(nightStartMs, Date.now() + 86_400_000).catch(() => ({ bills: [] as Awaited<ReturnType<typeof getBillKotPrintsByRange>>["bills"] })),
       ]);
+
+      // Index posKOTs bills by HOD invoice number for O(1) enrichment.
+      const kotByInv = new Map<string, typeof kotResult.bills[0]>();
+      for (const kb of kotResult.bills) {
+        if (kb.billNumber) kotByInv.set(kb.billNumber, kb);
+      }
+
       const out: AuditEvent[] = [];
-      for (const b of bills) out.push({ kind: "bill", at: b.at, row: b, tenders: b.tenders });
+      // Track which HOD invoice numbers are already represented (for posKOTs-only supplement below).
+      const seenInv = new Set<string>();
+
+      for (const b of bills) {
+        const inv = b.invoiceNumber || b.billNumber || "";
+        if (inv) seenInv.add(inv);
+
+        // Enrich with posKOTs data when the cover/reservation doc didn't save tenders.
+        // posKOTs always has tenders[] written at bill-print time (multi-tender splits included).
+        const kb = inv ? kotByInv.get(inv) : undefined;
+        const enrichedTenders =
+          b.tenders && b.tenders.length > 0 ? b.tenders
+          : kb?.tenders && kb.tenders.length > 0 ? kb.tenders
+          : undefined;
+        const enrichedRow: BillAuditRow = {
+          ...b,
+          paymentMethod: b.paymentMethod || kb?.paymentMethod || "",
+          tenders: enrichedTenders,
+        };
+        out.push({ kind: "bill", at: b.at, row: enrichedRow, tenders: enrichedTenders });
+      }
+
+      // ── posKOTs supplement ──────────────────────────────────────────────────
+      // Bills that exist in posKOTs but have no matching cover/reservation print log
+      // (e.g. a bill printed against a proxy table or a fresh cover without a log entry).
+      // Same filter logic as the Sales Report's posKOTs fallback so both show the same set.
+      const isNcPm = (pm: string): boolean => {
+        const t = (pm || "").toLowerCase().replace(/[\s_]/g, "");
+        return t === "nccomp" || (t.startsWith("nc") && t.includes("comp")) ||
+          t === "complimentary" || t.startsWith("complimentary") ||
+          t.startsWith("ladiesfree") || t === "owner" || t.startsWith("owner") || t === "waived";
+      };
+      for (const kb of kotResult.bills) {
+        if (kb.isDuplicate) continue;
+        if (!kb.billNumber || !/^HOD\d+/.test(kb.billNumber)) continue;
+        if (seenInv.has(kb.billNumber)) continue;
+        if (isNcPm(kb.paymentMethod)) continue;
+        if ((kb.total || 0) <= 0) continue;
+        seenInv.add(kb.billNumber);
+        const syntheticRow: BillAuditRow = {
+          at: kb.at, source: "table", docId: kb.billNumber,
+          ref: kb.tableId?.toUpperCase() || "", customerName: kb.customerName || "",
+          by: kb.staff, total: kb.total, itemCount: (kb.items || []).length,
+          isDuplicate: false, billNumber: kb.billNumber, invoiceNumber: kb.billNumber,
+          printIndex: 1,
+          items: kb.items as HodOrderItem[],
+          subtotal: kb.subtotal || 0, discount: kb.discount || 0,
+          serviceCharge: kb.serviceCharge || 0,
+          tax: (kb.cgst || 0) + (kb.sgst || 0),
+          captain: kb.staff, paymentMethod: kb.paymentMethod,
+          tenders: kb.tenders,
+        };
+        out.push({ kind: "bill", at: kb.at, row: syntheticRow, tenders: kb.tenders });
+      }
+      // ── end posKOTs supplement ──────────────────────────────────────────────
+
       for (const k of kots) {
         out.push({
           kind: "kot",

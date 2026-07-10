@@ -146,16 +146,15 @@ export function addReservationTender(mix: TenderMix, r: {
   mix[bucketTender(r.paymentMode)] += realized;
 }
 
-// Returns a Date set to 3:00 IST on the day AFTER the given YYYY-MM-DD
+// Returns a Date set to 2:00 AM IST on the day AFTER the given YYYY-MM-DD
 // operational night. Used as the cover/wallet expiry timestamp — ALL wallet
-// QRs (covers + prepaid table bookings) stay valid until 3:00 AM the next
-// morning (the end of the operational night) and then expire.
-// 🆕 2026-06-15 (Khushi) — was next-day NOON; now 3:00 AM next day per request.
-// 3:00 IST = the next IST date's 3 AM wall-clock minus the 5h30m IST offset
-// (= 21:30 UTC on the operational-night calendar day itself).
+// QRs (covers + prepaid table bookings) stay valid until 2:00 AM the next
+// morning (event closing time) and then expire.
+// HISTORY: next-day NOON → 3:00 AM (2026-06-15) → 2:00 AM (2026-07-09, event ends at 2 AM).
+// 2:00 AM IST = 8:30 PM UTC on the operational-night calendar day itself.
 export function getCoverExpiryFor(operationalNightStr: string): Date {
   const [y, m, d] = operationalNightStr.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + 1, 3, 0, 0) - (5 * 60 + 30) * 60 * 1000);
+  return new Date(Date.UTC(y, m - 1, d + 1, 2, 0, 0) - (5 * 60 + 30) * 60 * 1000);
 }
 
 export function getCurrentHour(): number {

@@ -359,10 +359,13 @@ export default function SalesTab() {
       // the same range and add any HOD-invoiced bill not already in tickets so
       // Audit and Sales Report are always in sync.
       try {
-        // 7 AM IST = 1:30 AM UTC on the same calendar date.
+        // 11 AM IST = 5:30 AM UTC on the same calendar date.
+        // Window: 11:00 AM IST (event open) → 11:00 AM IST next day (non-overlapping).
+        // Bills printed between 2-4 AM are included; late settlements after 11 AM
+        // the next day fall into that day's report, keeping each night clean.
         const nightToMs = (night: string) => {
           const [ny, nm, nd] = night.split("-").map(Number);
-          return Date.UTC(ny, nm - 1, nd, 1, 30, 0);
+          return Date.UTC(ny, nm - 1, nd, 5, 30, 0);
         };
         const { bills: kotBills } = await getBillKotPrintsByRange(nightToMs(s), nightToMs(e) + 86_400_000);
         const seenInv = new Set(tickets.map((t) => t.ticketNo));
@@ -429,7 +432,7 @@ export default function SalesTab() {
       const moneyT = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });            // totals always show
       const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
       const dt = (iso: string) => { const d = new Date(iso || 0); if (isNaN(d.getTime())) return ""; const p = (x: number) => String(x).padStart(2, "0"); return `${p(d.getDate())}-${MON[d.getMonth()]}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
-      const HEADERS = ["Ticket No", "Total Checks", "Guest Count", "Close Date Time", "Base Price", "Discount", "Net Sales", "Total Charge", "Total Tax", "Round Off", "Total", "Cash", "SWIGGY", "ZOMATO", "Token", "Card", "Due Payment", "UPI", "Prepaid"];
+      const HEADERS = ["Ticket No", "Total Checks", "Guest Count", "Close Date Time", "Base Price", "Discount", "Net Sales", "Total Charge", "Total Tax", "Round Off", "Total", "Cash", "SWIGGY", "ZOMATO", "Token", "Card", "Due Payment", "UPI", "Prepaid", "Items"];
       const sum = tickets.reduce((a, r) => {
         a.guests += r.guests; a.basePrice += r.basePrice; a.discount += r.discount; a.netSales += r.netSales;
         a.serviceCharge += r.serviceCharge; a.tax += r.tax; a.roundOff += r.roundOff; a.total += r.total;
@@ -440,7 +443,7 @@ export default function SalesTab() {
       const totalRow = (label: string) => [
         label, tickets.length, sum.guests, "",
         moneyT(sum.basePrice), moneyT(sum.discount), moneyT(sum.netSales), moneyT(sum.serviceCharge), moneyT(sum.tax), moneyT(sum.roundOff), moneyT(sum.total),
-        money(sum.cash), money(sum.swiggy), money(sum.zomato), money(sum.token), money(sum.card), money(sum.due), money(sum.upi), money(sum.prepaid),
+        money(sum.cash), money(sum.swiggy), money(sum.zomato), money(sum.token), money(sum.card), money(sum.due), money(sum.upi), money(sum.prepaid), "",
       ].map(esc).join(",");
       const L: string[] = [];
       L.push(["Sales Report", "House of Dopamine", `From : ${s}  To : ${e}`].map(esc).join(","));
@@ -448,10 +451,11 @@ export default function SalesTab() {
       L.push(HEADERS.map(esc).join(","));
       L.push(totalRow("House of Dopamine"));
       for (const r of tickets) {
+        const itemStr = (r.items || []).map((it) => `${it.n} x${it.qty}`).join("; ");
         L.push([
           r.ticketNo, 1, r.guests, dt(r.closeAt),
           moneyT(r.basePrice), money(r.discount), moneyT(r.netSales), money(r.serviceCharge), money(r.tax), money(r.roundOff), moneyT(r.total),
-          money(r.cash), money(r.swiggy), money(r.zomato), money(r.token), money(r.card), money(r.due), money(r.upi), money(r.prepaid),
+          money(r.cash), money(r.swiggy), money(r.zomato), money(r.token), money(r.card), money(r.due), money(r.upi), money(r.prepaid), itemStr,
         ].map(esc).join(","));
       }
       L.push(totalRow("Total"));

@@ -1521,11 +1521,16 @@ export async function ensureZeroBalanceCoverForGuest(input: {
       // wallet listener fires immediately. We only touch arrival-related
       // fields; balance / paymentMethod / source / activator stay as-is so
       // we never accidentally overwrite a real activation that raced in.
+      // 🔴 2026-07-10 — ALWAYS stamp expiresAt here too. Stubs written by the
+      // customer-site floor-picker have NO expiresAt, so their wallets never
+      // expired. Must use getCoverExpiryFor(today) — the same 2:00 AM IST
+      // deadline used by every other cover-creation path.
       txn.update(ref, {
         checkedIn: true,
         actualArrivalTime: arrivalLabel,
         activatedAt: nowIso,
         activatedBy: input.staffName,
+        expiresAt: expDate.toISOString(),
         // Backfill identity in case the stub was written with sparse fields.
         ...(ex?.name ? {} : { name: input.name || "Guest" }),
         ...(ex?.phone ? {} : { phone: (input.phone || "").replace(/\D/g, "").slice(-10) }),
@@ -4649,9 +4654,7 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
         isDuplicate: e.isDuplicate, billNumber: e.billNumber, invoiceNumber: invNum, printIndex: i + 1,
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
         serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0, captain,
-        // Bar covers are always paid via the prepaid wallet balance — fall back
-        // to "wallet" so the Audit popup always shows a payment mode.
-        paymentMethod: String((data as any).paymentMode || (data as any).paymentChannel || "wallet"),
+        paymentMethod: String((data as any).paymentMode || (data as any).paymentChannel || ""),
         tenders: Array.isArray((data as any).tenders) ? (data as any).tenders : undefined,
       });
     });
@@ -4942,6 +4945,12 @@ export async function recordWalletBillPrint(
     hasNewRoundSinceLastBill?: boolean;
     /** 🆕 2026-06-05 — money breakdown for LIVE REPORTS (optional). */
     subtotal?: number; discount?: number; serviceCharge?: number; tax?: number;
+    /** 🆕 2026-07-09 — payment mode to persist on the cover doc (e.g. "cash",
+     *  "upi", "card", "split"). Written ONCE: if the cover already has a
+     *  paymentMode (online/Razorpay recharge) it is never overwritten. */
+    paymentMode?: string;
+    /** 🆕 2026-07-09 (Khushi — split tender detail for audit popup). */
+    tenders?: Array<{ method: string; amount: number }>;
     /** 🆕 2026-07-03 (Khushi — ONE bill series) — serial the CALLER already
      *  allocated via allocateInvoiceNumber() BEFORE calling this. Skips the
      *  pre-read + internal allocation (2 fewer round trips on the print path)
@@ -4989,6 +4998,16 @@ export async function recordWalletBillPrint(
       lastWalletBillPrintedAt: now,
       walletBillPrintLog: log,
     };
+    // Persist payment mode on the cover doc ONCE (first writer wins —
+    // an online/Razorpay recharge already stamps paymentMode before bar
+    // settlement, so never overwrite it). Walk-in cash/UPI/card is written
+    // here when the bartender collects at send time.
+    if (entry.paymentMode && !data.paymentMode) {
+      upd.paymentMode = entry.paymentMode;
+    }
+    if (entry.tenders && entry.tenders.length > 0 && !data.tenders) {
+      upd.tenders = entry.tenders;
+    }
     // Reuse the stored serial if present (reprint), else stamp the freshly
     // allocated one; if allocation failed, fall back to the legacy ref number.
     const existing = (data.invoiceNumber as string) || "";
