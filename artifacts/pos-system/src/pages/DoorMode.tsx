@@ -171,10 +171,15 @@ const WHATSAPP_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
 // 🆕 2026-06-02 (Khushi) — booking-confirmation EMAIL endpoint. This is the
 // SAME ZeptoMail Cloud Function the customer site (hodclub.in) already POSTs
 // to; the door walk-in flow never called it (it only sent WhatsApp), so
-// walk-in guests never got a confirmation email. Note the region is
-// us-central1 (NOT asia-south1 like the WhatsApp fns). Fire-and-forget,
-// fail-open — email must NEVER block or break a door check-in.
-const EMAIL_CF_URL = "https://us-central1-hod-tickets.cloudfunctions.net/sendBookingEmail";
+// walk-in guests never got a confirmation email.
+// 🆕 2026-07-10 (Khushi) — route the door-mode email through the POS API server
+// (same-origin /api) instead of POSTing the hod-tickets cloud function directly.
+// The CF's CORS allow-list only includes https://hodclub.in, so a direct browser
+// POST from the POS origin was blocked by the preflight and surfaced as "Email
+// failed — show QR" (nothing to do with ZeptoMail credit). The api-server
+// forwards the SAME payload server-side (no browser CORS) to sendBookingEmail.
+// Fire-and-forget, fail-open — email must NEVER block or break a door check-in.
+const EMAIL_CF_URL = "/api/send-booking-email";
 
 import { ToastAction } from "@/components/ui/toast";
 import { QrScanner } from "@/components/QrScanner";

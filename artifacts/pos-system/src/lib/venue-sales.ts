@@ -215,8 +215,16 @@ export interface VenueSales {
   // ── wallet economics (all covers) ──
   coverChargesAtDoor: number; // initial entry load = coverActivated − topUpTotal
   recharges: number;          // subsequent top-ups = topUpTotal
-  redeemed: number;           // coverActivated − coverBalance
+  redeemed: number;           // coverActivated − coverBalance (PHYSICAL wallet flow)
   notRedeemed: number;        // leftover coverBalance (breakage, kept by house)
+  // 🆕 2026-07-10 (Khushi) — WALLET SPEND TIMING RESIDUAL, same math as the CSV
+  //  export's Section-D bridge: redeemed − prepaid(all tickets) − barRechargeTender.
+  //  Positive = wallet spent tonight with no settled bill here yet (open tabs / NC /
+  //  post-cutoff); negative = a table settled tonight from a cover opened another
+  //  night (cross-night). Door Report tiles SUBTRACT this from `redeemed` so the
+  //  Door numbers MIRROR the (verified-correct) Sales Report taxable-redeemed —
+  //  the residual stays VISIBLE as a caption, never hidden. NOT lost money.
+  walletOffBills: number;
   ncComp: number;             // ₹1000 comp lines given away on NC tabs (legacy + new COMP kind)
   ncDiscount: number;         // discounts given on settled NC tabs
   ncWaived: number;           // full NC bills written off (waived)
@@ -269,7 +277,7 @@ const zeroSales = (night: string): VenueSales => ({
   foodSales: 0, drinkSales: 0,
   orders: 0, guests: 0,
   entryCollected: 0,
-  coverChargesAtDoor: 0, recharges: 0, redeemed: 0, notRedeemed: 0,
+  coverChargesAtDoor: 0, recharges: 0, redeemed: 0, notRedeemed: 0, walletOffBills: 0,
   ncComp: 0, ncDiscount: 0, ncWaived: 0, ncDue: 0,
   ncOwner: 0, ncLadies: 0, ncBillDueBilled: 0, ncBillDueOutstanding: 0,
   pay: zeroPay(),
@@ -777,7 +785,7 @@ function sumSales(nights: VenueSales[]): VenueSales {
     t.orders += n.orders; t.guests += n.guests;
     t.entryCollected += n.entryCollected;
     t.coverChargesAtDoor += n.coverChargesAtDoor; t.recharges += n.recharges;
-    t.redeemed += n.redeemed; t.notRedeemed += n.notRedeemed;
+    t.redeemed += n.redeemed; t.notRedeemed += n.notRedeemed; t.walletOffBills += n.walletOffBills;
     t.ncComp += n.ncComp; t.ncDiscount += n.ncDiscount; t.ncWaived += n.ncWaived; t.ncDue += n.ncDue;
     t.ncOwner += n.ncOwner; t.ncLadies += n.ncLadies; t.ncBillDueBilled += n.ncBillDueBilled; t.ncBillDueOutstanding += n.ncBillDueOutstanding;
     t.pay.wallet += n.pay.wallet; t.pay.cash += n.pay.cash; t.pay.card += n.pay.card;
@@ -840,6 +848,12 @@ export function aggregateVenueSales(raw: VenueRaw, foodNames?: Set<string>): Ven
   // card and the CSV always match to the rupee. Zero extra reads (same raw).
   const tickets = buildSalesTickets(raw);
   const byTicketNight = new Map<string, VenueSales>(perNight.map((p) => [p.night, p]));
+  // 🆕 2026-07-10 (Khushi) — accumulate the wallet-bridge inputs per night using
+  //  the EXACT same math as the CSV export's Section-D reconciliation, so the Door
+  //  tiles mirror the Sales Report to the rupee: prepaid(all tickets) + bar-cover
+  //  recharge tender re-labelled to cash/card/upi (minus any direct bill payment).
+  const prepaidByNight = new Map<string, number>();
+  const barRechargeByNight = new Map<string, number>();
   for (const tk of tickets) {
     const p = tk.night ? byTicketNight.get(tk.night) : undefined;
     if (!p) continue; // no matching night row (shouldn't happen — fail-open skip)
@@ -848,6 +862,16 @@ export function aggregateVenueSales(raw: VenueRaw, foodNames?: Set<string>): Ven
     p.settledDiscount += tk.discount;
     p.settledNet += tk.netSales;
     p.settledTotal += tk.total;
+    prepaidByNight.set(tk.night!, (prepaidByNight.get(tk.night!) || 0) + tk.prepaid);
+    if (tk.barCover) {
+      const rt = tk.cash + tk.card + tk.upi - num(tk.directPaid);
+      barRechargeByNight.set(tk.night!, (barRechargeByNight.get(tk.night!) || 0) + rt);
+    }
+  }
+  // timing residual per night = redeemed − prepaid − barRechargeTender (±₹1 = 0)
+  for (const p of perNight) {
+    const resid = p.redeemed - (prepaidByNight.get(p.night) || 0) - (barRechargeByNight.get(p.night) || 0);
+    p.walletOffBills = Math.abs(resid) < 1 ? 0 : resid;
   }
 
   return { total: sumSales(perNight), perNight };
@@ -1581,7 +1605,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 11; // 11 = 🆕 compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
+export const SUMMARY_SCHEMA = 12; // 12 = 🆕 walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
 /** Inclusive list of YYYY-MM-DD nights from `start` to `end` (calendar days). */
@@ -1623,7 +1647,7 @@ function summaryFromDoc(night: string, data: Record<string, unknown>): VenueSale
     orders: n("orders"), guests: n("guests"),
     entryCollected: n("entryCollected"),
     coverChargesAtDoor: n("coverChargesAtDoor"), recharges: n("recharges"),
-    redeemed: n("redeemed"), notRedeemed: n("notRedeemed"),
+    redeemed: n("redeemed"), notRedeemed: n("notRedeemed"), walletOffBills: n("walletOffBills"),
     ncComp: n("ncComp"), ncDiscount: n("ncDiscount"), ncWaived: n("ncWaived"), ncDue: n("ncDue"),
     ncOwner: n("ncOwner"), ncLadies: n("ncLadies"), ncBillDueBilled: n("ncBillDueBilled"), ncBillDueOutstanding: n("ncBillDueOutstanding"),
     pay: {

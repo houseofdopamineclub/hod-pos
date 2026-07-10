@@ -277,7 +277,10 @@ export default function SalesTab() {
       ["Service Charge", t.serviceCharge], ["Tax (GST)", t.tax],
       ["Discount (total)", t.discount], ["  In-house Discount", t.inhouseDiscount], ["  Aggregator Discount", t.aggregatorDiscount],
       ["Cover Charges Collected at Door", t.coverChargesAtDoor], ["Recharges Made", t.recharges],
-      ["Redeemed", t.redeemed], ["Not Redeemed (kept)", t.notRedeemed],
+      ["Redeemed (taxable — matches Sales Report)", t.redeemed - t.walletOffBills],
+      ["Not Redeemed", t.notRedeemed + t.walletOffBills],
+      ["  balance left in wallets", t.notRedeemed],
+      ["  timing residual (open tabs / cross-night, not lost)", t.walletOffBills],
       ["NC Comp Given (comp+waived+disc)", t.ncComp + t.ncDiscount + t.ncWaived],
       ["  NC Comp (Rs1000 lines)", t.ncComp], ["  NC Waived", t.ncWaived], ["  NC Discount", t.ncDiscount],
       ["NC Due (chargeable)", t.ncDue],
@@ -327,7 +330,7 @@ export default function SalesTab() {
     for (const n of result.perNight) {
       L.push([n.night, Math.round(n.netSales - n.compNet), Math.round(n.grossSales - n.compGross), n.orders, n.guests,
         Math.round(n.serviceCharge), Math.round(n.tax), Math.round(n.discount),
-        Math.round(n.recharges), Math.round(n.redeemed), Math.round(n.notRedeemed)].map(esc).join(","));
+        Math.round(n.recharges), Math.round(n.redeemed - n.walletOffBills), Math.round(n.notRedeemed + n.walletOffBills)].map(esc).join(","));
     }
     const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -884,7 +887,16 @@ export default function SalesTab() {
             <Tile label="Total Guests" value={String(t.guests)} />
             <Tile label="Cover Charges at Door" value={inr(t.coverChargesAtDoor)} />
             <Tile label="Recharges Made" value={inr(t.recharges)} />
-            <Tile label="Redeemed" value={inr(t.redeemed)} />
+            {/* 🆕 2026-07-10 (Khushi) — Door "Redeemed" now MIRRORS the Sales
+                Report's taxable-redeemed (redeemed − timing residual), so the
+                accountant sees ONE number. Residual stays VISIBLE in the sub
+                caption — it's a timing shift (open tabs / cross-night), NOT lost. */}
+            <Tile label="Redeemed" value={inr(t.redeemed - t.walletOffBills)}
+              sub={t.walletOffBills > 0
+                ? `taxable — matches Sales Report · excl ${inr(t.walletOffBills)} timing (open tabs / cross-night), not lost`
+                : t.walletOffBills < 0
+                  ? `taxable — matches Sales Report · incl ${inr(-t.walletOffBills)} cross-night settle`
+                  : `taxable — matches Sales Report`} />
             {/* 🆕 2026-06-29 (Khushi) — Not Redeemed card now carries a 2nd
                 section, PAID ENTRY = the door dashboard "ENTRY COLLECTED" value
                 (entry-only passes paid + entry fees on cover walk-ins), so the
@@ -894,8 +906,14 @@ export default function SalesTab() {
                 ZERO new reads beyond the one bookings range fetch. */}
             <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, minWidth: 0 }}>
               <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey }}>Not Redeemed</div>
-              <div style={{ fontSize: 26, fontWeight: 900, fontFamily: NUM_FONT, color: "#B45309", marginTop: 6, lineHeight: 1.1, wordBreak: "break-word" }}>{inr(t.notRedeemed)}</div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 3 }}>loaded but unspent</div>
+              <div style={{ fontSize: 26, fontWeight: 900, fontFamily: NUM_FONT, color: "#B45309", marginTop: 6, lineHeight: 1.1, wordBreak: "break-word" }}>{inr(t.notRedeemed + t.walletOffBills)}</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 3 }}>
+                {t.walletOffBills > 0
+                  ? `${inr(t.notRedeemed)} unspent in wallets · ${inr(t.walletOffBills)} timing (open tabs / cross-night)`
+                  : t.walletOffBills < 0
+                    ? `${inr(t.notRedeemed)} unspent · less ${inr(-t.walletOffBills)} cross-night settle`
+                    : "loaded but unspent"}
+              </div>
               <div style={{ borderTop: `1px dashed ${C.grey}`, marginTop: 12, paddingTop: 10 }}>
                 <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey }}>Paid Entry</div>
                 <div style={{ fontSize: 26, fontWeight: 900, fontFamily: NUM_FONT, color: C.ink, marginTop: 6, lineHeight: 1.1, wordBreak: "break-word" }}>{inr(t.entryCollected)}</div>
@@ -1218,7 +1236,7 @@ export default function SalesTab() {
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.tax)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.discount)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.recharges)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.notRedeemed)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.notRedeemed + n.walletOffBills)}</td>
                     </tr>
                   ))}
                 </tbody>
