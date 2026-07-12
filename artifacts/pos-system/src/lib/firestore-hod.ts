@@ -266,8 +266,13 @@ export interface HodCartBreakdownAdjusted extends HodCartBreakdown {
  *
  *  The discount is applied PROPORTIONALLY across food/alcohol/non-alc so the
  *  alcohol GST-exemption is preserved after the discount. */
+/** 🆕 2026-07-12 (owner) — `scRate` lets Captain Mode charge a REDUCED 5%
+ *  service charge when a guest demands it (print preview + settle bill both
+ *  offer 10% / 5%). Defaults to HOD_SC_RATE (10%) so every existing caller
+ *  is byte-identical to before. */
 export function computeHodBreakdownAdjusted(
   items: HodOrderItem[], discPct: number = 0, scOn: boolean = true,
+  scRate: number = HOD_SC_RATE,
 ): HodCartBreakdownAdjusted {
   let foodSub = 0, alcSub = 0, nonAlcSub = 0, cigSub = 0;
   for (const it of items || []) {
@@ -287,7 +292,7 @@ export function computeHodBreakdownAdjusted(
   // 🆕 2026-06-30 (Khushi) — cigarettes/tobacco carry NO service charge, so the
   // SC base excludes them (food + alcohol + non-alc only).
   const scBase = dFood + dAlc + dNonAlc;
-  const sc = scOn ? Math.round(scBase * HOD_SC_RATE * 100) / 100 : 0;
+  const sc = scOn ? Math.round(scBase * scRate * 100) / 100 : 0;
   // only the ALCOHOL ITEM VALUE is GST-exempt; the SERVICE CHARGE is a taxable
   // service → 5% GST on the FULL service charge. Cigarettes carry no SC and no GST.
   const taxableSub = dFood + dNonAlc;

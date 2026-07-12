@@ -200,8 +200,27 @@ const ORB_CSS = `
 .tile-card:nth-child(5) { animation-delay: .20s; }
 `;
 
+// 🆕 2026-07-12 (owner — "icons cropped on my phone") — phones are narrower
+// than the pentagon grid's widest row (3 × 156px tiles + gaps ≈ 516px), so
+// fixed-pixel tiles overflowed and got clipped on iPhone/Android. This hook
+// tracks a max-width media query so the grid can render smaller tiles + gaps
+// on narrow screens. Re-evaluates live on rotation / resize.
+function useIsNarrow(bp = 600): boolean {
+  const [narrow, setNarrow] = useState<boolean>(
+    () => typeof window !== "undefined" && window.matchMedia(`(max-width: ${bp}px)`).matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia(`(max-width: ${bp}px)`);
+    const onChange = (e: MediaQueryListEvent) => setNarrow(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [bp]);
+  return narrow;
+}
+
 export default function LoginPage() {
   const { loginByStaffId, loginByStaffIdServer, allStaff, currentStaff, isLoggedIn, logout, setActiveMode } = useStaff();
+  const isNarrow = useIsNarrow();
   const [, setLocation] = useLocation();
   const [pin, setPin] = useState("");
   const [staffId, setStaffId] = useState("");
@@ -438,6 +457,14 @@ export default function LoginPage() {
               TILES.filter(t => visibleKeys.includes(t.key)).map(t => [t.key, t])
             ) as Record<ModeKey, PendingMode | undefined>;
 
+            // 🆕 2026-07-12 — responsive tile sizing. Desktop/tablet keeps the
+            // original 156/176px tiles; phones (≤600px) shrink to 104/118px so
+            // the widest 3-tile row (3×104 + 2×12 gap = 336px) fits a 360px
+            // Android / 390px iPhone screen with padding to spare.
+            const tileW = (isBoss: boolean) => (isNarrow ? (isBoss ? 118 : 104) : (isBoss ? 176 : 156));
+            const tileH = (isBoss: boolean) => (isNarrow ? (isBoss ? 134 : 120) : (isBoss ? 196 : 176));
+            const orbSize = (isBoss: boolean) => (isNarrow ? (isBoss ? 58 : 50) : (isBoss ? 86 : 76));
+
             const renderTile = (k: ModeKey) => {
               const m = byKey[k];
               if (!m) return null;
@@ -446,17 +473,20 @@ export default function LoginPage() {
                 <button
                   key={k}
                   onClick={() => handleTileTap(m)}
-                  className={`tile-card flex flex-col items-center justify-center gap-3 rounded-2xl ${isBoss ? "tile-card-boss" : ""}`}
+                  className={`tile-card flex flex-col items-center justify-center rounded-2xl ${isBoss ? "tile-card-boss" : ""} ${isNarrow ? "gap-2" : "gap-3"}`}
                   style={{
-                    width: isBoss ? 176 : 156,
-                    height: isBoss ? 196 : 176,
+                    width: tileW(isBoss),
+                    height: tileH(isBoss),
                     background: "#fff",
                     border: `${isBoss ? "3px" : "2px"} solid #000`,
                     cursor: "pointer",
                   }}
                 >
-                  <AnimatedOrb mode={k} size={isBoss ? 86 : 76} highlight={isBoss} />
-                  <span className="text-[11px] font-bold tracking-[0.18em] uppercase" style={{ color: "#000" }}>
+                  <AnimatedOrb mode={k} size={orbSize(isBoss)} highlight={isBoss} />
+                  <span
+                    className={`${isNarrow ? "text-[9px] tracking-[0.12em]" : "text-[11px] tracking-[0.18em]"} font-bold uppercase`}
+                    style={{ color: "#000" }}
+                  >
                     {m.label}
                   </span>
                 </button>
@@ -476,9 +506,9 @@ export default function LoginPage() {
               .filter(row => row.length > 0);
 
             return (
-              <div className="flex flex-col items-center gap-5">
+              <div className={`flex flex-col items-center ${isNarrow ? "gap-3" : "gap-5"}`}>
                 {rows.map((row, ri) => (
-                  <div key={ri} className="flex gap-6 items-center">
+                  <div key={ri} className={`flex items-center justify-center flex-wrap ${isNarrow ? "gap-3" : "gap-6"}`}>
                     {row.map(k => renderTile(k))}
                   </div>
                 ))}

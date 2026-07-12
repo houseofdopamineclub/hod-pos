@@ -376,6 +376,25 @@ export default function SalesTab() {
         };
         const { bills: kotBills } = await getBillKotPrintsByRange(nightToMs(s), nightToMs(e) + 86_400_000);
         const seenInv = new Set(tickets.map((t) => t.ticketNo));
+        // 🆕 2026-07-12 (owner — "T3 KAVYA TEST ₹263 phantom Cash") — NC
+        // CROSS-REFERENCE, mirroring the GST register's exclusion: when a table
+        // is comped AFTER its numbered bill printed, the NC comp/ladies/owner
+        // settlement stamps the EXACT invoice number it replaced
+        // (sourceInvoiceNumber / sourceInvoiceNumbers[]). Such a print carries
+        // no payment of its own, so without this check the fallback bucketed
+        // its total under "Cash" (kotTenderOf("") → cash) — money that was
+        // never collected. MONEY-SAFETY GATE (same as the GST register): a
+        // print with a recorded paymentMethod or tenders[] is NEVER dropped,
+        // even if an NC stamp points at it — hiding a real sale is worse than
+        // over-reporting.
+        const baseRef = (bn: string) => bn.replace(/-\d+$/, "");
+        const ncSourceInvoices = new Set<string>();
+        for (const n of raw.nc || []) {
+          if (n.kind !== "comp" && n.kind !== "ladies" && n.kind !== "owner") continue;
+          for (const src of [n.sourceInvoiceNumber, ...(n.sourceInvoiceNumbers || [])]) {
+            if (src) { ncSourceInvoices.add(String(src)); ncSourceInvoices.add(baseRef(String(src))); }
+          }
+        }
         const isNcPm = (pm: string): boolean => {
           const t = (pm || "").toLowerCase().replace(/[\s_]/g, "");
           return t === "nccomp" || (t.startsWith("nc") && t.includes("comp")) ||
@@ -399,6 +418,12 @@ export default function SalesTab() {
           if (!b.billNumber || !/^HOD\d+/.test(b.billNumber)) continue; // HOD-numbered invoices only
           if (seenInv.has(b.billNumber)) continue;                       // already in report
           if (isNcPm(b.paymentMethod)) continue;                        // NC/comp/owner → excluded
+          // Comped-after-print: no payment recorded on the print AND an NC
+          // settlement stamps this invoice number → it lives in the GST file's
+          // NC Register, not here. (Prints WITH recorded money always stay.)
+          const hasTender = Boolean(b.paymentMethod) || (b.tenders && b.tenders.length > 0);
+          if (!hasTender &&
+              (ncSourceInvoices.has(b.billNumber) || ncSourceInvoices.has(baseRef(b.billNumber)))) continue;
           if ((b.total || 0) <= 0) continue;
           seenInv.add(b.billNumber);
           const tax = (b.cgst || 0) + (b.sgst || 0);

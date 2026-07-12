@@ -1602,6 +1602,10 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // Cleared whenever the discount value changes again.
   const [discountApprovedPct, setDiscountApprovedPct] = useState<number | null>(null);
   const [serviceCharge, setServiceCharge] = useState(true);
+  // 🆕 2026-07-12 (owner) — some guests demand a REDUCED 5% service charge.
+  // 10 is the house default; switching to 5 is Manager-PIN gated (same policy
+  // as waiving SC entirely), switching back to 10 is free.
+  const [scRatePct, setScRatePct] = useState<10 | 5>(10);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   // 🔴 2026-05-15 — themed in-modal "Did you collect ₹X?" dialog (replaces
@@ -1684,7 +1688,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // summed them, which drifted ₹1 BELOW the canonical grand (e.g. ₹910 vs the wallet's
   // ₹911). computeHodBreakdownAdjusted with scOn=false already excludes SC from the GST
   // base, so the waived-Service-Charge case is handled too.
-  const discBreakdown = computeHodBreakdownAdjusted(allItems, effDiscountPct, serviceCharge);
+  const discBreakdown = computeHodBreakdownAdjusted(allItems, effDiscountPct, serviceCharge, scRatePct / 100);
   const discountAmt = Math.round(discBreakdown.discount);
   const scAmt = discBreakdown.serviceCharge;
   const taxAmt = discBreakdown.gst;
@@ -2337,6 +2341,24 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         tabTotal, reason: reason.trim() || "(no reason given)",
       });
     }
+    // 🆕 2026-07-12 (owner) — D2b: REDUCED (5%) Service Charge on a sizeable tab is a
+    // partial waiver → same Manager PIN + audit row as a full waive, so the leakage
+    // report shows exactly how much SC was given up and why.
+    if (serviceCharge && scRatePct < 10 && tabTotal >= SC_WAIVER_PIN_FLOOR) {
+      const fullSc = Math.round((tabTotal - discountAmt) * SERVICE_CHARGE_RATE);
+      const reducedSc = Math.round(scAmt);
+      const ok = await requireManagerPin(
+        `Service Charge REDUCED to ${scRatePct}% on ₹${tabTotal} tab\n` +
+        `(floor ₹${SC_WAIVER_PIN_FLOOR})\n` +
+        `SC value given up: ₹${Math.max(0, fullSc - reducedSc)}`
+      );
+      if (!ok) { setError("Manager PIN required for reduced Service Charge."); return; }
+      const reason = window.prompt(`Reason for ${scRatePct}% Service Charge:`) || "";
+      overrides.push({
+        kind: "sc-waiver", valueBefore: fullSc, valueAfter: reducedSc,
+        tabTotal, reason: reason.trim() || "(no reason given)",
+      });
+    }
     setSaving(true);
     try {
       const splits = splitMode && payable > 0
@@ -2568,7 +2590,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               the sheet matches exactly what moves to the NC OWNERS tab. */}
           {serviceCharge && payMethod !== "owner" && (
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 16, marginBottom: 6 }}>
-              <span style={{ color: "#6B6B6B" }}>Service Charge (10%)</span>
+              <span style={{ color: "#6B6B6B" }}>Service Charge ({scRatePct}%)</span>
               <span style={{ fontWeight: 700, color: "#6B6B6B" }}>+{formatINR(scAmt)}</span>
             </div>
           )}
@@ -2714,11 +2736,11 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             OFF, the captain has to enter the Manager PIN via the centered modal
             (no browser popup). Turning back ON is free (1 tap). */}
         {fullSettle && (
-        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
           <button onClick={async () => {
             if (serviceCharge) {
               const ok = await requireManagerPin(
-                "Service Charge is DEFAULT ON.\n\nTurning it OFF removes the 10% staff service charge from this bill.\n\nManager PIN required to disable.",
+                `Service Charge is DEFAULT ON.\n\nTurning it OFF removes the ${scRatePct}% staff service charge from this bill.\n\nManager PIN required to disable.`,
               );
               if (!ok) return;
             }
@@ -2730,8 +2752,34 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               left: serviceCharge ? 21 : 3, transition: "left .2s" }} />
           </button>
           <span style={{ fontSize: 14, color: "#6B6B6B" }}>
-            Service Charge (10%) {!serviceCharge && <span style={{ color: "#FF5733", fontWeight: 800, fontSize: 11, marginLeft: 6 }}>· WAIVED</span>}
+            Service Charge ({scRatePct}%) {!serviceCharge && <span style={{ color: "#FF5733", fontWeight: 800, fontSize: 11, marginLeft: 6 }}>· WAIVED</span>}
           </span>
+          {/* 🆕 2026-07-12 (owner) — 10% / 5% rate pills. Reducing to 5% needs the
+              Manager PIN (same policy as a full waive — it cuts staff SC income);
+              restoring 10% is free. Pills hidden while SC is waived entirely. */}
+          {serviceCharge && (
+            <span style={{ display: "inline-flex", gap: 6 }}>
+              {([10, 5] as const).map((rate) => (
+                <button key={rate}
+                  onClick={async () => {
+                    if (rate === scRatePct) return;
+                    if (rate < scRatePct) {
+                      const ok = await requireManagerPin(
+                        `Reduce Service Charge from ${scRatePct}% to ${rate}%?\n\nGuest demanded a reduced service charge.\n\nManager PIN required to reduce.`,
+                      );
+                      if (!ok) return;
+                    }
+                    setScRatePct(rate);
+                  }}
+                  style={{ padding: "4px 12px", borderRadius: 8, border: "2px solid #000", cursor: "pointer",
+                    fontSize: 12, fontWeight: 900, letterSpacing: 0.5,
+                    background: scRatePct === rate ? "#23A094" : "#fff",
+                    color: scRatePct === rate ? "#fff" : "#000" }}>
+                  {rate}%
+                </button>
+              ))}
+            </span>
+          )}
         </div>
         )}
 
@@ -4075,7 +4123,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   // no audit row. CONFIRM → existing recordBillPrint + printBill flow.
   const [previewBill, setPreviewBill] = useState<null | {
     items: HodOrderItem[]; subtotal: number; discountPct: number; discountAmt: number;
-    afterDiscount: number; scAmt: number; scOn: boolean; cgst: number; sgst: number; taxAmt: number;
+    afterDiscount: number; scAmt: number; scOn: boolean; scRatePct: number; cgst: number; sgst: number; taxAmt: number;
     finalAmount: number; aggName: string; floor: TabletFloor; isReprint: boolean;
     reprintNumber: number; stale: boolean;
   }>(null);
@@ -4097,6 +4145,9 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   // Paper-only — the Settle Bill (Mark Paid) modal keeps its OWN SC toggle where
   // the money is actually collected/gated, so waiving here does not settle money.
   const [printScOn, setPrintScOn] = useState(true);
+  // 🆕 2026-07-12 (owner) — 10% / 5% service-charge rate on the PRINTED bill
+  // (some guests demand 5%). Mirrors the printScOn toggle pattern.
+  const [printScRate, setPrintScRate] = useState<10 | 5>(10);
   const [qrFallback, setQrFallback] = useState<{ url: string; reason: string } | null>(null);
   // 🍳 2026-05-21 — KDS ready items for THIS table. Chef bumps in Kitchen Mode
   // → these populate within 1s → green banner below pulses with chime so
@@ -4490,7 +4541,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   // 🛟 FALLBACK: if the preview modal crashes for any reason, captain still has the
   // "🖨 PRINT WITHOUT PREVIEW" link inside the modal that bypasses preview and prints
   // directly (same as old behavior).
-  const computeBillSnapshot = (scOnOverride?: boolean) => {
+  const computeBillSnapshot = (scOnOverride?: boolean, scRateOverride?: 10 | 5) => {
     const allItems: HodOrderItem[] = ((r.tabRounds || []).flatMap((rd) => rd.items || []) as HodOrderItem[])
       .filter((it) => it && it.qty > 0);
     if (allItems.length === 0) return null;
@@ -4512,7 +4563,8 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // ON. scOnOverride lets the toggle recompute the snapshot synchronously before
     // the printScOn state settles.
     const scOn = scOnOverride ?? printScOn;
-    const bd = computeHodBreakdownAdjusted(allItems, discountPct, scOn);
+    const scRatePctSnap = scRateOverride ?? printScRate;
+    const bd = computeHodBreakdownAdjusted(allItems, discountPct, scOn, scRatePctSnap / 100);
     const discountAmt = Math.round(bd.discount);
     const afterDiscount = subtotal - bd.discount;
     const scAmt = bd.serviceCharge;
@@ -4523,7 +4575,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     const prevCount = r.billPrintCount || 0;
     return {
       items: allItems, subtotal, discountPct, discountAmt, afterDiscount,
-      scAmt, scOn, cgst, sgst, taxAmt, finalAmount, aggName, floor,
+      scAmt, scOn, scRatePct: scRatePctSnap, cgst, sgst, taxAmt, finalAmount, aggName, floor,
       isReprint: prevCount > 0, reprintNumber: prevCount + 1, stale: !!r.billStale,
     };
   };
@@ -5569,6 +5621,11 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             const re = computeBillSnapshot(next);
             if (re) setPreviewBill(re);
           }}
+          onSetScRate={(rate) => {
+            setPrintScRate(rate);
+            const re = computeBillSnapshot(undefined, rate);
+            if (re) setPreviewBill(re);
+          }}
           onCancel={() => setPreviewBill(null)}
           onConfirm={confirmAndPrint}
         />
@@ -5687,17 +5744,18 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
 // CANCEL → nothing happens (no bill # consumed, no audit row).
 // 🛟 FALLBACK: "PRINT WITHOUT PREVIEW" link bypasses the modal — fires the
 // same confirm path directly. Use if the preview ever looks wrong.
-function BillPreviewModal({ r, captainName, snap, busy, onToggleSc, onCancel, onConfirm }: {
+function BillPreviewModal({ r, captainName, snap, busy, onToggleSc, onSetScRate, onCancel, onConfirm }: {
   r: HodTableReservation;
   captainName: string;
   snap: {
     items: HodOrderItem[]; subtotal: number; discountPct: number; discountAmt: number;
-    afterDiscount: number; scAmt: number; scOn: boolean; cgst: number; sgst: number; taxAmt: number;
+    afterDiscount: number; scAmt: number; scOn: boolean; scRatePct: number; cgst: number; sgst: number; taxAmt: number;
     finalAmount: number; aggName: string; floor: TabletFloor; isReprint: boolean;
     reprintNumber: number; stale: boolean;
   };
   busy: boolean;
   onToggleSc: () => void;
+  onSetScRate: (rate: 10 | 5) => void;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -5768,9 +5826,9 @@ function BillPreviewModal({ r, captainName, snap, busy, onToggleSc, onCancel, on
           <div style={{ border: "1px solid #000", borderRadius: 10, padding: "8px 14px", background: "#fff" }}>
             {row("Subtotal", `₹${Math.round(snap.subtotal)}`)}
             {snap.discountAmt > 0 && row(`Discount (${snap.discountPct}%)`, `−₹${Math.round(snap.discountAmt)}`)}
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0" }}>
-              <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 600, color: "#000" }}>
-                Service Charge (10%)
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0", flexWrap: "wrap", gap: 4 }}>
+              <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 600, color: "#000", flexWrap: "wrap" }}>
+                Service Charge ({snap.scRatePct}%)
                 <button onClick={() => { if (!busy) onToggleSc(); }} disabled={busy}
                   data-testid="button-toggle-print-sc"
                   title="Toggle service charge on this printed bill"
@@ -5778,6 +5836,18 @@ function BillPreviewModal({ r, captainName, snap, busy, onToggleSc, onCancel, on
                     background: snap.scOn ? "#23A094" : "#fff", cursor: busy ? "wait" : "pointer", padding: 0, transition: "background .2s" }}>
                   <span style={{ position: "absolute", top: 1, left: snap.scOn ? 20 : 2, width: 16, height: 16, borderRadius: "50%", background: "#000", transition: "left .2s" }} />
                 </button>
+                {/* 🆕 2026-07-12 (owner) — 10% / 5% rate pills on the printed bill
+                    (some guests demand a reduced 5% SC). Hidden while SC is waived. */}
+                {snap.scOn && ([10, 5] as const).map((rate) => (
+                  <button key={rate} onClick={() => { if (!busy && rate !== snap.scRatePct) onSetScRate(rate); }} disabled={busy}
+                    data-testid={`button-print-sc-rate-${rate}`}
+                    style={{ padding: "2px 9px", borderRadius: 7, border: "2px solid #000", cursor: busy ? "wait" : "pointer",
+                      fontSize: 11, fontWeight: 900, letterSpacing: 0.4,
+                      background: snap.scRatePct === rate ? "#23A094" : "#fff",
+                      color: snap.scRatePct === rate ? "#fff" : "#000" }}>
+                    {rate}%
+                  </button>
+                ))}
                 {!snap.scOn && <span style={{ color: "#FF5733", fontWeight: 800, fontSize: 11 }}>· WAIVED</span>}
               </span>
               <span style={{ fontSize: 14, fontWeight: 600, color: "#000" }}>₹{snap.scAmt}</span>
@@ -5785,6 +5855,11 @@ function BillPreviewModal({ r, captainName, snap, busy, onToggleSc, onCancel, on
             {!snap.scOn && (
               <div style={{ fontSize: 10.5, color: "#8A3B2E", fontWeight: 600, marginTop: -2, marginBottom: 2 }}>
                 ⚠ Also waive SC on the Settle Bill screen to match this printed bill.
+              </div>
+            )}
+            {snap.scOn && snap.scRatePct !== 10 && (
+              <div style={{ fontSize: 10.5, color: "#8A3B2E", fontWeight: 600, marginTop: -2, marginBottom: 2 }}>
+                ⚠ Also set SC to {snap.scRatePct}% on the Settle Bill screen to match this printed bill.
               </div>
             )}
             {row("CGST", `₹${snap.cgst.toFixed(2)}`)}
