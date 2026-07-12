@@ -527,6 +527,67 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         ) finalByRef.delete(key);
       }
 
+      // 🆕 2026-07-12 (owner audit, Jul-11 night) — Step 3: NC CROSS-REFERENCE.
+      // A captain can PRINT a numbered bill first and settle the table as
+      // NC COMP / owners MINUTES LATER. The numbered preview print stays in
+      // posKOTs with paymentMethod = null, so Steps 1–2 miss it and it lands
+      // in the register as "Unknown (check records)" — inflating GST on money
+      // that was never collected (Jul-11: 11 comp bills, ~₹6.6k).
+      // The authoritative record of that settlement is the billDue NC row
+      // (kind comp/ladies/owner) — cross-reference by operationalNight +
+      // normalised customer name and drop the orphaned print.
+      // FAIL-SAFE: only bills with NO recorded tender are eligible — a bill
+      // with real money recorded (any paymentMethod or tenders[]) is NEVER
+      // dropped, even if the customer name coincides with an NC row.
+      const normName = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const ncNightNames = new Set<string>();
+      // 🆕 2026-07-12b — DETERMINISTIC join (primary): NC rows written by the
+      // captain settle paths now record the EXACT GST invoice number of the
+      // numbered bill that was printed before the table was comped
+      // (sourceInvoiceNumber / sourceInvoiceNumbers[]). An exact number match is
+      // authoritative — the stamp is only ever written by the NC settlement of
+      // that same table — so it drops the print regardless of name spelling.
+      const ncSourceInvoices = new Set<string>();
+      for (const r of ncRows || []) {
+        if (r.kind !== "comp" && r.kind !== "ladies" && r.kind !== "owner") continue;
+        const nm = normName(r.customerName);
+        if (nm && r.operationalNight) ncNightNames.add(`${r.operationalNight}|${nm}`);
+        if (r.sourceInvoiceNumber) {
+          ncSourceInvoices.add(String(r.sourceInvoiceNumber));
+          ncSourceInvoices.add(baseRef(String(r.sourceInvoiceNumber)));
+        }
+        for (const s of r.sourceInvoiceNumbers || []) if (s) {
+          ncSourceInvoices.add(String(s));
+          ncSourceInvoices.add(baseRef(String(s)));
+        }
+      }
+      let ncCrossRefCount = 0;
+      for (const [key, b] of finalByRef.entries()) {
+        // MONEY-SAFETY GATE (applies to BOTH matches below): a bill with real
+        // money recorded (any paymentMethod or tenders[]) is NEVER dropped —
+        // even if an NC row points at its invoice number. If the data ever
+        // contradicts itself (stale/mis-bound stamp), the bill STAYS in the
+        // register; over-reporting GST is recoverable, hiding a sale is not.
+        const hasTender = Boolean(b.paymentMethod) || (b.tenders && b.tenders.length > 0);
+        if (hasTender) continue;
+        // Primary: exact invoice-number match against the NC settlement stamp.
+        // Modern prints carry the HOD serial as billNumber (resolveTableInvoice-
+        // Number returns invoiceNumber as billNumber); legacy refs get "-N"
+        // suffixes, so match on the base ref too.
+        const inv = b.billNumber || "";
+        if (inv && (ncSourceInvoices.has(inv) || ncSourceInvoices.has(baseRef(inv)))) {
+          finalByRef.delete(key);
+          ncCrossRefCount++;
+          continue;
+        }
+        // Fallback: night + normalised-name match (weaker key — same fail-safe).
+        const nm = normName(b.customerName);
+        if (nm && ncNightNames.has(`${opNight(b.at)}|${nm}`)) {
+          finalByRef.delete(key);
+          ncCrossRefCount++;
+        }
+      }
+
       const invoices = Array.from(finalByRef.values()).sort((a, b) => (a.at > b.at ? 1 : -1));
       const reprintCount = bills.length - invoices.length;
 
@@ -651,9 +712,20 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push("Each row reconciles: Taxable@5% + Exempt + CGST + SGST + Round Off = INVOICE TOTAL. Taxable@5% already includes service charge (GST is charged on it). Alcohol is exempt.");
       L.push("Payment mode columns: simple bills have the full amount in one column. HODENT cover bills: Prepaid = cover balance used; other column = top-up tender.");
       L.push("NC/comp/ladies/owners bills are excluded from this register — they appear in Section 4 (NC Register).");
+      if (ncCrossRefCount > 0) {
+        L.push(`Note: ${ncCrossRefCount} bill print(s) had no payment recorded but the SAME guest was settled as NC comp/ladies/owners that night — moved to Section 4 (NC Register), no GST due.`);
+      }
       L.push(row(["Date", "Time", "Invoice No", "Table", "Customer", "Cashier", "Payment",
         "Item Value", "Discount", "Service Charge", "Taxable @5%", "CGST", "SGST", "Exempt (alcohol)", "Round Off", "INVOICE TOTAL",
         ...BILL_MODE_COLS, "Items"]));
+      // 🆕 2026-07-12 (owner ask) — TOTAL row at the end of the register so the
+      // collected-per-tender (Cash / Card / UPI / Prepaid / Swiggy / Zomato /
+      // EazyDiner / Bill Due …) can be checked at a glance without a pivot.
+      const regTot = {
+        itemValue: 0, discount: 0, sc: 0, taxable: 0, cgst: 0, sgst: 0,
+        exempt: 0, roundOff: 0, total: 0,
+        byMode: Object.fromEntries(BILL_MODE_COLS.map((c) => [c, 0])) as Record<string, number>,
+      };
       for (const b of invoices) {
         const [date, time] = dt(b.at); const g = gstBreakup(b);
         const { modeAmts, walletAdded } = fillModeAmts(b);
@@ -663,8 +735,17 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         L.push(row([date, time, b.billNumber, b.tableId, b.customerName, cashierOf(b), billPayLabel(b, walletAdded),
           r2(b.subtotal), r2(b.discount), r2(b.serviceCharge), g.taxableValue, r2(b.cgst), r2(b.sgst), g.exempt, r2(b.roundOff), r2(b.total),
           ...BILL_MODE_COLS.map((c) => modeAmts[c] || ""), itemsDesc]));
+        regTot.itemValue += b.subtotal; regTot.discount += b.discount; regTot.sc += b.serviceCharge;
+        regTot.taxable += Number(g.taxableValue) || 0; regTot.cgst += b.cgst; regTot.sgst += b.sgst;
+        regTot.exempt += Number(g.exempt) || 0; regTot.roundOff += b.roundOff; regTot.total += b.total;
+        for (const c of BILL_MODE_COLS) regTot.byMode[c] += Number(modeAmts[c]) || 0;
       }
       if (invoices.length === 0) L.push("(no bills in this range)");
+      else {
+        L.push(row([`TOTAL (${invoices.length} invoices)`, "", "", "", "", "", "",
+          r2(regTot.itemValue), r2(regTot.discount), r2(regTot.sc), r2(regTot.taxable), r2(regTot.cgst), r2(regTot.sgst), r2(regTot.exempt), r2(regTot.roundOff), r2(regTot.total),
+          ...BILL_MODE_COLS.map((c) => regTot.byMode[c] ? r2(regTot.byMode[c]) : ""), ""]));
+      }
       L.push("");
 
       // ── SECTION 2: BILL LINE ITEMS ──
@@ -703,7 +784,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       }
       if (kotItemRows === 0) L.push("(no KOTs in this range)");
       L.push("");
-      if (reprintCount > 0) L.push(`Note: ${reprintCount} reprint(s)/duplicate bill print(s) were excluded from the GST totals above (only the final print of each bill counts).`);
+      if (reprintCount > 0) L.push(`Note: ${reprintCount} print(s) were excluded from the GST register above — reprints/duplicates (only the final print of each bill counts), NC/comp/ladies/owners bills${ncCrossRefCount > 0 ? ` (incl. ${ncCrossRefCount} print(s) whose guest was settled as NC that night)` : ""}, and ₹0 receipts.`);
 
       // ── SECTION 4: NC REGISTER ──
       // comp = NC COMP (captain), ladies = NC LADIES (bar), owner = owners bar+captain.

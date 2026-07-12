@@ -1880,6 +1880,15 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             { name: ownerName, phone: "", approvedBy: compApprovedBy.trim(), staff: captainName },
             ownerItems,
             `Captain settle · Table ${reservation.tableId} · ${captainName}`,
+            undefined,
+            // 🆕 2026-07-12 — deterministic GST-exclusion join: record the exact
+            // invoice number of any bill already printed for this table so the
+            // GST export drops that print without relying on name matching.
+            // Only stamped when print evidence exists (billPrintCount > 0) —
+            // never bind a stale invoiceNumber from a reused reservation state.
+            ((reservation.billPrintCount || 0) > 0
+              ? ((reservation as { invoiceNumber?: string }).invoiceNumber || null)
+              : null),
           );
           tabId = tab.id;
           ownerTabRef.current = tabId;
@@ -1995,6 +2004,15 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             staffEmployeeId: empId || null,
             token: getNextToken(),
             ncInvoiceNumber: ncInvNum || null,
+            // 🆕 2026-07-12 — deterministic GST-exclusion join: exact invoice
+            // number of any bill already printed for this table. The GST export
+            // drops that orphaned print by EXACT number match (name+night is
+            // only the fallback). Only stamped when print evidence exists
+            // (billPrintCount > 0) — never bind a stale invoiceNumber from a
+            // reused reservation state. Null when nothing was printed.
+            sourceInvoiceNumber: ((reservation.billPrintCount || 0) > 0
+              ? ((reservation as { invoiceNumber?: string }).invoiceNumber || null)
+              : null),
           });
         }
         // 2) Settle the table ₹0 — complimentary exclusion path + ncComp marker.
@@ -2010,11 +2028,34 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         }, reservation.bookingRef);
         // Best-effort ₹0 bill stamped NC COMP — items + subtotal only, no
         // SC/CGST/SGST lines (all 0 → formatBill omits them). Fire-and-forget.
+        // 🆕 2026-07-12 (owner audit, Jul-11 night) — if a numbered bill was
+        // ALREADY printed for this table (captain printed first, comped after),
+        // stamp this ₹0 NC COMP print with the SAME bill number — exactly like
+        // the OWNERS settle above. The GST export merges prints by bill-number
+        // base and keeps the LATEST one, so the earlier "Unknown" preview print
+        // is replaced by this NC COMP record and excluded from the Tax Invoice
+        // Register (no GST on money never collected). Tables never printed get
+        // no number (never burn a GST serial on a pure comp).
         try {
           const printItems = allItems
             .filter((it) => it && (it.qty || 0) > 0)
             .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
           if (printItems.length > 0) {
+            let ncBillNumber: string | undefined;
+            let ncIsDuplicate: boolean | undefined;
+            const ncPrevCount = reservation.billPrintCount || 0;
+            if (ncPrevCount > 0) {
+              try {
+                const ncBillBase = reservation._docId.slice(-6).toUpperCase();
+                const resolved = await resolveTableInvoiceNumber(
+                  reservation._docId, (reservation as any).invoiceNumber,
+                  `${ncBillBase}-${ncPrevCount + 1}`, true,
+                  { by: captainName, total: 0, discountPct: 0, aggregator: aggName, billNumberBase: ncBillBase },
+                );
+                ncBillNumber = resolved.billNumber;
+                ncIsDuplicate = resolved.isDuplicate;
+              } catch { /* fall through — Step-3 NC cross-ref in the GST export still backstops */ }
+            }
             printBill({
               tableId: reservation.tableId, floorLabel: reservation.floorLabel,
               customerName: reservation.customerName, partySize: (reservation as { partySize?: number }).partySize, staff: captainName,
@@ -2023,6 +2064,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               paymentMethod: "NC COMP",
               approvedBy: compApprovedBy.trim(),
               notes: compReason.trim(),
+              billNumber: ncBillNumber, isDuplicate: ncIsDuplicate,
               tabletFloor: tableFloorForId(reservation.tableId),
             }).catch((e) => console.warn("[nc comp settle print] failed", e));
           }

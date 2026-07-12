@@ -395,7 +395,7 @@ export default function DetailedSalesTab() {
       </div>
 
       <div className="text-[11px] font-bold pb-6" style={{ color: "#666" }}>
-        CLOSED = settled bills (same rows as the Sales Report CSV). RUNNING = open tables + bar tabs not yet billed — only shown for tonight; past dates have no open tables.
+        CLOSED = settled bills (same rows as the Sales Report CSV). RUNNING = unsettled TABLES only (bar is cash-and-carry — collected at punch, never "running") — only shown for tonight; past dates have no open tables.
         {isRange
           ? " Range mode shows aggregate CLOSED + CONSOLIDATED totals across all selected nights."
           : " CONSOLIDATED = closed + running together."}

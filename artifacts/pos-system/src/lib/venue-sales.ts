@@ -1395,12 +1395,18 @@ export function buildRunningSummary(raw: VenueRaw): RunningSummary {
 //    movedToBillDue / dedupe / settled / comp / nothing-punched / billFinal>0).
 //    SC + GST estimated from items via computeHodBreakdown (same as the
 //    dashboard's open accrual); in-house discount is PRE-tax.
-//  • BAR — covers with punched rounds but NO bill print yet (a printed bill
-//    makes the cover a CLOSED ticket via walletBillPrintLog; a never-printed
-//    tab was previously INVISIBLE to the ticket views — that gap is the
-//    "account not accurate" complaint). EVERY round counts (bill math rule:
-//    never drop a round's value — see self-order-bill-gating). Rounds punched
-//    AFTER the last print are left out here (they surface on the next print).
+//  • BAR — 🔴 2026-07-12 (OWNER DECISION) — bar covers are NEVER counted as
+//    RUNNING. The bar is strictly cash-and-carry: the wallet is debited (or
+//    the tender collected) the moment a round is punched, so the money is
+//    already collected — a bar round can never be an "open check" the way an
+//    unsettled table is. Previously two bar classes landed here (post-print
+//    delta rounds + never-served "preparing" rounds), which made RUNNING show
+//    ₹1–3 lakh every night even with all tables settled, and made the Detailed
+//    Sales consolidated Net diverge from the downloaded Sales Report. Never-
+//    billed activated/served rounds are ALREADY synthesized as settled tickets
+//    inside buildSalesTickets (2026-07-07), so nothing is double-counted or
+//    lost from the Sales Report by this removal.
+//  RUNNING therefore = genuinely unsettled TABLES only.
 //  Tender columns stay 0 — nothing has been collected on a running check.
 // ─────────────────────────────────────────────────────────────────────────
 export function buildRunningTickets(raw: VenueRaw): SalesTicketRow[] {
@@ -1453,57 +1459,11 @@ export function buildRunningTickets(raw: VenueRaw): SalesTicketRow[] {
   for (const r of raw.reservations) pushTable(r);
   for (const r of raw.history) pushTable(r);
 
-  // BAR covers — two RUNNING classes:
-  //  (a) rounds punched but ZERO bill prints yet (whole tab is running);
-  //  (b) printed covers with NEW rounds punched AFTER the last print (the
-  //      CLOSED ticket only carries the last cumulative bill — the delta
-  //      would otherwise be counted NOWHERE; architect finding 2026-07-03).
-  for (const c of raw.covers) {
-    if (c.isTableBooking || (c.tableId || "").toUpperCase() === "NC") continue;
-    const log = (c.walletBillPrintLog || []).filter((b) => !b.isDuplicate);
-    let items: Parameters<typeof computeHodBreakdown>[0];
-    if (log.length === 0) {
-      // 🆕 2026-07-07 (Khushi) — activated/served rounds on a never-billed bar
-      // cover are now synthesized as a SETTLED bill in buildSalesTickets, so
-      // only not-yet-activated (preparing) rounds still count as "running"
-      // here — otherwise the same rupees would appear in BOTH the settled
-      // Sales Report and this running companion (double count).
-      items = (c.tabRounds || [])
-        .filter((rd) => rd && rd.status === "preparing")
-        .flatMap((rd) => rd.items || []);
-    } else {
-      // delta = rounds placed strictly AFTER the latest non-dup print. A round
-      // without placedAt can't be dated → assume it was on the printed bill
-      // (fail toward NOT double-counting).
-      const atMs = (b: { at?: string }) => { const t = new Date(b?.at || 0).getTime(); return isNaN(t) ? 0 : t; };
-      const lastMs = log.reduce((m, b) => Math.max(m, atMs(b)), 0);
-      items = (c.tabRounds || [])
-        .filter((rd) => {
-          if (!rd) return false;
-          const t = new Date((rd as { placedAt?: string }).placedAt || 0).getTime();
-          return !isNaN(t) && t > 0 && t > lastMs;
-        })
-        .flatMap((rd) => rd.items || []);
-    }
-    const bd = computeHodBreakdown(items);
-    const subtotal = bd.subtotal;
-    if (subtotal <= 0) continue;
-    const sc = bd.serviceCharge;
-    const tax = bd.gst;
-    const net = subtotal; // no discount until a bill is printed
-    const total = Math.round(subtotal + sc + tax);
-    const roundOff = Math.round((total - (net + sc + tax)) * 100) / 100;
-    rows.push({
-      ticketNo: String((c as { ref?: string }).ref || c.tableId || "—"),
-      night: String(c.date || ""),
-      guests: num((c as { partySize?: number }).partySize) || num((c as { guests?: number }).guests) || 1,
-      closeAt: "",
-      basePrice: subtotal, discount: 0, netSales: net,
-      serviceCharge: sc, tax, roundOff, total,
-      cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: 0,
-      items: mapItems(items),
-    });
-  }
+  // BAR covers — intentionally NOT counted as RUNNING (owner decision
+  // 2026-07-12, see header note above). Cash-and-carry: money is collected at
+  // punch time, and never-billed activated/served rounds are already
+  // synthesized as settled tickets in buildSalesTickets — so bar rounds are
+  // either CLOSED or already-collected wallet spend, never an open check.
 
   return rows;
 }

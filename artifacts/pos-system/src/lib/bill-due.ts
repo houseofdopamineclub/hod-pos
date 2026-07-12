@@ -22,7 +22,7 @@ import {
 } from "firebase/firestore";
 import { db } from "./firebase";
 import { getOperationalNightStr } from "./utils-pos";
-import { computeHodBreakdown, type HodOrderItem } from "./firestore-hod";
+import { computeHodBreakdown, allocateNcInvoiceNumber, type HodOrderItem } from "./firestore-hod";
 
 // 🆕 2026-05-27 v3.115 — MANAGER added to the role list (Khushi: floor
 // managers eat/drink on the house too; need their own audit bucket).
@@ -142,6 +142,15 @@ export interface BillDueDoc {
    *  authoritative number. Absent on legacy rows — the export falls back to a
    *  generated placeholder for historical entries. */
   ncInvoiceNumber?: string | null;
+  /** 🆕 2026-07-12 (owner audit) — EXACT GST invoice number of the numbered bill
+   *  that was already printed for the table BEFORE it was settled as NC (captain
+   *  printed first, comped after). The GST export uses this as a DETERMINISTIC
+   *  join key to drop that orphaned print from the Tax Invoice Register —
+   *  name+night matching is only the fallback. Null when no bill was printed. */
+  sourceInvoiceNumber?: string | null;
+  /** Same as sourceInvoiceNumber but for MULTI-ROUND tabs (owner running tabs
+   *  can absorb several table settles across the night). */
+  sourceInvoiceNumbers?: string[] | null;
   /** Slug of customerName used to MATCH a person's persistent NC BILL DUE tab
    *  across nights (lower-cased, alnum-hyphenated). */
   nameKey?: string | null;
@@ -474,6 +483,10 @@ export async function upsertOpenOwnerRound(
   roundItems: BillDueItem[],
   note?: string,
   existingOpenId?: string,
+  /** 🆕 2026-07-12 — GST invoice number of the numbered bill already printed for
+   *  the settling table (captain settle path). Recorded on the tab so the GST
+   *  export can drop that print deterministically. */
+  sourceInvoiceNumber?: string | null,
 ): Promise<{ id: string; amountDue: number; created: boolean }> {
   const night = getOperationalNightStr();
   const at = new Date().toISOString();
@@ -509,6 +522,9 @@ export async function upsertOpenOwnerRound(
           subtotal: totalBill, serviceCharge: 0, tax: 0,
           totalBill, amountDue: totalBill, balanceDue: totalBill,
           lastRoundNight: night, updatedAt: serverTimestamp(),
+          ...(sourceInvoiceNumber
+            ? { sourceInvoiceNumbers: _uniqPush(data.sourceInvoiceNumbers, sourceInvoiceNumber) }
+            : {}),
         });
         return { id: existingOpenId, amountDue: totalBill, created: false };
       });
@@ -520,12 +536,20 @@ export async function upsertOpenOwnerRound(
   }
 
   const totalBill = _round2(sub);
+  // 🆕 2026-07-12 — owner tabs now get an AUTHORITATIVE NC invoice number
+  // (NC2627xxx series) at creation, same as comp/ladies rows, so the NC Register
+  // never falls back to a generated placeholder. Best-effort: allocation failure
+  // must never block logging the owner round (fail-open → legacy placeholder).
+  let ownerNcInvNum: string | null = null;
+  try { ownerNcInvNum = (await allocateNcInvoiceNumber()) || null; } catch { ownerNcInvNum = null; }
   const ref = await addDoc(collection(db, COL), {
     kind: "owner",
     operationalNight: night,
     customerName: person.name || "",
     customerPhone: person.phone || "",
     nameKey,
+    ncInvoiceNumber: ownerNcInvNum,
+    sourceInvoiceNumbers: sourceInvoiceNumber ? [sourceInvoiceNumber] : [],
     role: "OWNER",
     approvedBy: person.approvedBy || "",
     staff: person.staff || "",
