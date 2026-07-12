@@ -30,7 +30,6 @@ import Reports from "./Reports";
 import AgentsReport from "./AgentsReport";
 import SalesTab from "./SalesTab";
 import DetailedSalesTab from "./DetailedSalesTab";
-import EventsAdmin from "./EventsAdmin";
 import KnowledgeBaseAdmin from "./KnowledgeBaseAdmin";
 import DigitorySync from "./DigitorySync";
 import AuditPage from "./AuditPage";
@@ -465,7 +464,7 @@ const SHADOW_SM = "2px 2px 0px #000";
 export default function AdminPage() {
   const { currentStaff, allStaff, hasRole, logout } = useStaff();
   const [, navigate] = useLocation();
-  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "door-covers" | "events" | "menu" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
+  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "door-covers" | "menu" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
   const [doorPricing, setDoorPricing] = useState<DoorPricingSettings>({ priceOverrideEnabled: false });
   const [doorPricingSaving, setDoorPricingSaving] = useState(false);
   const [tablePricing, setTablePricing] = useState<TablePricingSettings>({
@@ -773,7 +772,7 @@ export default function AdminPage() {
     if (!hasRole("admin") && (isElevatedRole(role) || roles.some(isElevatedRole))) {
       setStaffMsg("❌ ONLY OWNERS CAN ASSIGN MANAGER / OWNER ACCESS"); return;
     }
-    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null, menuAccess: !!editStaff.menuAccess } as Partial<StaffMember>;
+    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null, menuAccess: !!editStaff.menuAccess, eventsAccess: !!editStaff.eventsAccess } as Partial<StaffMember>;
     // 🆕 Path A (VITE_STAFF_AUTH=1) — PIN changes go to the setStaffPin cloud
     // function (hashed server-side); the roster doc never carries plaintext.
     if (newPin && !STAFF_AUTH_ENABLED) patch.pin = newPin;
@@ -832,7 +831,8 @@ export default function AdminPage() {
               { id: "door-covers",  label: "🚪 Door Covers" },
             ],
             [
-              { id: "events",       label: "🎟 Events" },
+              // 🆕 2026-07-12 — 🎟 Events tab MOVED to its own EVENTS mode
+              // (home-screen tile, per-staff eventsAccess). See EventsMode.tsx.
               { id: "menu",         label: "OOS / Discount" },
               { id: "bot-knowledge",label: "🧠 Bot Knowledge" },
             ],
@@ -879,7 +879,6 @@ export default function AdminPage() {
         {tab === "agents"       && <AgentsReport />}
         {tab === "audit"        && <AuditPage embedded />}
         {tab === "door-covers"  && <DoorCoversPage embedded />}
-        {tab === "events"       && <EventsAdmin />}
         {tab === "locks"        && <CaptainLocksTab adminName={currentStaff?.name || "admin"} />}
         {tab === "bot-knowledge"&& <KnowledgeBaseAdmin />}
         {tab === "digitory-sync"&& <DigitorySync currentStaff={currentStaff} />}
@@ -1286,6 +1285,25 @@ export default function AdminPage() {
                           style={{ background: on ? "#23A094" : "#F4F4F0", color: on ? "#fff" : "#000", border: "2px solid #000", boxShadow: SHADOW_SM, cursor: alwaysMenu ? "not-allowed" : "pointer", opacity: alwaysMenu ? 0.85 : 1 }}>
                           <span>📖 Menu access</span>
                           <span>{on ? (alwaysMenu ? "✅ ALWAYS ON" : "✅ ON") : "OFF"}</span>
+                        </button>
+                      );
+                    })()}
+                    {/* 🆕 2026-07-12 (Khushi) — per-staff EVENTS access. When ON,
+                        this staff member sees the 🎟 EVENTS tile on the home screen
+                        and can edit events — WITHOUT Boss Mode or manager powers.
+                        Admins/managers always have Events regardless of this flag. */}
+                    {(() => {
+                      const alwaysEvents = editStaff.role === "admin" || editStaff.role === "manager"
+                        || (editStaff.roles || []).some(r => r === "admin" || r === "manager");
+                      const on = alwaysEvents || !!editStaff.eventsAccess;
+                      return (
+                        <button type="button"
+                          disabled={alwaysEvents}
+                          onClick={() => setEditStaff(p => p && ({ ...p, eventsAccess: !p.eventsAccess }))}
+                          className="w-full px-3 py-2 text-xs font-black uppercase flex items-center justify-between"
+                          style={{ background: on ? "#23A094" : "#F4F4F0", color: on ? "#fff" : "#000", border: "2px solid #000", boxShadow: SHADOW_SM, cursor: alwaysEvents ? "not-allowed" : "pointer", opacity: alwaysEvents ? 0.85 : 1 }}>
+                          <span>🎟 Events access</span>
+                          <span>{on ? (alwaysEvents ? "✅ ALWAYS ON" : "✅ ON") : "OFF"}</span>
                         </button>
                       );
                     })()}

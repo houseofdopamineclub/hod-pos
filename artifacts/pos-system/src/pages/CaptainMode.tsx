@@ -65,6 +65,9 @@ import type { MenuItem, MenuOverride } from "@/lib/types";
 import { formatINR, getOperationalNightStr } from "@/lib/utils-pos";
 import { WaiterCallBanner } from "@/components/WaiterCallBanner";
 import { centeredPinPrompt, centeredAlert, centeredBusy, centeredConfirm, closeOnBackdrop } from "@/lib/centered-ui";
+// 🆕 2026-07-12 (Khushi) — LIVE REPORTS mirrored into Captain Mode (Manager-PIN
+// gated header button). Same component as Boss Mode → Sales → 🪩 Captain Reports.
+import LiveReports from "./LiveReports";
 import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
 import { sendWhatsAppViaMetaShared } from "@/lib/wa-send";
@@ -6850,6 +6853,10 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   // captain miss tables seated after midnight (they file under the operational
   // night, same as the cover/wallet). getOperationalNightStr keeps all three in sync.
   const [date, setDate] = useState(() => getOperationalNightStr());
+  // 🆕 2026-07-12 (Khushi) — LIVE REPORTS (Captain Reports) behind a Manager-PIN
+  // gate, mirrored from Boss Mode → Sales → 🪩 Captain Reports (same component,
+  // so numbers can't drift). Read-only overlay; zero effect on table flows.
+  const [captainReportsOpen, setCaptainReportsOpen] = useState(false);
   // 🆕 2026-06-14 v3.294 (Khushi) — PAST-NIGHT GUARD. Viewing past operational
   // nights stays allowed (reports/history), but CREATING tables, ADDING orders,
   // or PRINTING KOT on a past date is blocked — those write live activity to a
@@ -7809,6 +7816,17 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
               🍸 BAR
             </button>
           )}
+          {/* 🆕 2026-07-12 (Khushi) — LIVE REPORTS mirrored into Captain Mode,
+              Manager-PIN gated. Same component as Boss Mode → Sales → 🪩 Captain
+              Reports (read-only, ZERO effect on table/KOT/billing flows). */}
+          <button
+            onClick={async () => {
+              if (await requireManagerPin("🔒 Manager PIN required\n\nOpen LIVE REPORTS (Captain Reports).")) setCaptainReportsOpen(true);
+            }}
+            title="Live Reports (Manager PIN required)"
+            style={{ padding: "6px 12px", borderRadius: 10, background: "#FF90E8", border: "1.5px solid #000", color: "#000", fontSize: 13, fontWeight: 900, cursor: "pointer", whiteSpace: "nowrap", letterSpacing: .3, boxShadow: "2px 2px 0px #000" }}>
+            📊 LIVE REPORTS
+          </button>
           {/* 🆕 2026-06-25 (Khushi) — LOGOUT button (was missing on Captain). */}
           <button onClick={() => logout()}
             title="Log out of Captain Mode"
@@ -7817,6 +7835,19 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
           </button>
         </div>
       </div>
+
+      {/* 🆕 2026-07-12 (Khushi) — Manager-PIN-gated LIVE REPORTS (Captain
+          Reports). LiveReports is the embedded Boss-Mode component (no modal
+          chrome of its own), so wrap it in a full-screen overlay + close. */}
+      {captainReportsOpen && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.88)", zIndex: 100010, overflow: "auto", padding: "12px 0", WebkitOverflowScrolling: "touch" }}>
+          <div style={{ maxWidth: 1100, margin: "0 auto", background: "#F4F4F0", border: "2px solid #000", borderRadius: 14, padding: 16, position: "relative" }}>
+            <button onClick={() => setCaptainReportsOpen(false)} title="Close"
+              style={{ position: "sticky", top: 4, left: "100%", width: 40, height: 40, borderRadius: 10, background: "#FF5733", border: "2px solid #000", color: "#fff", fontSize: 22, cursor: "pointer", lineHeight: 1, padding: 0, fontWeight: 900, zIndex: 5 }}>×</button>
+            <LiveReports />
+          </div>
+        </div>
+      )}
 
       <div style={{ padding: "10px 16px", background: "#fff", borderBottom: "2px solid #000", display: "flex", gap: 8, alignItems: "center" }}>
         <input type="date" value={date} min={dateBounds.min} max={dateBounds.max}

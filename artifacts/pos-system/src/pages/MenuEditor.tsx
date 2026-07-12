@@ -387,14 +387,21 @@ export default function MenuEditor({ currentStaff }: Props) {
     : draft;
 
   // Belt-and-braces role gate (declared AFTER all hooks so React's hook order
-  // stays stable across renders). Parent AdminPage already enforces
-  // hasRole("admin","manager") at the page level — this is a defence-in-depth
-  // fallback if the role ever changes mid-session.
-  const role = currentStaff?.role;
-  if (role && role !== "admin" && role !== "manager") {
+  // stays stable across renders). Parent MenuMode/AdminPage already enforces
+  // access at the page level — this is a defence-in-depth fallback if the role
+  // ever changes mid-session.
+  // 🆕 2026-07-12 (Khushi FIX) — honour the per-staff "Menu access" toggle AND
+  // the multi-role roles[] array (previously only the primary `role` string was
+  // checked, so a bartender+captain with menuAccess=true was wrongly blocked).
+  const allowedMenu = (() => {
+    if (!currentStaff) return true; // parent gates handle the not-logged-in case
+    const rs = currentStaff.roles && currentStaff.roles.length > 0 ? currentStaff.roles : [currentStaff.role];
+    return rs.includes("admin") || rs.includes("manager") || !!currentStaff.menuAccess;
+  })();
+  if (!allowedMenu) {
     return (
       <div className="p-6 text-center rounded-lg" style={{ background: "#fff", border: `2px solid ${INK}`, color: RED, fontWeight: 800 }}>
-        🔒 Menu Editor is restricted to admin / manager roles.
+        🔒 Menu Editor is restricted to admin / manager roles or staff with Menu access.
       </div>
     );
   }

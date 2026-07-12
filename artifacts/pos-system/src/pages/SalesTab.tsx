@@ -147,13 +147,13 @@ export default function SalesTab() {
   const [ticketBusy, setTicketBusy] = useState(false);
   const [itemBusy, setItemBusy] = useState(false);
   const [itemCat, setItemCat] = useState<ItemCat>("all");
-  // 🆕 2026-07-04 (Khushi) — DETAILED-SALES RECONCILE bridge. On-demand (button)
-  // so idle Boss Mode pays ZERO reads; when tapped it fetches the loaded range
-  // ONCE and computes the EXACT same Account Summary the Detailed Sales report
-  // shows (buildSalesTickets + buildRunningTickets + buildAccountSummary), so the
-  // anchor figures tie to that report to the rupee. Display-only.
+  // 🆕 2026-07-12 (Khushi) — report-matched headline numbers. Computed
+  // automatically after every LOAD with the EXACT same Account Summary engine
+  // the Detailed Sales report uses (buildSalesTickets + buildRunningTickets +
+  // buildAccountSummary), so the Net/Gross tiles tie to that report to the
+  // rupee. Display-only.
   const [reconBusy, setReconBusy] = useState(false);
-  const [showRecon, setShowRecon] = useState(false); // breakdown panel open (opened by the "+" under Net/Gross)
+  const reconSeq = useRef(0); // request token — only the LATEST reconcile may write state
   const [recon, setRecon] = useState<null | {
     net: number; total: number; discount: number;
     closedNet: number; closedTotal: number;
@@ -216,12 +216,16 @@ export default function SalesTab() {
     autoLoaded.current = true; // any load (auto, manual, or refresh) cancels the pending auto-load fallback
     let s = start, e = end;
     if (s > e) { const t = s; s = e; e = t; setStart(s); setEnd(e); }
-    setLoading(true); setErr(""); setRecon(null); setShowRecon(false); // a new range invalidates the reconcile bridge
+    setLoading(true); setErr(""); setRecon(null); // a new range invalidates the report-matched tile numbers
     try {
       const res = await getVenueSalesCached(s, e, today, foodNames);
       setResult(res);
       setLoadedRange(s === e ? s : `${s} → ${e}`);
       setLoadedBounds({ s, e });
+      // 🆕 2026-07-12 — headline Net/Gross tiles show the Detailed Sales
+      // numbers, so compute them right after every load (not fire-and-forget:
+      // errors surface via setErr inside).
+      void loadReconcile({ s, e });
       const saved = res.fromCache;
       const fresh = res.computed;
       const liveN = res.live;
@@ -590,33 +594,37 @@ export default function SalesTab() {
     }
   };
 
-  // 🆕 2026-07-04 (Khushi) — DETAILED-SALES RECONCILE: compute the EXACT numbers
-  // the Detailed Sales report shows for the loaded range (its own pipeline), so
-  // the Net / Gross bridges below tie to that report to the rupee. One-shot fetch
-  // of the LOADED bounds only, on tap — idle Boss Mode pays zero reads.
-  const loadReconcile = async () => {
-    if (reconBusy) return;
-    const b = loadedBounds;
+  // 🆕 2026-07-12 (Khushi) — DETAILED-SALES pipeline for the headline tiles.
+  // Runs automatically after every LOAD (was an on-demand "+" bridge): computes
+  // the EXACT numbers the Detailed Sales report shows for the loaded range
+  // (buildSalesTickets + buildRunningTickets + buildAccountSummary — the
+  // report's OWN engine), so the Net / Gross tiles tie to that report to the
+  // rupee. One extra range fetch per LOAD; display-only, changes no report.
+  const loadReconcile = async (bounds?: { s: string; e: string }) => {
+    const b = bounds ?? loadedBounds;
     if (!b) return;
-    setReconBusy(true); setErr("");
+    // Latest-wins: a rapid second LOAD bumps the token, so an in-flight compute
+    // for the OLD range can never overwrite the new range's tiles (and never
+    // blocks the new range from computing — no busy-flag early return).
+    const seq = ++reconSeq.current;
+    setReconBusy(true);
     try {
       const raw = await fetchVenueRange(b.s, b.e);
       const closedT = buildSalesTickets(raw);
       const runningT = buildRunningTickets(raw);
       const closed = buildAccountSummary(closedT, foodNames);
       const cons = buildAccountSummary([...closedT, ...runningT], foodNames);
+      if (seq !== reconSeq.current) return; // stale response for an old range — drop it
       setRecon({
         net: cons.netSales, total: cons.total, discount: cons.discount,
         closedNet: closed.netSales, closedTotal: closed.total,
       });
     } catch {
-      setErr("Could not build the reconciliation. Please try again.");
+      if (seq === reconSeq.current) setErr("Loaded, but couldn't compute the report-matched Net/Gross. Tap LOAD to retry.");
     } finally {
-      setReconBusy(false);
+      if (seq === reconSeq.current) setReconBusy(false);
     }
   };
-  // Open the breakdown panel from the "+" under a tile; fetch once if not cached.
-  const openRecon = () => { setShowRecon(true); if (!recon && !reconBusy) loadReconcile(); };
 
   // ── 🆕 2026-07-03 (Khushi) — ITEM-WISE SALES REPORT (Digitory "MenuItem
   // Report" columns), downloadable per category (ALL / FOOD / LIQUOR / NAB /
@@ -873,16 +881,20 @@ export default function SalesTab() {
         <>
           {/* TILES */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12, marginBottom: 20 }}>
-            {/* 🆕 2026-07-07 (Khushi) — COMPS ARE OUT of Net & Gross everywhere on
-                this tab. A comped table collected ₹0 — showing it inside "sales"
-                overstated the night. compNet/compGross are subtracted here and in
-                every chart, daily row & CSV below (comps still visible in the
-                "NC Comp Given" tile + Detailed Sales per-bill lines). */}
-            <Tile label="Net Sales" value={inr(t.netSales - t.compNet)} accent={C.accent}
-              sub={`Tables ${inr(t.tableNet - t.compNet)} · Bar ${inr(t.barNet)}${t.openNet > 0 ? ` · ⏳ incl ${inr(Math.round(t.openNet))} still RUNNING (${t.openOrders} open table${t.openOrders === 1 ? "" : "s"}, not settled yet)` : ""}`}
-              footer={<ReconPlus busy={reconBusy && !recon} onClick={openRecon} />} />
-            <Tile label="Gross Sales" value={inr(t.grossSales - t.compGross)} sub={`incl. SC + tax${t.openGross > 0 ? ` · ⏳ incl ${inr(Math.round(t.openGross))} still RUNNING` : ""}`}
-              footer={<ReconPlus busy={reconBusy && !recon} onClick={openRecon} />} />
+            {/* 🆕 2026-07-12 (Khushi) — Net & Gross now show the DETAILED SALES
+                numbers (same engine: buildSalesTickets + buildRunningTickets +
+                buildAccountSummary), so this tab and the Detailed Sales report
+                read the SAME headline to the rupee. The old accrual figure
+                (which also counted NC staff tabs + running-table timing) is
+                retired from the headline; running tables stay visible as an
+                info note. Comps and owner tabs are excluded by the report
+                engine itself. */}
+            <Tile label="Net Sales" value={recon ? inr(Math.round(recon.net)) : "…"} accent={C.accent}
+              sub={recon
+                ? `matches Detailed Sales report${t.openOrders > 0 ? ` · ⏳ ${t.openOrders} table${t.openOrders === 1 ? "" : "s"} still running (included at billed value)` : ""}`
+                : "computing from the Detailed Sales engine…"} />
+            <Tile label="Gross Sales" value={recon ? inr(Math.round(recon.total)) : "…"}
+              sub={recon ? "incl. SC + tax · matches Detailed Sales report" : "computing from the Detailed Sales engine…"} />
             <Tile label="Total Orders" value={String(t.orders)} />
             <Tile label="Total Guests" value={String(t.guests)} />
             <Tile label="Cover Charges at Door" value={inr(t.coverChargesAtDoor)} />
@@ -928,64 +940,6 @@ export default function SalesTab() {
             <Tile label="Food / Drink" value={`${inr(t.foodSales)} / ${inr(t.drinkSales)}`} />
           </div>
 
-          {/* 🆕 2026-07-04 (Khushi) — RECONCILE TO DETAILED SALES. Her ask: show a
-              "+" breakdown under Net Sales AND Gross Sales that ties down to the
-              Detailed Sales report's Net / Total, so it's obvious where the extra
-              money comes from (comps / NC / how running & settled tabs are counted).
-              On-demand button → zero reads until tapped; anchor figures are computed
-              with the Detailed report's OWN pipeline so they match to the rupee.
-              Each line is real; the last "+" line balances the equation exactly.
-              NOTHING here changes any existing number or the Detailed report. */}
-          {showRecon ? (
-          <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, marginBottom: 20 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-              <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>🔎 Why is this different from Detailed Sales?</div>
-              <div style={{ display: "flex", gap: 8 }}>
-                {recon ? (
-                  <button onClick={loadReconcile} disabled={reconBusy}
-                    style={{ padding: "8px 12px", borderRadius: 10, border: `2px solid ${C.ink}`, background: reconBusy ? C.bg : C.card, color: reconBusy ? C.grey : C.ink, fontWeight: 900, fontSize: 12, letterSpacing: 0.4, textTransform: "uppercase", cursor: reconBusy ? "wait" : "pointer", boxShadow: SHADOW_SM, whiteSpace: "nowrap" }}>
-                    {reconBusy ? "…" : "↻ Refresh"}
-                  </button>
-                ) : null}
-                <button onClick={() => setShowRecon(false)}
-                  style={{ padding: "8px 12px", borderRadius: 10, border: `2px solid ${C.ink}`, background: C.ink, color: "#fff", fontWeight: 900, fontSize: 12, letterSpacing: 0.4, textTransform: "uppercase", cursor: "pointer", boxShadow: SHADOW_SM, whiteSpace: "nowrap" }}>
-                  ✕ Hide
-                </button>
-              </div>
-            </div>
-            <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginTop: 6 }}>
-              This Venue Sales tab counts every tab the moment it's ordered (accrual) and leaves comps OUT of Net &amp; Gross. The Detailed Sales report counts only settled &amp; running checks and also leaves out NC staff tabs. Below is where the difference comes from — nothing here changes any number.
-            </div>
-            {reconBusy && !recon ? (
-              <div style={{ padding: "20px 0", textAlign: "center", color: C.grey, fontWeight: 800, fontSize: 13 }}>Building breakdown…</div>
-            ) : recon ? (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 18, marginTop: 14 }}>
-                {/* NET */}
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 900, textTransform: "uppercase", color: C.grey, marginBottom: 2 }}>Net Sales</div>
-                  <BridgeLine label="Detailed Sales — Net (consolidated)" value={recon.net} anchor />
-                  <BridgeLine additive label="NC staff tabs (Detailed leaves out)" value={t.ncBillDueNet} />
-                  <BridgeLine additive label="Settled bills counted differently" value={t.settledNet - recon.closedNet} />
-                  {/* balancing line — timing of running tables; keeps the sum exact */}
-                  <BridgeLine additive label="Running-table timing difference" value={(t.netSales - t.compNet) - recon.net - t.ncBillDueNet - (t.settledNet - recon.closedNet)} />
-                  <BridgeLine eq label="Venue Sales — Net (this tab)" value={t.netSales - t.compNet} strong />
-                  <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 6 }}>Detailed Net already has the {inr(recon.discount)} discount removed.</div>
-                </div>
-                {/* GROSS */}
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 900, textTransform: "uppercase", color: C.grey, marginBottom: 2 }}>Gross Sales</div>
-                  <BridgeLine label="Detailed Sales — Total (consolidated)" value={recon.total} anchor />
-                  <BridgeLine additive label="NC staff tabs (Detailed leaves out)" value={t.ncBillDueBilled} />
-                  <BridgeLine additive label="Settled bills counted differently" value={t.settledTotal - recon.closedTotal} />
-                  {/* balancing line — timing of running tables; keeps the sum exact */}
-                  <BridgeLine additive label="Running-table timing difference" value={(t.grossSales - t.compGross) - recon.total - t.ncBillDueBilled - (t.settledTotal - recon.closedTotal)} />
-                  <BridgeLine eq label="Venue Sales — Gross (this tab)" value={t.grossSales - t.compGross} strong />
-                </div>
-              </div>
-            ) : null}
-          </div>
-          ) : null}
-
           {/* 🆕 2026-07-03 (Khushi) — SETTLED BILLS strip: the SAME numbers the
               downloadable Sales Report / Account Summary shows (settled bills
               only; running tables, NC tabs & comp bills excluded). Computed from
@@ -993,7 +947,7 @@ export default function SalesTab() {
           <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, marginBottom: 20 }}>
             <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>🧾 Settled Bills — Report View</div>
             <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2, marginBottom: 12 }}>
-              Matches the Sales Report CSV &amp; Account Summary exactly — closed bills only. Running tables, NC tabs &amp; comp bills are NOT in these numbers (they're in the accrual tiles above).
+              Matches the Sales Report CSV &amp; Account Summary exactly — closed bills only. Running tables, NC tabs &amp; comp bills are NOT in these numbers.
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12 }}>
               {[
@@ -1959,49 +1913,6 @@ function NcDashboard({
       </Section>
       </div>
 
-    </div>
-  );
-}
-
-// 🆕 2026-07-04 (Khushi) — the "+" affordance shown right under the Net & Gross
-// tile numbers. Tapping it opens the reconcile breakdown that ties the tile down
-// to the Detailed Sales report. On-demand (no reads until tapped).
-function ReconPlus({ onClick, busy }: { onClick: () => void; busy?: boolean }) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={busy}
-      style={{
-        marginTop: 8, padding: "5px 10px", borderRadius: 8, border: `2px solid ${C.ink}`,
-        background: busy ? C.bg : C.accent, color: busy ? C.grey : "#fff",
-        fontWeight: 900, fontSize: 11, letterSpacing: 0.3, cursor: busy ? "wait" : "pointer",
-        boxShadow: SHADOW_SM, whiteSpace: "nowrap", lineHeight: 1.1,
-      }}
-    >
-      {busy ? "…" : "＋ why more than Detailed Sales?"}
-    </button>
-  );
-}
-
-// 🆕 2026-07-04 (Khushi) — one line of the Detailed-Sales reconcile bridge.
-// `anchor` = the Detailed figure the bridge starts from (teal); `additive` = a
-// "+"/"−" delta line (sign follows the value); `eq`/`strong` = the "=" total.
-function BridgeLine({ label, value, additive, anchor, eq, strong }: {
-  label: string; value: number; additive?: boolean; anchor?: boolean; eq?: boolean; strong?: boolean;
-}) {
-  const sign = eq ? "=" : additive ? (value < 0 ? "−" : "+") : "";
-  const shown = additive ? inr(Math.abs(value)) : inr(value);
-  const col = anchor || eq ? C.accent : C.ink;
-  return (
-    <div style={{
-      display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12,
-      padding: "7px 0", borderTop: strong ? `2px solid ${C.ink}` : "1px solid #E5E5E5",
-    }}>
-      <div style={{ fontSize: 13, fontWeight: strong ? 900 : 700, color: col }}>
-        <span style={{ display: "inline-block", width: 16, fontWeight: 900, color: C.grey }}>{sign}</span>
-        {label}
-      </div>
-      <div style={{ fontSize: strong ? 15 : 13, fontWeight: strong ? 900 : 800, fontFamily: NUM_FONT, whiteSpace: "nowrap", color: col }}>{shown}</div>
     </div>
   );
 }

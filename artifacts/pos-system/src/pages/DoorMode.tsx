@@ -8127,6 +8127,10 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
   }, [waitlistDate]);
   // 🔴 2026-05-20 (Khushi) — LIVE REPORTS modal toggle. Header button opens this.
   // LIVE REPORTS moved to Boss Mode → Sales → Door Reports (2026-06-30).
+  // 🆕 2026-07-12 (Khushi) — MIRRORED BACK into Door Mode behind a Manager-PIN
+  // gate (header button next to LOGOUT). Boss Mode → Sales → 🚪 Door Reports
+  // keeps its copy — same LiveReportsModal component, so numbers can't drift.
+  const [liveReportsOpen, setLiveReportsOpen] = useState(false);
   // 🔴 2026-05-22 (Khushi COST FIX) — Live Reports covers subscription MOVED
   // INTO the modal itself (see LiveReportsModal). Parent no longer subscribes
   // — modal opens rarely + needs night-picker support, so dashboard-wide
@@ -8430,14 +8434,34 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
           <span style={{ fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif", fontSize: 12, color: "#6B6B6B", fontWeight: 800 }}>{agentName}</span>
-          {/* 🆕 2026-06-30 (Khushi) — LIVE REPORTS button REMOVED from Door Mode;
-              the door report now lives in Boss Mode → Sales → 🚪 Door Reports. */}
+          {/* 🆕 2026-07-12 (Khushi) — LIVE REPORTS mirrored back into Door Mode,
+              Manager-PIN gated. Same component as Boss Mode → Sales → 🚪 Door
+              Reports (read-only, ZERO effect on check-in flows). */}
+          <button
+            onClick={async () => {
+              if (await requireDoorManagerPin("Open LIVE REPORTS (Door Reports).")) setLiveReportsOpen(true);
+            }}
+            style={{ padding: "8px 12px", borderRadius: 6, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 11, fontWeight: 900, cursor: "pointer", letterSpacing: .3, whiteSpace: "nowrap" }}>
+            📊 LIVE REPORTS
+          </button>
           <button onClick={onLogout}
             style={{ padding: "8px 12px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#FF5733", fontSize: 11, fontWeight: 800, cursor: "pointer", letterSpacing: .3 }}>
             LOGOUT
           </button>
         </div>
       </div>
+
+      {/* 🆕 2026-07-12 (Khushi) — Manager-PIN-gated LIVE REPORTS (Door Reports),
+          same modal Boss Mode → Sales renders embedded. Self-subscribing. */}
+      {liveReportsOpen && (
+        <LiveReportsModal
+          agentName={agentName}
+          tableResByDate={{}}
+          selectedEventId="all"
+          eventChips={[]}
+          onClose={() => setLiveReportsOpen(false)}
+        />
+      )}
 
       <div style={{ padding: "12px 16px" }}>
         {/* 🆕 2026-06-14 — OFFLINE banner (audit finding #4) */}

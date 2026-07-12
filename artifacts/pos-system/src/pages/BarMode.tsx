@@ -3503,6 +3503,10 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
   const [billDueOpen, setBillDueOpen] = useState(false);
   // 🆕 2026-06-05 v3.224 (Khushi) — LIVE REPORTS for Bar/Cashier mode.
   // LIVE REPORTS moved to Boss Mode → Sales → Bar Reports (2026-06-30).
+  // 🆕 2026-07-12 (Khushi) — MIRRORED BACK behind a Manager-PIN gate (header
+  // button next to Logout). Boss Mode → Sales → 🍸 Bar Reports keeps its copy —
+  // same BarReportsModal component, so numbers can't drift.
+  const [barReportsOpen, setBarReportsOpen] = useState(false);
   const [billDueRows, setBillDueRows] = useState<BillDueDoc[]>([]);
   useEffect(() => subscribeBillDue(setBillDueRows), []);
   // 🆕 2026-07-01 (Khushi) — CAPTAIN staff friends&family bill-due tabs
@@ -3840,8 +3844,22 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
             </button>
           )}
           <span style={{ fontSize: 11, color: "#6B6B6B" }}>👤 {staffName}</span>
-          {/* 🆕 2026-06-30 (Khushi) — LIVE REPORTS button REMOVED from Bar Mode;
-              the bar report now lives in Boss Mode → Sales → 🍸 Bar Reports. */}
+          {/* 🆕 2026-07-12 (Khushi) — LIVE REPORTS mirrored back into Bar Mode,
+              Manager-PIN gated. Same component as Boss Mode → Sales → 🍸 Bar
+              Reports (read-only, ZERO effect on wallet/settle flows). */}
+          <button
+            onClick={async () => {
+              const pin = await centeredPinPrompt("🔒 Manager PIN required\n\nOpen LIVE REPORTS (Bar Reports).", true);
+              if (!pin) return;
+              if (!(await checkManagerPin(pin))) {
+                await centeredAlert("❌ Wrong Manager PIN", "The PIN you entered is incorrect. Ask the manager to enter the correct PIN.", "error", true);
+                return;
+              }
+              setBarReportsOpen(true);
+            }}
+            style={{ padding: "6px 10px", borderRadius: 8, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 11, fontWeight: 900, cursor: "pointer", whiteSpace: "nowrap" }}>
+            📊 LIVE REPORTS
+          </button>
           {/* 🆕 2026-07-06 (Khushi) — switch to CAPTAIN without re-login. Shown to
               any bartender (CaptainMode now admits the bartender role). Navigation
               is SYNC inside the handler — a useEffect-based nav would never fire
@@ -3858,6 +3876,10 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
           </button>
         </div>
       </div>
+
+      {/* 🆕 2026-07-12 (Khushi) — Manager-PIN-gated LIVE REPORTS (Bar Reports),
+          same modal Boss Mode → Sales renders embedded. Self-subscribing. */}
+      {barReportsOpen && <BarReportsModal onClose={() => setBarReportsOpen(false)} />}
 
       {/* 🆕 2026-06-24 (Khushi) — PRINT FLOOR selector. Two bars (ground + first);
           captains share tablets & move between floors. Pick the bar you're at

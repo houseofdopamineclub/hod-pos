@@ -1,0 +1,50 @@
+import { useLocation } from "wouter";
+import { useStaff } from "@/lib/staff-context";
+import EventsAdmin from "@/pages/EventsAdmin";
+
+// 🆕 2026-07-12 (Khushi) — NEW "EVENTS" mode. The 🎟 Events tab was MOVED out
+// of Boss Mode into its own standalone mode (same EventsAdmin component — only
+// the location changed), so the owner can grant per-staff Events access from
+// Boss → Staff (eventsAccess toggle) WITHOUT granting Boss Mode or manager
+// powers. Mirrors MenuMode.tsx exactly (which did the same for Menu in v3.239).
+const INK = "#000";
+const CREAM = "#F4F4F0";
+const PINK = "#FF90E8";
+const FONT = "'Space Grotesk',ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif";
+
+export default function EventsMode() {
+  const { currentStaff, hasRole, logout } = useStaff();
+  const [, navigate] = useLocation();
+
+  // ROLE GATE (mirrors MenuMode). AuthGate only proves *someone* is logged in —
+  // an already-logged-in staffer could deep-link to /events. Allow admin /
+  // manager always, plus any staff with the per-staff eventsAccess toggle.
+  if (!hasRole("admin", "manager") && !currentStaff?.eventsAccess) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4" style={{ background: CREAM, color: INK, fontFamily: FONT }}>
+        <p style={{ fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase" }}>Access denied. Ask the owner for Events access (Boss → Staff).</p>
+        <button onClick={() => { logout(); navigate("/"); }} style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: "8px 16px", fontWeight: 900, fontSize: 13, letterSpacing: 0.5, color: INK, cursor: "pointer", textTransform: "uppercase" }}>← Modes</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen" style={{ background: CREAM, color: INK, fontFamily: FONT }}>
+      <header className="flex items-center justify-between" style={{ padding: "14px 18px", background: "#fff", borderBottom: "2px solid #000" }}>
+        <div className="flex items-center gap-4">
+          {/* Back returns to the tile home screen (same convention as MenuMode). */}
+          <button onClick={() => navigate("/")} style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: "6px 12px", fontWeight: 900, fontSize: 12, letterSpacing: 0.5, color: INK, cursor: "pointer", textTransform: "uppercase" }}>← Modes</button>
+          <h1 style={{ fontSize: 22, fontWeight: 900, letterSpacing: 1, margin: 0 }}>🎟 EVENTS</h1>
+        </div>
+        <div className="flex items-center gap-3">
+          <span style={{ fontSize: 12, fontWeight: 700, color: "#3D3D3D" }}>{currentStaff?.name}</span>
+          <button onClick={() => { logout(); navigate("/"); }} style={{ background: PINK, border: "2px solid #000", borderRadius: 8, padding: "6px 12px", fontWeight: 900, fontSize: 12, letterSpacing: 0.5, color: INK, cursor: "pointer", textTransform: "uppercase" }}>Logout</button>
+        </div>
+      </header>
+
+      <div style={{ padding: "14px 18px 24px" }}>
+        <EventsAdmin />
+      </div>
+    </div>
+  );
+}

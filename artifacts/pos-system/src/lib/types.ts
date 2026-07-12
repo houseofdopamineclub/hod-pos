@@ -230,6 +230,12 @@ export interface StaffMember {
    * on the home screen after login. Set from Boss → Staff tab.
    */
   menuAccess?: boolean;
+  /**
+   * 🆕 2026-07-12 (Khushi) — per-staff Events access. When TRUE (or role is
+   * admin/manager, which always can), the staff member sees the 🎟 EVENTS tile
+   * on the home screen after login and can edit events. Set from Boss → Staff.
+   */
+  eventsAccess?: boolean;
   phone?: string;
   active: boolean;
   createdAt?: Timestamp;

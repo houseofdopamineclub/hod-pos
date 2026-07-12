@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StaffProvider, useStaff } from "@/lib/staff-context";
-import { IdleLockOverlay, ModePickerOverlay } from "@/components/SessionOverlays";
+import { IdleLockOverlay } from "@/components/SessionOverlays";
 import LoginPage from "@/pages/LoginPage";
 // 🆕 2026-05-27 v3.105 (Khushi) — FloorView (legacy table-grid POS) RETIRED.
 // Root "/" now redirects to /admin which is the new BOSS MODE landing
@@ -16,6 +16,10 @@ import KOTView from "@/pages/KOTView";
 import ShiftView from "@/pages/ShiftView";
 import AdminPage from "@/pages/AdminPage";
 import MenuMode from "@/pages/MenuMode";
+// 🆕 2026-07-12 (Khushi) — EVENTS mode: the 🎟 Events tab MOVED out of Boss
+// Mode into its own standalone mode (same EventsAdmin component), so the owner
+// can grant per-staff Events access without granting Boss Mode.
+import EventsMode from "@/pages/EventsMode";
 import AuditPage from "@/pages/AuditPage";
 import DoorCoversPage from "@/pages/DoorCoversPage";
 // 🆕 2026-05-27 v3.106 (Khushi LIVE) — AggregatorPage RETIRED. Tab removed
@@ -70,6 +74,8 @@ function POSRouter() {
       {/* 🆕 v3.239 — MENU mode (Menu Editor + Menu CRM moved out of Boss Mode).
           Gated behind the admin feature flag, same as the Boss tabs were. */}
       {FEATURES.admin && <Route path="/menu" component={MenuMode} />}
+      {/* 🆕 2026-07-12 — EVENTS mode (Events tab moved out of Boss Mode). */}
+      {FEATURES.admin && <Route path="/events" component={EventsMode} />}
       {FEATURES.audit && <Route path="/audit"><AuditPage /></Route>}
       {FEATURES.admin && <Route path="/door-covers"><DoorCoversPage /></Route>}
       <Route component={NotFound} />
@@ -130,8 +136,10 @@ function App() {
         <StaffProvider>
           <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
             <AppRoutes />
-            {/* 🆕 2026-05-25 — Multi-role picker + 25-min idle lock overlays. */}
-            <ModePickerOverlay />
+            {/* 🆕 2026-07-12 (Khushi) — "PICK YOUR MODE" overlay REMOVED. After
+                login everyone lands on the "/" tile home screen (LoginPage) and
+                taps a mode there — one screen, no duplicate picker. Component
+                kept on disk (SessionOverlays.tsx) for code archeology. */}
             <IdleLockOverlay />
           </WouterRouter>
           <Toaster />

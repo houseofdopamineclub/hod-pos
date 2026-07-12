@@ -32,7 +32,7 @@ import type { StaffRole } from "@/lib/types";
 // (an EXTERNAL shortcut that opens the customer site hodclub.in — it is NOT a
 // POS route, so handleTileTap short-circuits it). 🆕 v3.240 — both now render
 // full-size inside the pentagon 2-3-2 grid (Menu + HOD App flank BOSS in row 2).
-type ModeKey = "bar" | "captain" | "boss" | "door" | "kds" | "menu" | "hodApp";
+type ModeKey = "bar" | "captain" | "boss" | "door" | "kds" | "menu" | "events" | "hodApp";
 
 // External customer site opened by the HOD APP tile.
 const HOD_APP_URL = "https://hodclub.in";
@@ -58,6 +58,7 @@ const TILE_MODE: Record<ModeKey, StaffRole> = {
   door: "hostess",
   kds: "chef",
   menu: "admin",
+  events: "admin",
   hodApp: "admin", // unused — hodApp never logs in (handleTileTap short-circuits).
 };
 
@@ -70,6 +71,9 @@ const TILES: PendingMode[] = [
   // 🆕 v3.239 — MENU mode: gated behind the Boss PIN (admin/manager), same as
   // the Menu tabs were under Boss Mode. HOD APP: external link, no login.
   { key: "menu",    href: "/menu",    label: "Menu",         roles: ["admin", "manager"],   authMode: "pin"    },
+  // 🆕 2026-07-12 — EVENTS mode (Events tab moved out of Boss Mode). Visible to
+  // admin/manager always, or any staff with the per-staff eventsAccess toggle.
+  { key: "events",  href: "/events",  label: "Events",       roles: ["admin", "manager"],   authMode: "pin"    },
   { key: "hodApp",  href: HOD_APP_URL, label: "HOD App",     roles: [],                     authMode: "pin"    },
 ];
 
@@ -82,6 +86,7 @@ const ORB_PALETTE: Record<ModeKey, { a: string; b: string; c: string; glow: stri
   door:    { a: "#60A5FA", b: "#23A094", c: "#90E0C8", glow: "rgba(96,165,250,.45)",  emoji: "🚪" },
   kds:     { a: "#FF5733", b: "#F2C744", c: "#FF90E8", glow: "rgba(255,87,51,.45)",   emoji: "🍳" },
   menu:    { a: "#90E0C8", b: "#F2C744", c: "#60A5FA", glow: "rgba(144,224,200,.45)", emoji: "📖" },
+  events:  { a: "#F2C744", b: "#FF90E8", c: "#60A5FA", glow: "rgba(242,199,68,.45)",  emoji: "🎟" },
   hodApp:  { a: "#FF90E8", b: "#60A5FA", c: "#23A094", glow: "rgba(255,144,232,.45)", emoji: "📱" },
 };
 
@@ -281,6 +286,11 @@ export default function LoginPage() {
       }
       clearFails();
       setStaffId(""); setPin(""); setError("");
+      // 🆕 2026-07-12 — ALWAYS land on the "/" tile home screen after login.
+      // The browser may still be parked on a mode URL (e.g. /admin) from a
+      // previous session; without this, logging in resumed that URL and
+      // dropped the owner straight into Boss Mode, skipping the tiles.
+      setLocation("/");
     } finally {
       loginInFlightRef.current = false;
     }
@@ -302,6 +312,7 @@ export default function LoginPage() {
     if (FEATURES.admin       && isAdmin)                                                      keys.push("boss");
     if (FEATURES.kitchenMode && (isAdmin || myRoles.has("chef")))                            keys.push("kds");
     if (FEATURES.admin       && (isAdmin || !!currentStaff.menuAccess))                      keys.push("menu");
+    if (FEATURES.admin       && (isAdmin || !!currentStaff.eventsAccess))                    keys.push("events");
     keys.push("hodApp"); // everyone after login
     return keys;
   })();
@@ -453,10 +464,12 @@ export default function LoginPage() {
             };
 
             // Fixed pentagon row order; skip tiles that aren't visible
+            // 🆕 2026-07-12 — "events" added (row 3, next to captain/kds) so the
+            // new EVENTS tile actually renders for admins + eventsAccess staff.
             const ROW_KEYS: ModeKey[][] = [
               ["door", "bar"],
               ["menu", "boss", "hodApp"],
-              ["captain", "kds"],
+              ["captain", "kds", "events"],
             ];
             const rows = ROW_KEYS
               .map(row => row.filter(k => visibleKeys.includes(k)))
