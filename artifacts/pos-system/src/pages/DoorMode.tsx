@@ -6802,8 +6802,11 @@ function UnifiedWalkInModal({
   //  • ENTRY TICKET  → non-redeemable door fee (₹0 default).
   //  • TOTAL collected at the door = cover + entry.
   //  • GUEST LIST forces both to ₹0 (free entry; ₹0 wallet minted on confirm).
-  const coverAmount = kind === "guestlist" ? 0 : (parseInt(coverAmountStr || "0", 10) || 0);
-  const entryTicket = kind === "guestlist" ? 0 : (parseInt(entryTicketStr || "0", 10) || 0);
+  // 🆕 2026-07-12 — one money field per tab: COVER AMOUNT exists only on
+  // BUY COVERS; ENTRY FEE exists only on ENTRY ONLY. Hard-zero the other so a
+  // stale typed value can never leak into the total after switching tabs.
+  const coverAmount = kind === "cover" ? (parseInt(coverAmountStr || "0", 10) || 0) : 0;
+  const entryTicket = kind === "onlyentry" ? (parseInt(entryTicketStr || "0", 10) || 0) : 0;
   // 🆕 2026-06-02 (Khushi) — AMENITIES from the table screen (e.g. Valet ₹200)
   // also get collected on this cover screen. Like the entry ticket, they are
   // a NON-redeemable add-on: they're added to the Total to Collect but NEVER
@@ -7527,20 +7530,10 @@ function UnifiedWalkInModal({
           </div>
         )}
 
-        {/* ── ENTRY TICKET (non-redeemable door fee, ₹0 default) — cover tab ─ */}
-        {kind === "cover" && (
-          <div style={{ marginBottom: 14 }}>
-            <div style={{ ...lbl, fontSize: 9.5, marginBottom: 6 }}>
-              ENTRY TICKET (₹) <span style={{ color: "#B0B0B0", fontWeight: 700 }}>· NON-REDEEMABLE · OPTIONAL</span>
-            </div>
-            <input type="text" inputMode="numeric" pattern="[0-9]*" value={entryTicketStr}
-              onChange={(e) => setEntryTicketStr(e.target.value.replace(/[^0-9]/g, "").replace(/^0+(?=\d)/, ""))}
-              placeholder="0" style={inp} />
-            <div style={{ marginTop: 5, fontSize: 10, color: "#6B6B6B", lineHeight: 1.4 }}>
-              A flat door fee that is NOT added to the wallet. Leave 0 if there's no entry charge.
-            </div>
-          </div>
-        )}
+        {/* 🆕 2026-07-12 — ENTRY TICKET field removed from the BUY COVERS tab.
+            Entry fees are now taken ONLY on the ENTRY ONLY tab; covers are pure
+            redeemable wallets. entryTicket is hard-zeroed for kind==="cover" in
+            the money model so a stale typed value can never leak into the total. */}
 
         {/* ── HEADCOUNT — No. of Girls / No. of Boys (both tabs) ───────────── */}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 14 }}>
@@ -7558,23 +7551,22 @@ function UnifiedWalkInModal({
           </div>
         </div>
 
-        {/* ── COVER AMOUNT (redeemable wallet) — BUY COVERS + ENTRY ONLY tabs ─ */}
-        {(kind === "cover" || kind === "onlyentry") && (
+        {/* ── COVER AMOUNT (redeemable wallet) — BUY COVERS tab ONLY ─────────
+            🆕 2026-07-12 — removed from ENTRY ONLY (entry fee is the only money
+            field there now). coverAmount is hard-zeroed for kind!=="cover" in
+            the money model. */}
+        {kind === "cover" && (
           <div style={{ marginBottom: 14 }}>
             <div style={{ ...lbl, fontSize: 9.5, marginBottom: 6 }}>
               COVER AMOUNT (₹){" "}
-              {kind === "onlyentry"
-                ? <span style={{ color: "#B0B0B0", fontWeight: 700 }}>· OPTIONAL · REDEEMABLE WALLET</span>
-                : <span style={{ color: "#23A094", fontWeight: 800 }}>· REDEEMABLE WALLET</span>}
+              <span style={{ color: "#23A094", fontWeight: 800 }}>· REDEEMABLE WALLET</span>
             </div>
             <input type="text" inputMode="numeric" pattern="[0-9]*" value={coverAmountStr}
               onChange={(e) => setCoverAmountStr(e.target.value.replace(/[^0-9]/g, "").replace(/^0+(?=\d)/, ""))}
-              placeholder={kind === "onlyentry" ? "0 (leave blank for entry-only)" : "Type any amount, e.g. 1000"}
+              placeholder="Type any amount, e.g. 1000"
               style={{ ...inp, fontSize: 18, fontWeight: 800 }} />
             <div style={{ marginTop: 5, fontSize: 10, color: "#6B6B6B", lineHeight: 1.4 }}>
-              {kind === "onlyentry"
-                ? "Optional: add a redeemable wallet on top of the entry fee. Leave 0 if entry-only."
-                : "100% redeemable on food & drinks. Goes straight into the customer's wallet."}
+              100% redeemable on food &amp; drinks. Goes straight into the customer's wallet.
             </div>
           </div>
         )}
@@ -7652,7 +7644,11 @@ function UnifiedWalkInModal({
             <div>
               <div style={{ fontSize: 12, color: "#000", fontWeight: 800 }}>Total to Collect</div>
               <div style={{ fontSize: 10, color: "#3D3D3D", marginTop: 2, fontWeight: 600 }}>
-                Cover ₹{coverAmount.toLocaleString("en-IN")}{entryTicket > 0 ? ` + Entry ₹${entryTicket.toLocaleString("en-IN")}` : ""}{amenitiesTotal > 0 ? ` + Amenities ₹${amenitiesTotal.toLocaleString("en-IN")}` : ""}
+                {[
+                  kind === "onlyentry" ? "" : `Cover ₹${coverAmount.toLocaleString("en-IN")}`,
+                  entryTicket > 0 ? `Entry ₹${entryTicket.toLocaleString("en-IN")}` : "",
+                  amenitiesTotal > 0 ? `Amenities ₹${amenitiesTotal.toLocaleString("en-IN")}` : "",
+                ].filter(Boolean).join(" + ")}
               </div>
               {amenitiesTotal > 0 && amenitiesLabel && (
                 <div style={{ fontSize: 9.5, color: "#6B6B6B", marginTop: 2, fontWeight: 600 }}>

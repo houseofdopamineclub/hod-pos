@@ -1163,7 +1163,15 @@ export default function AdminPage() {
                         Tapping View asks for the OWNER PIN before revealing, so a
                         forgotten PIN can be looked up without resetting it. The
                         field below is only for CHANGING the PIN. */}
-                    {(() => {
+                    {/* 🆕 Path A (VITE_STAFF_AUTH=1) — PINs are hashed server-side and
+                        can NEVER be viewed (the old roster `pin` field is stale/empty).
+                        Replace the masked-PIN + 👁 View row with an honest notice; a
+                        forgotten PIN is fixed by setting a new one below. */}
+                    {STAFF_AUTH_ENABLED ? (
+                      <div className="text-[11px] font-bold px-3 py-2" style={{ background: "#F4F4F0", color: "#555", border: "2px solid #000", boxShadow: SHADOW_SM }}>
+                        🔐 PIN is secured on the server — it can't be viewed. Forgot it? Type a new PIN below and Save.
+                      </div>
+                    ) : (() => {
                       const OWNER_VIEW_PIN = "33333"; // owner master PIN — change here when the owner updates it
                       const origPin = allStaff.find(s => s.id === editStaff.id)?.pin || "";
                       const shown = revealedPin !== null;

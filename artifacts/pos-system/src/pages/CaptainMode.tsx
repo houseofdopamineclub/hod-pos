@@ -4199,6 +4199,26 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   const linkedCoverBalance = linkedCover ? (linkedCover.coverBalance || 0) : (r.linkedCoverInitial || 0);
   const linkedCoverActive = !!r.linkedCoverDocId && !r.linkedCoverPending && linkedCoverBalance > 0;
   const linkedCoverEmpty = !!r.linkedCoverDocId && !r.linkedCoverPending && linkedCoverBalance <= 0;
+  // 🔒 2026-07-12 (Khushi — "Send Menu sends OLD invalid wallet link") — every
+  // wallet URL must carry &s=<walletSecret> or hodclub.in rejects it. linkedCover
+  // only loads when the door stamped linkedCoverDocId (COVER+TABLE flow);
+  // captain-created / walk-in tables (HODTAB… refs) HAVE a cover doc but no
+  // linkedCoverDocId, so the secret was missing and SEND MENU / SHARE WALLET QR
+  // built a bare ?wallet=<ref> URL. Fallback: resolve the cover doc BY REF (same
+  // pattern as the settle-bill resolver) purely to pull its walletSecret.
+  const [refCoverSecret, setRefCoverSecret] = useState<string>("");
+  useEffect(() => {
+    let cancelled = false;
+    setRefCoverSecret("");
+    if (r.linkedCoverDocId) return () => { cancelled = true; }; // linkedCover subscription already carries the secret
+    const candidate = r.linkedCoverRef || r.bookingRef || "";
+    if (!candidate) return () => { cancelled = true; };
+    getCoverByRef(candidate)
+      .then((cv) => { if (!cancelled && cv?.walletSecret) setRefCoverSecret(cv.walletSecret); })
+      .catch(() => { /* no cover yet — sendWhatsApp re-resolves after minting */ });
+    return () => { cancelled = true; };
+  }, [r.linkedCoverDocId, r.linkedCoverRef, r.bookingRef]);
+  const knownWalletSecret = linkedCover?.walletSecret || refCoverSecret;
   // 💰 READ-COST 2026-06-28 (Khushi) — the Zomato orphan-payment AUTO-POLL was
   // REMOVED. It ran an unbounded `aggregatorBookings WHERE source==zomato AND
   // status==pending-booking` scan per unpaid Zomato table, per tablet, every
@@ -4785,9 +4805,6 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       return;
     }
     const ref = r.bookingRef || r._docId;
-    // 🔒 2026-07-09 — use walletSecret from the live-subscribed cover so the URL
-    // the captain sends matches the encrypted wallet the guest scans.
-    const url = `https://hodclub.in/?wallet=${encodeURIComponent(ref)}${linkedCover?.walletSecret ? `&s=${encodeURIComponent(linkedCover.walletSecret)}` : ""}`;
     const customerName = r.customerName || "Guest";
     // 🔴 2026-05-19 (Khushi LIVE-NIGHT FIX) — fallback every interpolated field.
     // Bot bookings & aggregator pre-arrival have no tableId / arrivalTime yet,
@@ -4798,21 +4815,6 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     const dateLabel = r.date || new Date().toLocaleDateString("en-IN", { year: "numeric", month: "2-digit", day: "2-digit" });
     const timeLabel = r.arrivalTime || "On arrival";
     const guestsLabel = r.partySize || 2;
-    // 2026-05-13 — fallback message format locked by Khushi. Order, emojis,
-    // and spacing must match the spec exactly. Location link MUST be a plain
-    // Google Maps URL — the previous `maps.app.goo.gl/...` short link routed
-    // through Firebase Dynamic Links (shut down 2025-08-25) and showed
-    // "Dynamic Link Not Found" when guests tapped it.
-    const fallbackMessage =
-      `Hi ${customerName}! 🎉 Your booking at HOD - House Of Dopamine is confirmed.\n\n` +
-      `📅 Date: ${dateLabel}\n` +
-      `🕐 Time: ${timeLabel}\n` +
-      `🪑 Table: ${tableLabel}${floorLabel ? ` (${floorLabel})` : ""}\n` +
-      `👥 Guests: ${guestsLabel}\n\n` +
-      `View menu & pre-order: ${url}\n\n` +
-      `See you soon!\n\n` +
-      `📍 House of Dopamine, Koramangala\n${HOD_LOCATION_URL}`;
-
     // 🔴 2026-05-18 (Khushi CRITICAL — wallet unlock CANNOT depend on WhatsApp).
     // BEFORE we touch WhatsApp at all, mint the covers doc for non-inhouse
     // bookings (WA bot, Zomato, Swiggy, EazyDiner). This UNLOCKS the wallet at
@@ -4821,11 +4823,12 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // the link any way (SMS, AirDrop, hand over phone) and the menu will open.
     // Mint is idempotent (no-op if cover already exists).
     setBusy("wa");
+    let mintedSecret = "";
     if (r.bookingRef) {
       const src = (r.aggregator || (r as any).source || "inhouse").toLowerCase();
       if (src !== "inhouse") {
         try {
-          await ensureCoverForAggregatorArrival({
+          const minted = await ensureCoverForAggregatorArrival({
             bookingRef: r.bookingRef,
             name: customerName,
             phone: custPhone,
@@ -4834,10 +4837,56 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             tableId: r.tableId,
             staffName: captainName,
           });
+          mintedSecret = minted?.walletSecret || "";
           console.log("[captain][send-menu] cover doc ensured for", r.bookingRef);
         } catch (e) { console.warn("[captain][send-menu] cover mint failed (continuing)", e); }
       }
     }
+
+    // 🔒 2026-07-12 (Khushi — "Send Menu sends OLD invalid wallet link") — the
+    // URL is built AFTER the mint so a just-minted cover's secret is included.
+    // Resolution order: live linked cover / row-level ref lookup → secret
+    // returned by the mint above → last-chance fetch by ref. A bare ?wallet=
+    // URL without &s= is REJECTED by hodclub.in, so every path matters.
+    let walletSecret = knownWalletSecret || mintedSecret;
+    if (!walletSecret) {
+      try {
+        const cv = await getCoverByRef(ref);
+        walletSecret = cv?.walletSecret || "";
+      } catch (e) { console.warn("[captain][send-menu] last-chance secret fetch failed", e); }
+    }
+    // ⛔ FAIL-CLOSED — hodclub.in REJECTS unsigned ?wallet= links, so sending one
+    // just makes the guest see an "invalid link" screen. Block and tell the
+    // captain instead of silently sending a broken link.
+    if (!walletSecret) {
+      console.warn("[captain][send-menu] no walletSecret resolvable for", ref, "— blocking unsigned link");
+      setBusy("");
+      setKotNotice({
+        kind: "warn",
+        title: "⚠ Wallet link not ready",
+        lines: [
+          "This table's wallet has no security code yet, so the menu link would be rejected.",
+          "Retry in a few seconds — or activate the wallet from Door Mode first.",
+        ],
+      });
+      return;
+    }
+    const url = `https://hodclub.in/?wallet=${encodeURIComponent(ref)}&s=${encodeURIComponent(walletSecret)}`;
+
+    // 🆕 2026-07-12 — fallback message rewritten to match the booking-confirmation
+    // format Khushi locked (greeting + emoji detail lines + link + sign-off +
+    // location). Location link MUST be a plain Google Maps URL — the previous
+    // `maps.app.goo.gl/...` short link routed through Firebase Dynamic Links
+    // (shut down 2025-08-25) and showed "Dynamic Link Not Found".
+    const fallbackMessage =
+      `Hi ${customerName}, your table at HOD is ready! 🪩\n\n` +
+      `🪑 Table: ${tableLabel}${floorLabel ? ` (${floorLabel})` : ""}\n` +
+      `📅 Date: ${dateLabel}\n` +
+      `🕐 Time: ${timeLabel}\n` +
+      `👥 Guests: ${guestsLabel}\n\n` +
+      `Browse the menu & pre-order here: ${url}\n\n` +
+      `Your captain will be with you shortly. Enjoy your evening!\n\n` +
+      `📍 House of Dopamine, Koramangala\n${HOD_LOCATION_URL}`;
 
     // 🔴 2026-05-13 v2 (Khushi spec) — Send Menu must NOT open a wa.me tab
     // anymore. The previous wa.me-first flow popped open browser.whatsapp.com
@@ -5175,7 +5224,25 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                 (linkedCoverRef from COVER+TABLE flow, or bookingRef). */}
             {(r.linkedCoverRef || r.bookingRef) && (
               <button
-                onClick={(e) => { e.stopPropagation(); setShareWalletQr(true); }}
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  // ⛔ FAIL-CLOSED 2026-07-12 — never show an unsigned QR. If the
+                  // row-level secret isn't in yet, do a last-chance fetch by ref.
+                  if (knownWalletSecret) { setShareWalletQr(true); return; }
+                  const candidate = r.linkedCoverRef || r.bookingRef || "";
+                  try {
+                    const cv = candidate ? await getCoverByRef(candidate) : null;
+                    if (cv?.walletSecret) { setRefCoverSecret(cv.walletSecret); setShareWalletQr(true); return; }
+                  } catch { /* fall through to notice */ }
+                  setKotNotice({
+                    kind: "warn",
+                    title: "⚠ Wallet link not ready",
+                    lines: [
+                      "This table's wallet has no security code yet, so the QR would be rejected.",
+                      "Retry in a few seconds — or activate the wallet from Door Mode first.",
+                    ],
+                  });
+                }}
                 style={{ marginTop: 6, marginLeft: 6, display: "inline-flex", alignItems: "center", gap: 6,
                   padding: "5px 10px", borderRadius: 6, cursor: "pointer",
                   background: "#60A5FA",
@@ -5654,9 +5721,9 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
           </div>
         </div>
       )}
-      {shareWalletQr && (r.linkedCoverRef || r.bookingRef) && (
+      {shareWalletQr && knownWalletSecret && (r.linkedCoverRef || r.bookingRef) && (
         <WhatsAppQrFallbackModal
-          url={`https://hodclub.in/?wallet=${encodeURIComponent(r.linkedCoverRef || r.bookingRef || "")}${linkedCover?.walletSecret ? `&s=${encodeURIComponent(linkedCover.walletSecret)}` : ""}`}
+          url={`https://hodclub.in/?wallet=${encodeURIComponent(r.linkedCoverRef || r.bookingRef || "")}${knownWalletSecret ? `&s=${encodeURIComponent(knownWalletSecret)}` : ""}`}
           reason="captain shared on demand"
           customerName={r.customerName || "Guest"}
           tableId={r.tableId}
