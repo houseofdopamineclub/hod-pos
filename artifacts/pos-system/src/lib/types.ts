@@ -192,6 +192,15 @@ export interface StaffMember {
   id?: string;
   name: string;
   pin: string;
+  /**
+   * 🩹 2026-07-13 GHOST-STAFF FIX (client-only, never written to Firestore).
+   * Names the fields the raw posStaff doc was MISSING (`name`/`role`/`active`).
+   * Populated by subscribeToStaff; cleared in staff-context for seeded IDs
+   * (the seed roster fills those fields by design — partial docs are normal
+   * there). A non-seed row with entries here is a malformed/ghost doc that
+   * the server login still honours (missing `active` counts as ACTIVE).
+   */
+  incompleteFields?: string[];
   /** Primary role (back-compat). Falls back to roles[0] when roles[] is set. */
   role: StaffRole;
   /**

@@ -242,12 +242,24 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     for (const s of firestoreStaff) {
       if (!s.id) continue;
       const base = byId.get(s.id);
-      const merged = base ? { ...base, ...s } : s;
+      const merged = base ? { ...base, ...s } : { ...s };
       // If the Staff-Auth migration cleared the plaintext pin from Firestore
       // (pin → ""), keep the fallback seed pin so the dev preview stays usable.
       // On production (VITE_STAFF_AUTH=1) this field is never used for auth —
       // only the cloud-function hashed check matters there.
       if (base?.pin && !merged.pin) merged.pin = base.pin;
+      // 🩹 2026-07-13 GHOST-STAFF FIX — incompleteFields marks fields the raw
+      // Firestore doc lacked (see subscribeToStaff). For SEEDED staffers a
+      // partial doc is normal (field-merge fills the gaps) → drop the marker.
+      // For NON-seed rows it means a genuine ghost/malformed doc: normalize to
+      // the SERVER's login semantics so the portal shows the truth —
+      // staffLogin treats a missing `active` as ACTIVE and defaults the role.
+      if (base) {
+        delete merged.incompleteFields;
+      } else if (merged.incompleteFields) {
+        if (typeof (merged as { active?: unknown }).active !== "boolean") merged.active = true;
+        if (!merged.role) merged.role = "hostess";
+      }
       byId.set(s.id, merged);
     }
     return Array.from(byId.values());

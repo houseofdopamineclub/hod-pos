@@ -772,7 +772,10 @@ export default function AdminPage() {
     if (!hasRole("admin") && (isElevatedRole(role) || roles.some(isElevatedRole))) {
       setStaffMsg("❌ ONLY OWNERS CAN ASSIGN MANAGER / OWNER ACCESS"); return;
     }
-    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null, menuAccess: !!editStaff.menuAccess, eventsAccess: !!editStaff.eventsAccess } as Partial<StaffMember>;
+    // 🩹 2026-07-13 GHOST-STAFF FIX — also write an explicit `active` boolean
+    // so saving a ghost/malformed doc heals its missing field (the server
+    // treats a missing `active` as ACTIVE; make the doc say so explicitly).
+    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, active: editStaff.active !== false, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null, menuAccess: !!editStaff.menuAccess, eventsAccess: !!editStaff.eventsAccess } as Partial<StaffMember>;
     // 🆕 Path A (VITE_STAFF_AUTH=1) — PIN changes go to the setStaffPin cloud
     // function (hashed server-side); the roster doc never carries plaintext.
     if (newPin && !STAFF_AUTH_ENABLED) patch.pin = newPin;
@@ -1107,12 +1110,26 @@ export default function AdminPage() {
                 }
                 return shown.map((s) => {
                 const access = (s.roles && s.roles.length > 0 ? s.roles : [s.role]).filter(r => r !== s.role);
+                // 🩹 2026-07-13 GHOST-STAFF FIX — a roster doc without a name was
+                // invisible in this list before (orderBy quirk) while staying
+                // loggable; docs missing `role`/`active` are also malformed
+                // (server treats missing `active` as ACTIVE). Surface loudly so
+                // the owner can rotate/deactivate.
+                const ghostFields = s.incompleteFields || [];
+                const isGhost = ghostFields.length > 0 || !(s.name || "").trim();
                 return (
                   <div key={s.id} className="flex items-center justify-between px-3 py-2 gap-2"
-                    style={{ background: "#fff", border: "2px solid #000" }}>
+                    style={{ background: isGhost ? "#FFF0EE" : "#fff", border: isGhost ? "2px solid #FF5733" : "2px solid #000" }}>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm font-bold">{s.name}</span>
+                        <span className="text-sm font-bold" style={isGhost ? { color: "#FF5733" } : undefined}>
+                          {(s.name || "").trim() || "⚠️ NO NAME"}
+                        </span>
+                        {isGhost && (
+                          <span className="text-[10px] px-1.5 py-0.5 font-black uppercase" style={{ background: "#FF5733", color: "#fff", border: "2px solid #000" }}>
+                            ⚠️ Ghost doc{ghostFields.length > 0 ? ` — missing ${ghostFields.join(", ")}` : ""} — can still log in: rotate PIN or deactivate
+                          </span>
+                        )}
                         <span className="text-[11px] font-mono px-1.5 py-0.5" style={{ background: "#F4F4F0", color: "#555", border: "1px solid #ccc" }}>{s.id}</span>
                         <span className="text-[11px] px-2 py-0.5 font-bold" style={{ background: "#F4F4F0", color: "#000", border: "2px solid #000" }}>{roleLabel(s.role)}</span>
                         {access.map(r => (

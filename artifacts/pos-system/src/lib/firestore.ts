@@ -297,10 +297,42 @@ export async function markBillPaid(
   );
 }
 
+// 🩹 2026-07-13 GHOST-STAFF FIX — the old query used orderBy("name"), and
+// Firestore SILENTLY EXCLUDES docs that lack the ordered field. Any posStaff
+// doc missing `name` (e.g. a partial write or a migration leftover) was
+// invisible to Boss Mode → Staff while remaining fully loggable server-side
+// (staffLogin only checks the roster doc + posStaffSecrets hash). We now
+// fetch the WHOLE collection unordered and sort client-side, nameless docs
+// first so ghosts surface at the top of the list instead of hiding.
 export function subscribeToStaff(cb: (staff: StaffMember[]) => void, onError?: (err: Error) => void): Unsubscribe {
-  const q = query(collection(db, STAFF_COL), orderBy("name", "asc"));
+  const q = query(collection(db, STAFF_COL));
   return onSnapshot(q, (snap) => {
-    cb(snap.docs.map((d) => ({ id: d.id, ...d.data() } as StaffMember)));
+    const rows = snap.docs
+      .filter((d) => d.id !== "managerPinConfig") // legacy venue-PIN doc, not a staffer
+      .map((d) => {
+        const data = d.data();
+        // Record which auth-relevant fields the RAW doc is missing. We do NOT
+        // inject defaults here — the staff-context seed merge must keep working
+        // (partial docs are normal for seeded staffers). staff-context strips
+        // this marker for seeded IDs and normalizes true ghosts to match the
+        // server's semantics (missing `active` ⇒ ACTIVE, per staffLogin CF).
+        const missing: string[] = [];
+        if (!(typeof data.name === "string" && data.name.trim())) missing.push("name");
+        if (typeof data.role !== "string") missing.push("role");
+        if (typeof data.active !== "boolean") missing.push("active");
+        const row = { id: d.id, ...data } as StaffMember;
+        if (missing.length > 0) row.incompleteFields = missing;
+        return row;
+      });
+    rows.sort((a, b) => {
+      const an = (a.name || "").trim();
+      const bn = (b.name || "").trim();
+      if (!an && bn) return -1;   // ghosts (no name) first — must be visible
+      if (an && !bn) return 1;
+      if (!an && !bn) return (a.id || "").localeCompare(b.id || "");
+      return an.localeCompare(bn);
+    });
+    cb(rows);
   }, (err) => {
     cb([]);
     onError?.(err);
