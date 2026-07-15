@@ -327,14 +327,27 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>) {
     let walletAdded = 0;
     if (isWalletCover) {
       const rem = getRemaining((b.tableId || "").toUpperCase());
-      // Stamped WALLET tenders are real settle records — never rewritten, but
-      // they DO consume the cover's running budget so later inferred bills
-      // can't be credited the same rupees again.
+      // 🆕 2026-07-16 — stamped WALLET tenders are ALSO capped at the cover's
+      // remaining running budget. Cumulative bar bills stamp the FULL wallet
+      // amount even when part of it was already invoiced elsewhere (an interim
+      // wallet bill print, or a table-redemption credited on the table's own
+      // bill) — without the cap those rupees are counted as Prepaid twice.
+      // The capped excess is DROPPED from the mode columns (never reallocated
+      // to Cash/UPI/Card: it is not fresh money — it already sits in another
+      // bill's columns). No cover record (fail-open) → stamped value untouched.
       const stampedPrepaid = modeAmts["Prepaid"] || 0;
+      let stampedDropped = 0;
       if (rem && stampedPrepaid > 0) {
-        rem.barWalletSpend = r2(Math.max(0, rem.barWalletSpend - stampedPrepaid));
+        const allowed = Math.min(stampedPrepaid, r2(Math.max(0, rem.barWalletSpend)));
+        if (allowed < stampedPrepaid) {
+          modeAmts["Prepaid"] = allowed;
+          stampedDropped = r2(stampedPrepaid - allowed);
+        }
+        rem.barWalletSpend = r2(Math.max(0, rem.barWalletSpend - allowed));
       }
-      const tenderedSum = BILL_MODE_COLS.reduce((s, c) => s + (modeAmts[c] || 0), 0);
+      // NOTE: the dropped stamped excess is added back into tenderedSum so the
+      // inference below cannot "rediscover" the same rupees as a wallet portion.
+      const tenderedSum = BILL_MODE_COLS.reduce((s, c) => s + (modeAmts[c] || 0), 0) + stampedDropped;
       const walletPortion = Math.round((b.total - tenderedSum) * 100) / 100;
       if (walletPortion > 0.5) {
         let wallet = walletPortion;
@@ -412,7 +425,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 3; // 3 = running-budget Prepaid cap (2026-07-16); 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 4; // 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {
