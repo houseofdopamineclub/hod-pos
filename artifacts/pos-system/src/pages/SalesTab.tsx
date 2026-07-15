@@ -231,14 +231,15 @@ export default function SalesTab() {
     if (s > e) { const t = s; s = e; e = t; setStart(s); setEnd(e); }
     setLoading(true); setErr(""); setRecon(null); // a new range invalidates the report-matched tile numbers
     try {
+      // 🆕 2026-07-16 — start the GST-engine compute IN PARALLEL with the
+      // venue engine (it only needs the date bounds). Before, it started only
+      // AFTER the venue fetch finished, so total wall time was engine A +
+      // engine B; now it's max(A, B). Errors still surface via setErr inside.
+      void loadReconcile({ s, e });
       const res = await getVenueSalesCached(s, e, today, foodNames);
       setResult(res);
       setLoadedRange(s === e ? s : `${s} → ${e}`);
       setLoadedBounds({ s, e });
-      // 🆕 2026-07-12 — headline Net/Gross tiles show the Detailed Sales
-      // numbers, so compute them right after every load (not fire-and-forget:
-      // errors surface via setErr inside).
-      void loadReconcile({ s, e });
       const saved = res.fromCache;
       const fresh = res.computed;
       const liveN = res.live;

@@ -448,6 +448,25 @@ const parseCachedNight = (data: Record<string, unknown>): GstNightSummary | null
   return n;
 };
 
+// 🆕 2026-07-16 — DEVICE-LOCAL cache layer (localStorage). The Firestore cache
+// needs a security rule the venue may not have published yet; localStorage
+// needs nothing, so repeat loads on the SAME tablet are instant regardless.
+// Same schema guard, same closed-nights-only discipline. Quota/parse errors
+// are swallowed — it's an accelerator, never a source of truth.
+const LOCAL_KEY = (night: string) => `hod.gstNight.${night}`;
+const readLocalNight = (night: string): GstNightSummary | null => {
+  try {
+    const raw = localStorage.getItem(LOCAL_KEY(night));
+    if (!raw) return null;
+    return parseCachedNight(JSON.parse(raw) as Record<string, unknown>);
+  } catch { return null; }
+};
+const writeLocalNight = (night: string, n: GstNightSummary) => {
+  try {
+    localStorage.setItem(LOCAL_KEY(night), JSON.stringify({ ...n, _schema: GST_NIGHT_SCHEMA, _at: new Date().toISOString() }));
+  } catch { /* quota/private-mode — ignore */ }
+};
+
 export interface GstRangeCachedResult {
   sum: GstSummary;
   invoiceCount: number;
@@ -470,14 +489,21 @@ export async function fetchGstRangeCached(
   const currentNight = opNight(new Date().toISOString());
   const closed = (night: string) => night < currentNight;
 
-  // 1) Cache reads for closed nights (parallel; any read error → miss).
+  // 1a) DEVICE cache first (synchronous, free): closed nights this tablet has
+  //     already computed once are served instantly with zero network.
   const cached = new Map<string, GstNightSummary>();
-  await Promise.all(nights.filter(closed).map(async (night) => {
+  for (const night of nights.filter(closed)) {
+    const n = readLocalNight(night);
+    if (n) cached.set(night, n);
+  }
+  // 1b) Firestore cache for the rest (parallel; any read error → miss).
+  //     Hits are copied into the device cache so the NEXT load skips even this.
+  await Promise.all(nights.filter((n) => closed(n) && !cached.has(n)).map(async (night) => {
     try {
       const snap = await getDoc(doc(db, GST_NIGHT_COL, night));
       if (!snap.exists()) return;
       const n = parseCachedNight(snap.data() as Record<string, unknown>);
-      if (n) cached.set(night, n);
+      if (n) { cached.set(night, n); writeLocalNight(night, n); }
     } catch { /* miss → live compute below */ }
   }));
 
@@ -492,7 +518,8 @@ export async function fetchGstRangeCached(
       const n = live[night] || emptyNight(); // dead night → cached as zeros (scanned once, never again)
       perNight[night] = n;
       if (closed(night)) {
-        // Fire-and-forget cache write — a rules-denied write must never break the load.
+        writeLocalNight(night, n); // device cache — works even without the Firestore rule
+        // Fire-and-forget shared cache write — a rules-denied write must never break the load.
         setDoc(doc(db, GST_NIGHT_COL, night), {
           ...n, _schema: GST_NIGHT_SCHEMA, _at: new Date().toISOString(),
         }).catch(() => { /* cache is an accelerator only */ });
