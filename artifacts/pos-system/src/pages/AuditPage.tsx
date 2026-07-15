@@ -396,6 +396,72 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         getBillKotPrintsByRange(start, end),
         fetchNcForRange(dlFrom, dlTo).catch(() => [] as BillDueDoc[]),
       ]);
+
+      // 🆕 2026-07-15 (CA reconciliation, Jul-14 night: Prepaid ₹123,896 vs door
+      // ₹123,500) — the HODENT "Prepaid = total − tenders" INFERENCE can overstate
+      // the wallet portion: cumulative bar bills only carry the LAST round's tender,
+      // while earlier rounds' fresh money is logged on the cover doc as *_direct
+      // transactions ("Direct payment on bill"). Jul-14: ₹4,919 of real Cash/UPI/Card
+      // landed in Prepaid this way. Fix: fetch the range's covers and CAP each bill's
+      // inferred Prepaid at the cover's ACTUAL bar-wallet spend, reallocating the
+      // residual to the direct tenders recorded on the cover (by method). FAIL-OPEN:
+      // any fetch error or missing cover → old inference, byte-identical output.
+      // Grand totals / GST / taxable are untouched — only the mode-column split.
+      type CoverPayInfo = { barWalletSpend: number; directByMethod: Record<string, number> };
+      const coverPayByRef = new Map<string, CoverPayInfo>();
+      try {
+        const csnap = await getDocs(query(
+          collection(db, "covers"),
+          where("date", ">=", dlFrom), where("date", "<=", dlTo),
+        ));
+        csnap.forEach((doc) => {
+          const c = doc.data() as Record<string, unknown>;
+          const ref = String(c.ref || "").toUpperCase();
+          if (!/^HODENT/.test(ref)) return;
+          const txs = Array.isArray(c.transactions) ? (c.transactions as Array<Record<string, unknown>>) : [];
+          let tableRedeemed = 0;
+          let directVoided = 0;
+          const directByMethod: Record<string, number> = {};
+          for (const t of txs) {
+            const ty = String(t?.type || "");
+            const amt = Number(t?.amount) || 0;
+            if (ty === "table-redemption") tableRedeemed += amt;
+            else if (ty === "table-redemption-undo") tableRedeemed = Math.max(0, tableRedeemed - amt);
+            else if (ty === "void-direct-refund") directVoided += amt;
+            else if (ty === "split_direct") {
+              const sp = (t?.split || {}) as Record<string, unknown>;
+              for (const meth of ["cash", "upi", "card"]) {
+                const v = Number(sp[meth]) || 0;
+                if (v > 0) directByMethod[meth] = (directByMethod[meth] || 0) + v;
+              }
+            } else {
+              const m = ty.match(/^(cash|upi|card)_direct$/);
+              if (m) directByMethod[m[1]] = (directByMethod[m[1]] || 0) + amt;
+            }
+          }
+          // Voided direct payments were physically handed back — net them out
+          // proportionally across methods (the void tx carries no method split).
+          if (directVoided > 0) {
+            const dTot = Object.values(directByMethod).reduce((s, v) => s + v, 0);
+            if (dTot > 0) {
+              const factor = Math.max(0, dTot - directVoided) / dTot;
+              for (const k of Object.keys(directByMethod)) {
+                directByMethod[k] = Math.round(directByMethod[k] * factor * 100) / 100;
+              }
+            }
+          }
+          const used = Number(c.coverUsed) ||
+            Math.max(0, (Number(c.coverActivated) || 0) - (Number(c.coverBalance) || 0));
+          const prev = coverPayByRef.get(ref) || { barWalletSpend: 0, directByMethod: {} };
+          prev.barWalletSpend += Math.max(0, used - tableRedeemed);
+          for (const [k, v] of Object.entries(directByMethod)) {
+            prev.directByMethod[k] = (prev.directByMethod[k] || 0) + v;
+          }
+          coverPayByRef.set(ref, prev);
+        });
+      } catch {
+        // fail-open — inference proceeds uncapped exactly as before
+      }
       const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
       const row = (cells: unknown[]) => cells.map(esc).join(",");
       const r2 = (n: number) => Math.round(n * 100) / 100; // 2-decimal rupees
@@ -630,8 +696,36 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           const tenderedSum = BILL_MODE_COLS.reduce((s, c) => s + (modeAmts[c] || 0), 0);
           const walletPortion = Math.round((b.total - tenderedSum) * 100) / 100;
           if (walletPortion > 0.5) {
-            modeAmts["Prepaid"] = Math.round(((modeAmts["Prepaid"] || 0) + walletPortion) * 100) / 100;
-            walletAdded = walletPortion;
+            // 🆕 2026-07-15 — cap the inferred wallet portion at the cover's ACTUAL
+            // bar-wallet spend; reallocate the residual to the *_direct tenders
+            // recorded on the cover (minus what the bill's own tenders already
+            // cover per method). Any still-unmatched residual stays in Prepaid so
+            // the row always sums to the invoice total. No cover data → uncapped
+            // (legacy behaviour).
+            let wallet = walletPortion;
+            const info = coverPayByRef.get((b.tableId || "").toUpperCase());
+            if (info) {
+              wallet = Math.min(wallet, r2(Math.max(0, info.barWalletSpend)));
+              let residual = r2(walletPortion - wallet);
+              if (residual > 0.5) {
+                const methodCol: Array<[string, BillModeCol]> = [["cash", "Cash"], ["upi", "UPI"], ["card", "Card"]];
+                for (const [meth, col] of methodCol) {
+                  if (residual <= 0.5) break;
+                  const already = modeAmts[col] || 0;
+                  const avail = Math.max(0, (info.directByMethod[meth] || 0) - already);
+                  const take = Math.min(avail, residual);
+                  if (take > 0.5) {
+                    modeAmts[col] = r2(already + take);
+                    residual = r2(residual - take);
+                  }
+                }
+                if (residual > 0.5) wallet = r2(wallet + residual);
+              }
+            }
+            if (wallet > 0.5) {
+              modeAmts["Prepaid"] = r2((modeAmts["Prepaid"] || 0) + wallet);
+              walletAdded = wallet;
+            }
           }
         }
         return { modeAmts, walletAdded };
@@ -661,7 +755,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push(row(["(of which discount given off item value)", r2(sum.discount)]));
       L.push("Check: Taxable@5% + Exempt + CGST + SGST + Round off = Grand Total.");
       L.push("");
-      L.push("Collected by payment mode (HODENT wallet covers: cover-balance portion is attributed to Prepaid; additional tender goes to its own column):");
+      L.push("Collected by payment mode (HODENT wallet covers: Prepaid = the cover balance ACTUALLY spent at the bar, verified against the cover record; fresh Cash/UPI/Card — including per-round direct payments — go to their own columns):");
       for (const col of BILL_MODE_COLS) {
         if (sum.byMode[col]) L.push(row([col, r2(sum.byMode[col])]));
       }
@@ -710,7 +804,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
       L.push("=== 1) TAX INVOICE REGISTER (GST bills — reprints removed) ===");
       L.push("Each row reconciles: Taxable@5% + Exempt + CGST + SGST + Round Off = INVOICE TOTAL. Taxable@5% already includes service charge (GST is charged on it). Alcohol is exempt.");
-      L.push("Payment mode columns: simple bills have the full amount in one column. HODENT cover bills: Prepaid = cover balance used; other column = top-up tender.");
+      L.push("Payment mode columns: simple bills have the full amount in one column. HODENT cover bills: Prepaid = cover balance actually spent at the bar (capped against the cover record); Cash/UPI/Card = fresh money incl. per-round direct payments.");
       L.push("NC/comp/ladies/owners bills are excluded from this register — they appear in Section 4 (NC Register).");
       if (ncCrossRefCount > 0) {
         L.push(`Note: ${ncCrossRefCount} bill print(s) had no payment recorded but the SAME guest was settled as NC comp/ladies/owners that night — moved to Section 4 (NC Register), no GST due.`);

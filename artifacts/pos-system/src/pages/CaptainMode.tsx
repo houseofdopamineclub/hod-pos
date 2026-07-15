@@ -62,7 +62,7 @@ import FixPaymentModal from "@/components/FixPaymentModal";
 // discount overrides set by a manager apply on top, same as before.
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
 import type { MenuItem, MenuOverride } from "@/lib/types";
-import { formatINR, getOperationalNightStr } from "@/lib/utils-pos";
+import { formatINR, getOperationalNightStr, effectiveExpiryMs } from "@/lib/utils-pos";
 import { WaiterCallBanner } from "@/components/WaiterCallBanner";
 import { centeredPinPrompt, centeredAlert, centeredBusy, centeredConfirm, closeOnBackdrop } from "@/lib/centered-ui";
 // 🆕 2026-07-12 (Khushi) — LIVE REPORTS mirrored into Captain Mode (Manager-PIN
@@ -1373,8 +1373,8 @@ function WalletScanModal({ reservation, remaining, captainName, onClose }: {
       // Pre-flight validations (UX — backend re-checks these too).
       if (!c.coverBalance || c.coverBalance <= 0) {
         setError(`Wallet ${c.ref || c.id} has zero balance`);
-      } else if (c.expiresAt && new Date(c.expiresAt).getTime() < Date.now()) {
-        setError(`Wallet ${c.ref || c.id} expired at ${new Date(c.expiresAt).toLocaleString()}`);
+      } else if (effectiveExpiryMs(c.expiresAt) != null && (effectiveExpiryMs(c.expiresAt) as number) < Date.now()) {
+        setError(`Wallet ${c.ref || c.id} expired at ${new Date(effectiveExpiryMs(c.expiresAt) as number).toLocaleString()}`);
       } else {
         // Loophole #10 / Q5 — already redeemed at this table?
         const already = (reservation.walletRedemptions || []).find((e) => e.walletRef === (c.ref || c.id));
@@ -7379,6 +7379,8 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   const [txOpen, setTxOpen] = useState(false);
   const [txFull, setTxFull] = useState(false);
   const [txExpanded, setTxExpanded] = useState<Record<string, boolean>>({});
+  // 🆕 2026-07-15 — 🖨 PRINT SETTLED BILL busy latch (per row docId).
+  const [txPrintBusy, setTxPrintBusy] = useState("");
   // 🛠 2026-07-06 (Khushi) — FIX PAYMENT MODE tool (relabel a settled bill's
   // cash/UPI/card, manager OTP/PIN gated; amount never changes).
   const [fixPayOpen, setFixPayOpen] = useState(false);
@@ -7824,6 +7826,81 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   // 🆕 2026-06-12 v3.268 (Khushi) — OPEN = unsettled tables; CLEARED = settled
   // (paid) tables. Released tables are always CLEARED. When a specific filter is
   // chosen we show ALL of them (no 10-row cap) so the list is complete.
+  // 🆕 2026-07-15 — 🖨 PRINT SETTLED BILL (reprint from TABLE TRANSACTIONS).
+  // Reprints a settled table's bill using the SAME persisted amounts the row
+  // card shows (stamped serviceChargeAmount/taxAmount/discountAmount rebuild —
+  // never recomputed from live menu prices) and the SAME invoice number via
+  // resolveTableInvoiceNumber (existing invoiceNumber → returned instantly,
+  // isDuplicate:true → the paper prints the DUPLICATE banner). Tenders rebuilt
+  // from persisted paymentSplits/walletPaidAmount/paymentMode. Excluded rows:
+  // BILL DUE / OWNERS TAB (moved to NC tabs — no customer bill exists),
+  // COMP (₹0 collected) and fully-voided bills.
+  const printSettledBill = async (row: (typeof txRows)[number]) => {
+    const r = row.r;
+    if (txPrintBusy) return;
+    setTxPrintBusy(r._docId);
+    try {
+      const printItems = row.allItems
+        .filter((it) => it && (it.qty || 0) > 0)
+        .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
+      if (printItems.length === 0) {
+        await centeredAlert("NOTHING TO PRINT", "This table has no items on record.", "error", true);
+        return;
+      }
+      const floor: TabletFloor = tableFloorForId(r.tableId);
+      const billBase = r._docId.slice(-6).toUpperCase();
+      const prevCount = r.billPrintCount || 0;
+      const aggName = (r as any).aggregator || (r as any).source || "inhouse";
+      const { billNumber, isDuplicate } = await resolveTableInvoiceNumber(
+        r._docId, (r as any).invoiceNumber,
+        `${billBase}-${prevCount + 1}`, prevCount > 0,
+        { by: captainName, total: Math.round(row.billed), discountPct: row.discountPct || 0, aggregator: aggName, billNumberBase: billBase },
+      );
+      // Tender lines from persisted settlement fields (mirror of the settle
+      // receipt's printTenders), rounding residual absorbed on the last line.
+      const tenders: Array<{ method: string; amount: number }> = [];
+      if (row.walletPaid > 0) tenders.push({ method: "WALLET", amount: Math.round(row.walletPaid) });
+      const splits = (r as any).paymentSplits as Array<{ method: string; amount: number }> | undefined;
+      const nonWallet = Math.max(0, Math.round(row.billed) - Math.round(row.walletPaid));
+      if (nonWallet > 0) {
+        if (splits && splits.length > 0) {
+          for (const s of splits) tenders.push({ method: (s.method || "").toUpperCase(), amount: Math.round(s.amount) });
+        } else {
+          tenders.push({ method: (r.paymentMode || "PAID").toUpperCase(), amount: nonWallet });
+        }
+      }
+      if (tenders.length > 0) {
+        const tSum = tenders.reduce((s, t) => s + t.amount, 0);
+        const delta = Math.round(row.billed) - tSum;
+        if (delta !== 0) tenders[tenders.length - 1].amount += delta;
+      }
+      const cgst = Math.round(row.tax / 2);
+      const sgst = Math.round(row.tax) - cgst;
+      const printedOk = await printBill({
+        tableId: r.tableId, floorLabel: r.floorLabel,
+        customerName: r.customerName, partySize: (r as any).partySize, staff: captainName,
+        items: printItems,
+        amounts: {
+          subtotal: row.subtotal, serviceCharge: row.serviceCharge,
+          cgst, sgst,
+          discount: row.discount, roundOff: 0, total: Math.round(row.billed),
+          discountPct: row.discountPct || 0,
+        },
+        paymentMethod: r.paymentMode ? r.paymentMode.toUpperCase() : "PAID",
+        tenders: tenders.length > 0 ? tenders : undefined,
+        billNumber, isDuplicate, tabletFloor: floor,
+      });
+      if (printedOk) {
+        await centeredAlert("🖨 SETTLED BILL SENT TO PRINTER", `${r.tableId || ""} · ₹${Math.round(row.billed)} · ${isDuplicate ? "DUPLICATE copy" : "Invoice " + billNumber}`, "success", true);
+      } else {
+        await centeredAlert("BILL MAY NOT HAVE PRINTED", "Check the printer and try again.", "error", true);
+      }
+    } catch (e: any) {
+      await centeredAlert("BILL MAY NOT HAVE PRINTED", e?.message || "Check the printer and try again.", "error", true);
+    } finally {
+      setTxPrintBusy("");
+    }
+  };
   const txOpenCount = txRows.filter((r) => !r.cleared).length;
   const txClearedCount = txRows.filter((r) => r.cleared).length;
   const txVoidedCount = txRows.filter((r) => r.isVoided).length;
@@ -8758,6 +8835,22 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 16, fontWeight: 900, color: "#23A094", marginTop: 4 }}>
                                 <span>✅ Paid{r.paymentMode ? ` · ${r.paymentMode}` : ""}</span><span>₹{Math.round(row.amountPaid)}</span>
                               </div>
+                            )}
+                            {/* 🆕 2026-07-15 — 🖨 PRINT SETTLED BILL: reprint the
+                                settled bill (same invoice number, DUPLICATE banner).
+                                Only for real settled customer bills — hidden for
+                                BILL DUE / OWNERS TAB / COMP / voided rows. */}
+                            {row.isPaid && !row.isBillDue && !row.isOwnerTab && !row.isComp && !row.isVoided && (
+                              <button
+                                onClick={() => printSettledBill(row)}
+                                disabled={txPrintBusy === r._docId}
+                                style={{ width: "100%", marginTop: 10, padding: "12px 8px", borderRadius: 8,
+                                  background: txPrintBusy === r._docId ? "#F4F4F0" : "#fff",
+                                  border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 900,
+                                  letterSpacing: 0.3, cursor: txPrintBusy === r._docId ? "wait" : "pointer",
+                                  opacity: txPrintBusy === r._docId ? 0.6 : 1, boxShadow: "2px 2px 0px #000" }}>
+                                {txPrintBusy === r._docId ? "Printing…" : "🖨 PRINT SETTLED BILL (DUPLICATE)"}
+                              </button>
                             )}
                           </div>
                         )}

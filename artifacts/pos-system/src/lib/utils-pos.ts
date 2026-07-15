@@ -152,9 +152,31 @@ export function addReservationTender(mix: TenderMix, r: {
 // morning (event closing time) and then expire.
 // HISTORY: next-day NOON → 3:00 AM (2026-06-15) → 2:00 AM (2026-07-09, event ends at 2 AM).
 // 2:00 AM IST = 8:30 PM UTC on the operational-night calendar day itself.
+// 🆕 2026-07-15 ONE-NIGHT EXTENSION (football match, owner request): the night
+// of 2026-07-15 runs until 4:00 AM IST instead of 2:00 AM (owner raised 3 → 4
+// by phone the same evening). Safe to remove after.
+const EXTENDED_NIGHT_HOURS: Record<string, number> = { "2026-07-15": 4 };
 export function getCoverExpiryFor(operationalNightStr: string): Date {
   const [y, m, d] = operationalNightStr.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d + 1, 2, 0, 0) - (5 * 60 + 30) * 60 * 1000);
+  const hour = EXTENDED_NIGHT_HOURS[operationalNightStr] ?? 2;
+  return new Date(Date.UTC(y, m - 1, d + 1, hour, 0, 0) - (5 * 60 + 30) * 60 * 1000);
+}
+
+// 🆕 2026-07-15 ONE-NIGHT EXTENSION companion: covers activated EARLIER tonight
+// were stamped with expiresAt = 2:00 AM (or 3:00 AM after the first extension)
+// IST 2026-07-16. Rather than rewriting Firestore docs, every expiry gate reads
+// the stamp through this lift: a stamp falling between midnight and 3:00 AM IST
+// on 2026-07-16 is treated as 4:00 AM (owner raised 3 → 4 by phone).
+// All other stamps pass through unchanged. Returns null for missing/bad input.
+export function effectiveExpiryMs(expiresAt: string | Date | undefined | null): number | null {
+  if (!expiresAt) return null;
+  const ms = new Date(expiresAt as any).getTime();
+  if (!Number.isFinite(ms)) return null;
+  const lo = Date.UTC(2026, 6, 15, 18, 30, 0);      // 2026-07-16 00:00 IST
+  const threeAm = Date.UTC(2026, 6, 15, 21, 30, 0); // 2026-07-16 03:00 IST
+  const fourAm = Date.UTC(2026, 6, 15, 22, 30, 0);  // 2026-07-16 04:00 IST
+  if (ms >= lo && ms <= threeAm) return fourAm;
+  return ms;
 }
 
 export function getCurrentHour(): number {

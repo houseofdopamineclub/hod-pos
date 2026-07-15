@@ -5,7 +5,7 @@ import {
 } from "firebase/firestore";
 import { db, authReady, storage } from "./firebase";
 import { ref as _storageRef, uploadString as _uploadString, getDownloadURL as _getDownloadURL } from "firebase/storage";
-import { getOperationalNightStr, getCoverExpiryFor } from "./utils-pos";
+import { getOperationalNightStr, getCoverExpiryFor, effectiveExpiryMs } from "./utils-pos";
 // 🆕 2026-05-26 v3.10 (Fix #1 Listener Scoping) — floor lookup for the scoped
 // reservations listener. getFloorFromTableId() returns null for off-map IDs;
 // the scoped subscriber MUST fail-open and keep those rows visible.
@@ -1884,6 +1884,24 @@ export async function getCoverByRef(ref: string): Promise<HodCover | null> {
   return { id: d.id, ...d.data() } as HodCover;
 }
 
+/** 🔒 2026-07-15 — SELF-HEAL for legacy secretless covers. hodclub.in rejects
+ *  `?wallet=` links without `&s=<walletSecret>`, but covers minted before
+ *  2026-07-09 have no `walletSecret` field. This helper resolves the secret
+ *  for a booking ref, minting + persisting one on the cover doc if missing.
+ *  Returns null when NO cover exists at all (caller must fail closed — never
+ *  send an unsigned link). Idempotent: an existing secret is never rotated. */
+export async function ensureCoverWalletSecret(bookingRef: string): Promise<string | null> {
+  if (!bookingRef) return null;
+  let cover = await getCoverForBooking(bookingRef);
+  if (!cover) cover = await getCoverByRef(bookingRef);
+  if (!cover || !(cover as any).id) return null;
+  const existing = (cover as any).walletSecret;
+  if (typeof existing === "string" && existing.length > 0) return existing;
+  const secret = generateWalletSecret();
+  await updateDoc(doc(db, COVERS_COL, (cover as any).id), { walletSecret: secret });
+  return secret;
+}
+
 /** Fetch all covers in an inclusive operational-night range (YYYY-MM-DD strings).
  *  Used by the Door Covers report page. Covers are indexed by `date` (operational
  *  night). Large ranges (1-3 months) can be thousands of reads — UI should warn.
@@ -1980,9 +1998,9 @@ export async function searchCovers(searchQuery: string, tonightDate?: string): P
     //   (b) tonightDate is provided AND cv.date doesn't match tonight's operational date.
     // Fallback (Khushi-style): if BOTH expiresAt AND date are missing, KEEP it
     // (legacy/walk-in cover with no date metadata — better to show than hide).
-    if (cv.expiresAt) {
-      const exp = new Date(cv.expiresAt).getTime();
-      if (Number.isFinite(exp) && exp < nowMs) return; // expired — past night
+    {
+      const exp = effectiveExpiryMs(cv.expiresAt); // 2026-07-15 one-night 3 AM lift
+      if (exp != null && exp < nowMs) return; // expired — past night
     }
     if (tonightDate && cv.date && cv.date !== tonightDate) return; // wrong night
     // 2026-05-15 — tighten stale-stub rule. If BOTH date AND expiresAt are
@@ -2187,9 +2205,9 @@ export async function activateCoverOrder(
     if (freshNewBal < 0) throw new Error(`Insufficient balance (₹${freshBal} available, ₹${walletDebit} needed)`);
     // Guard: reject any debit against a wallet that has already expired (previous night's cover).
     // Mirrors the same check in the captain-side redeemWalletForTable transaction.
-    if (fd.expiresAt) {
-      const exp = new Date(fd.expiresAt).getTime();
-      if (exp && exp < Date.now()) {
+    {
+      const exp = effectiveExpiryMs(fd.expiresAt); // 2026-07-15 one-night 3 AM lift
+      if (exp != null && exp < Date.now()) {
         throw new Error(`Wallet expired at ${new Date(exp).toLocaleString()} — cannot charge a previous night's cover`);
       }
     }
@@ -3406,9 +3424,9 @@ export async function redeemFromWalletAtTable(
     if (isTableBillSettled(resv)) throw new Error("Bill already settled — cannot redeem more");
     if (resv.status === "voided") throw new Error("Bill is voided — cannot redeem");
     // Loophole #5 — wallet expired
-    if (cover.expiresAt) {
-      const exp = new Date(cover.expiresAt).getTime();
-      if (exp && exp < Date.now()) {
+    {
+      const exp = effectiveExpiryMs(cover.expiresAt); // 2026-07-15 one-night 3 AM lift
+      if (exp != null && exp < Date.now()) {
         throw new Error(`Wallet expired at ${new Date(exp).toLocaleString()}`);
       }
     }

@@ -19,7 +19,7 @@ import {
 } from "@/lib/firestore-hod";
 import { db } from "@/lib/firebase";
 import { doc as fsDoc, getDoc as fsGetDoc, collection as fsCollection, query as fsQuery, where as fsWhere, limit as fsLimit, getDocs as fsGetDocs } from "firebase/firestore";
-import { getOperationalNightStr, zeroTenderMix, tenderMixTotal, addCoverTender, bucketTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
+import { getOperationalNightStr, effectiveExpiryMs, zeroTenderMix, tenderMixTotal, addCoverTender, bucketTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { centeredPinPrompt, centeredAlert, closeOnBackdrop, centeredBusy } from "@/lib/centered-ui";
 import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
@@ -678,7 +678,9 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   // "walkin_bar" (pure cash walk-ins with no pre-loaded balance) get COLLECT.
   const _cvSrc = String((cv as any).source || "").toLowerCase();
   const isWalkinCover = _cvSrc.indexOf("walkin") !== -1 && _cvSrc !== "walkin_door_cover_table";
-  const isExpired = cv.expiresAt ? new Date(cv.expiresAt).getTime() < Date.now() : false;
+  // 2026-07-15 one-night extension: read the stamp through effectiveExpiryMs.
+  const _effExp = effectiveExpiryMs(cv.expiresAt);
+  const isExpired = _effExp != null ? _effExp < Date.now() : false;
 
   // The customer wallet writes new orders into tabRounds[status='preparing'] (current flow).
   // Legacy aggregator flow used cv.pendingOrder. Surface BOTH so bartender always sees the order.
@@ -3715,7 +3717,7 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
       // Entry-only / "Pay at venue" guests show up with coverBalance:0 until
       // they recharge — bartender MUST be able to find them to top up. Only
       // expired wallets (past nights) are dropped.
-      setResults(covers.filter((c) => !c.expiresAt || new Date(c.expiresAt).getTime() >= Date.now()));
+      setResults(covers.filter((c) => { const e = effectiveExpiryMs(c.expiresAt); return e == null || e >= Date.now(); }));
       // Hide guest hits that already have a matching cover wallet (by ref)
       // to avoid showing the same person twice.
       const coverRefs = new Set(covers.map((c) => c.ref));

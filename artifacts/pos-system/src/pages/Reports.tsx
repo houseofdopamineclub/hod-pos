@@ -634,7 +634,11 @@ function buildWalletRow(c: HodCover & { id: string }, bookings: Map<string, HodB
     tableId: c.tableId || "",
     walletBillPrints: c.walletBillPrintCount || 0,
     lastBillAt: c.lastWalletBillPrintedAt || "",
-    entryFee: Number((linkedBooking as any)?.entryFee || 0),
+    // 🆕 2026-07-15 — fallback for legacy entry-only bookings that never had
+    // entryFee stamped: the whole booking total IS the entry fee (no cover ₹
+    // was loaded). Only for entry-only rows; cover/hybrid rows keep the stamp.
+    entryFee: Number((linkedBooking as any)?.entryFee || 0) ||
+      (source === "entry-only" ? Math.max(0, Number((linkedBooking as any)?.total || 0) - activated) : 0),
     ...latestBill,
   };
 }
@@ -1128,7 +1132,10 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
         loadedCash: 0, loadedCard: 0, loadedUpi: 0, loadedWallet: 0, loadedOther: 0, activationNote: "",
         paymentMethod: (b as any).paymentMethod || (b.paymentId ? "online" : ""),
         tableId: "", walletBillPrints: 0, lastBillAt: "",
-        entryFee: Number((b as any).entryFee || 0),
+        // 🆕 2026-07-15 — same legacy fallback as cover rows: entry-only synth
+        // rows without a stamped entryFee use the booking total.
+        entryFee: Number((b as any).entryFee || 0) ||
+          (cls.source === "entry-only" ? Math.max(0, Number((b as any).total || 0)) : 0),
         billTotal: 0, billSubtotal: 0, billDiscount: 0, billServiceCharge: 0, billTax: 0, billNumber: "",
       });
       if (refKey) seenRefs.add(refKey);
@@ -1234,16 +1241,21 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
       if (w.eventTitle && w.eventTitle.trim()) eventTitles.add(w.eventTitle.trim());
     }
     let guestlistCount = 0, activatedCount = 0, coverSales = 0, walkInCount = 0, onlineCount = 0;
+    // 🆕 2026-07-15 — ENTRY FEES ₹ tile: sum of non-redeemable entry fees on
+    // the visible rows (respects source/event filters, like the other tiles).
+    // Display-only — never feeds the Sales Report / GST numbers.
+    let entryFees = 0;
     for (const w of filteredWallets) {
       if (w.isGuestList) guestlistCount++;
       if (w.coverActivated > 0) activatedCount++;
       coverSales += w.coverActivated + w.topUpTotal;
+      entryFees += w.entryFee || 0;
       if (w.source === "walk-in") walkInCount++;
       if (w.source === "cover" || w.source === "entry-only" || w.source === "group-booking") onlineCount++;
     }
     return {
       events: Array.from(eventTitles),
-      guestlistCount, activatedCount, coverSales, walkInCount, onlineCount,
+      guestlistCount, activatedCount, coverSales, walkInCount, onlineCount, entryFees,
       totalCovers: filteredWallets.length,
     };
   }, [walletRows, filteredWallets]);
@@ -1603,6 +1615,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
             <Tile label="Online bookings" value={String(walletTotals.onlineCount)} color={GREEN} />
             <Tile label="Walk-in covers" value={String(walletTotals.walkInCount)} color={ORANGE} />
             <Tile label="Cover sales" value={`₹${walletTotals.coverSales.toLocaleString()}`} color={GOLD} />
+            <Tile label="🎫 Entry fees" value={`₹${walletTotals.entryFees.toLocaleString()}`} color="#3b82f6" />
           </div>
           {walletTotals.events.length > 0 && (
             <div style={{ marginBottom: 12, padding: "8px 12px", borderRadius: 8, background: "#fff", border: "2px solid #000", boxShadow: "2px 2px 0px #000", fontSize: 11, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>

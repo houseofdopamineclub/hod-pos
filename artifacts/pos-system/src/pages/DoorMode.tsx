@@ -16,7 +16,7 @@ import {
   createCorporateTableBooking,
   DEFAULT_BOOKING_AMENITIES, type BookingAmenity,
   AGGREGATOR_OPTIONS, getAggregatorDiscount, recordWalkInDiscountOverride,
-  logNotificationOutcome, subscribeToWalletScan,
+  logNotificationOutcome, subscribeToWalletScan, ensureCoverWalletSecret,
   searchBookingsAndAggregators, type CrossSourceBooking,
   type HodBooking, type HodGuestlistEntry, type HodTableReservation, type HodCover,
 } from "@/lib/firestore-hod";
@@ -30,6 +30,22 @@ function mkWalletUrl(ref: string, walletSecret?: string): string {
   const base = `https://hodclub.in/?wallet=${encodeURIComponent(ref)}`;
   return walletSecret ? `${base}&s=${encodeURIComponent(walletSecret)}` : base;
 }
+
+/** 🔒 2026-07-15 — FAIL-CLOSED signed-link resolver. hodclub.in REJECTS
+ *  `?wallet=` links without `&s=<secret>`, so an unsigned link is always a
+ *  dead link for the guest. This resolves the secret: use the one in hand,
+ *  else self-heal legacy secretless covers via ensureCoverWalletSecret
+ *  (mints + persists a secret on the cover doc). Returns null when no cover
+ *  exists / network fails — callers must BLOCK the send and tell staff,
+ *  never fall back to an unsigned URL. */
+async function resolveWalletSecret(ref: string, inHand?: string): Promise<string | null> {
+  if (inHand) return inHand;
+  if (!ref) return null;
+  try { return await ensureCoverWalletSecret(ref); } catch { return null; }
+}
+
+const WALLET_LINK_NOT_READY =
+  "⚠ WALLET LINK NOT READY\n\nThis guest's wallet has no secure link yet (no cover found or network error).\n\nDO NOT send an unsigned link — it will NOT open on hodclub.in.\n\nActivate the cover first (or retry on better network), then send again.";
 
 // L-A1 — Manager PIN gate for door-side aggregator booking creation when
 // the door agent applies a discount higher than the source's default by more
@@ -348,10 +364,15 @@ function CoverActivationModal({ booking, agentName, onClose }: { booking: HodBoo
     return () => { cancelled = true; };
   }, [booking.id, booking.ref]);
 
-  const sendWhatsApp = (cover: HodCover) => {
+  const sendWhatsApp = async (cover: HodCover) => {
     const phone = (booking.phone || "").replace(/\D/g, "").slice(-10);
     if (phone.length !== 10) return;
-    const link = mkWalletUrl(booking.ref || cover.id, cover.walletSecret);
+    // 🔒 2026-07-15 — fail-closed: self-heal legacy secretless covers, never
+    // send an unsigned link (hodclub.in rejects them).
+    const _ref = booking.ref || cover.id;
+    const _secret = await resolveWalletSecret(_ref, cover.walletSecret);
+    if (!_secret) { await centeredAlert("WALLET LINK NOT READY", WALLET_LINK_NOT_READY, "error", true); return; }
+    const link = mkWalletUrl(_ref, _secret);
     const msg = encodeURIComponent(
       `Hi ${booking.name || "there"}! 🥳\n\nYour HOD Cover Wallet of ₹${cover.coverActivated.toLocaleString("en-IN")} is now ACTIVE! 🎉\n\n💰 Wallet Balance: ₹${cover.coverActivated.toLocaleString("en-IN")}\n100% redeemable on Food & Drinks\n\n📲 Pre-order here:\n${link}\n\nHouse of Dopamine | Koramangala 🎵`
     );
@@ -2338,7 +2359,11 @@ async function sendBookingWhatsApp(
 ) {
   const phone = (b.phone || "").replace(/\D/g, "").slice(-10);
   const ref = b.ref || b.id;
-  const link = mkWalletUrl(ref, walletSecret);
+  // 🔒 2026-07-15 — fail-closed: self-heal legacy secretless covers, never
+  // send an unsigned link (hodclub.in rejects them → dead link for the guest).
+  const _secret = await resolveWalletSecret(ref, walletSecret);
+  if (!_secret) { alert(WALLET_LINK_NOT_READY); return; }
+  const link = mkWalletUrl(ref, _secret);
   const customerName = b.name || "Guest";
   // 🔴 2026-05-21 (Khushi) — category + paid-status aware template routing.
   // pickBookingTemplate picks one of the 7 approved templates (or returns
@@ -2388,7 +2413,10 @@ async function sendGuestlistWhatsApp(
   // links opened a blank home page. Fallback: use ref → id so legacy guestlist
   // entries (no ref field) still get a working URL.
   const glRef = (g as any).ref || g.id;
-  const link = mkWalletUrl(glRef, walletSecret);
+  // 🔒 2026-07-15 — fail-closed: guestlist wallet links must be signed too.
+  const _secret = await resolveWalletSecret(glRef, walletSecret);
+  if (!_secret) { alert(WALLET_LINK_NOT_READY); return; }
+  const link = mkWalletUrl(glRef, _secret);
   const customerName = g.name || "Guest";
   const eventTitle = g.eventTitle || "Tonight at H.O.D";
   const dateNice = formatBookingDateNice((g as any).date);
@@ -2933,9 +2961,14 @@ function BookingDetailModal({
             // guest's wallet QR without a manager present.
             const ok = await requireDoorManagerPin("Show the wallet QR to the guest.");
             if (!ok) return;
+            // 🔒 2026-07-15 — the QR must carry the SIGNED link (was a raw
+            // unsigned URL → dead link on scan). Fail-closed with self-heal.
+            const _qrRef = booking.ref || booking.id;
+            const _qrSecret = await resolveWalletSecret(_qrRef, modalCover?.walletSecret);
+            if (!_qrSecret) { await centeredAlert("WALLET LINK NOT READY", WALLET_LINK_NOT_READY, "error", true); return; }
             onShowQr({
-              bookingRef: booking.ref || booking.id,
-              walletUrl: `https://hodclub.in/?wallet=${encodeURIComponent(booking.ref || booking.id)}`,
+              bookingRef: _qrRef,
+              walletUrl: mkWalletUrl(_qrRef, _qrSecret),
               customerName: booking.name || "Guest",
               reason: "Show this QR — guest scans to open their wallet & menu instantly.",
             });
@@ -4421,7 +4454,16 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
     const phone = (r.phone || "").replace(/\D/g, "").slice(-10);
     const ref = r.bookingRef || "";
     const _cv = ref ? await getCoverByRef(ref).catch(() => null) : null;
-    const link = ref ? mkWalletUrl(ref, _cv?.walletSecret) : "https://hodclub.in";
+    // 🔒 2026-07-15 — fail-closed: a ?wallet= link without &s= is dead on
+    // hodclub.in. Self-heal legacy secretless covers; if there's a ref but no
+    // resolvable secret, BLOCK instead of sending a dead link. Table rows
+    // with no bookingRef at all keep the plain site link (no wallet exists).
+    let link = "https://hodclub.in";
+    if (ref) {
+      const _secret = await resolveWalletSecret(ref, _cv?.walletSecret);
+      if (!_secret) { await centeredAlert("WALLET LINK NOT READY", WALLET_LINK_NOT_READY, "error", true); return; }
+      link = mkWalletUrl(ref, _secret);
+    }
     const customerName = r.customerName || "Guest";
     const tableLabel = r.tableId || "your table";
     const floorLabel = r.floorLabel || "";
@@ -5203,7 +5245,11 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
                   onClick={async () => {
                     const refId = r.bookingRef || r._docId;
                     const _cv = refId ? await getCoverByRef(refId).catch(() => null) : null;
-                    const link = mkWalletUrl(refId, _cv?.walletSecret);
+                    // 🔒 2026-07-15 — fail-closed: never show a QR carrying an
+                    // unsigned (dead) wallet link. Self-heals legacy covers.
+                    const _secret = await resolveWalletSecret(refId, _cv?.walletSecret);
+                    if (!_secret) { await centeredAlert("WALLET LINK NOT READY", WALLET_LINK_NOT_READY, "error", true); return; }
+                    const link = mkWalletUrl(refId, _secret);
                     onShowQr({
                       bookingRef: refId,
                       walletUrl: link,
@@ -6632,51 +6678,9 @@ function QrPopup({ url, title, onClose }: { url: string; title: string; onClose:
   );
 }
 
-// Auto-fire WhatsApp confirmation right after the booking lands. Uses the
-// correct approved Meta template for each booking type so it's delivered
-// even if the customer hasn't pinged HOD in the last 24h. Fire-and-forget
-// — never blocks the UI; logs result to console for debugging.
-function _autoFireBookingWhatsApp(opts: {
-  ref: string; name: string; cleanPhone: string;
-  kind: WalkInKind; eventTitle: string;
-  tier: string; partySize: number; tableType: string;
-  total: number;
-}) {
-  const { ref, name, cleanPhone, kind, eventTitle, tier, partySize, total } = opts;
-  const link = `https://hodclub.in/?wallet=${encodeURIComponent(ref)}`;
-  // 🔴 2026-05-21 (Khushi) — route through the new category-aware template
-  // picker. Walk-ins are always pay-at-venue (cash collected at door) so
-  // paymentId stays empty → detectWaPaid returns paid:false → unpaid variants.
-  const synthetic: HodBooking = {
-    id: ref,
-    ref,
-    name,
-    phone: cleanPhone,
-    eventId: "",
-    eventTitle: eventTitle || "Tonight at H.O.D",
-    tier: kind === "cover" || kind === "guestlist" ? tier : "",
-    type: kind === "guestlist" ? (tier || "stag") : (tier as any),
-    total: Math.max(0, Math.round(Number(total) || 0)),
-    guests: partySize,
-    date: TODAY_STR(),
-    paymentId: "",
-    _isGuestList: kind === "guestlist",
-    ...(kind === "group"     ? { entryType: "group",     partySize, bookMode: "group" } : {}),
-    ...(kind === "onlyentry" ? { entryType: "entryonly", qty: 1 } : {}),
-  } as any;
-  const tpl = pickBookingTemplate(synthetic, link);
-  const fallbackText = buildBookingWhatsAppText(synthetic, link);
-  sendWhatsAppViaMeta({
-    phone: cleanPhone,
-    template: tpl ? { name: tpl.name, params: tpl.params } : undefined,
-    fallbackText,
-  }).then((res) => {
-    console.log("[door][auto-wa]", tpl?.name || "(text-only)", res.ok ? `✓ via ${res.via}` : `✗ ${res.error}`);
-    if (ref && res.ok) logNotificationOutcome(ref, res.via === "template"
-      ? { status: "sent_template", recipient: cleanPhone }
-      : { status: "sent_text", recipient: cleanPhone });
-  }).catch((e) => console.warn("[door][auto-wa] error", e));
-}
+// 🗑 2026-07-15 — deleted dead `_autoFireBookingWhatsApp` (no callers since the
+// unified walk-in modal took over auto-fire; it also built an UNSIGNED wallet
+// link which hodclub.in now rejects).
 
 type WalkInPayMethod = "cash" | "upi" | "card" | "split";
 
@@ -7017,7 +7021,18 @@ function UnifiedWalkInModal({
         }
       }
 
-      setDone({ ref: savedRef, phone: waPhone, isCover: kind === "cover" || (kind === "onlyentry" && walletAmount > 0), total, coverAmount: walletAmount, walletSecret: verify?.walletSecret });
+      // 🔒 2026-07-15 — SELF-HEAL: the "already activated" reuse path can hand
+      // back a legacy pre-2026-07-09 cover doc with NO walletSecret → every
+      // outbound link would be unsigned (hodclub.in rejects those). Backfill a
+      // secret on the cover doc now; if it still can't be resolved (network),
+      // we FAIL CLOSED below: no WhatsApp / QR with a dead link, clear message.
+      let liveSecret: string | undefined = verify?.walletSecret;
+      if (kind !== "guestlist" && !liveSecret) {
+        try { liveSecret = (await ensureCoverWalletSecret(savedRef)) || undefined; }
+        catch (shErr) { console.warn("[door][secret-selfheal] failed", shErr); }
+      }
+
+      setDone({ ref: savedRef, phone: waPhone, isCover: kind === "cover" || (kind === "onlyentry" && walletAmount > 0), total, coverAmount: walletAmount, walletSecret: liveSecret });
       setActionMsg(kind === "guestlist"
         ? `✅ GUEST LIST CONFIRMED · ENTRY LOGGED (no wallet · no WhatsApp)${linkMsg}`
         : kind === "onlyentry"
@@ -7032,7 +7047,10 @@ function UnifiedWalkInModal({
       // window — so the QR is the reliable handoff).
       // 🔒 2026-07-09 — use walletSecret from the verified cover doc so every
       // outbound link (WhatsApp, email, QR modal) carries the secret token.
-      const walletUrl = mkWalletUrl(savedRef, verify?.walletSecret);
+      // 🔒 2026-07-15 — `liveSecret` (self-healed above); when it's STILL
+      // missing for a non-guestlist walk-in the link is dead → fail closed.
+      const walletUrl = mkWalletUrl(savedRef, liveSecret);
+      const linkIsSigned = kind === "guestlist" || !!liveSecret;
 
       // 🆕 2026-06-02 (Khushi) — EMAIL the confirmation. Previously the door
       // walk-in flow ONLY sent WhatsApp; the email Cloud Function was never
@@ -7043,7 +7061,12 @@ function UnifiedWalkInModal({
       if (!emailAddr) {
         setEmailStatus("No email entered");
       }
-      if (emailAddr) {
+      // 🔒 2026-07-15 — fail-closed: same gate as WhatsApp/QR. An email carrying
+      // an unsigned ?wallet= link is a dead link on hodclub.in — don't send it.
+      if (emailAddr && !linkIsSigned) {
+        setEmailStatus("Not sent — wallet link not ready (retry from ✉️ SEND VIA EMAIL)");
+      }
+      if (emailAddr && linkIsSigned) {
         setEmailStatus(`Sending to ${emailAddr}…`);
         try {
           const totalStr = total > 0 ? `₹${total.toLocaleString("en-IN")} Paid` : "FREE";
@@ -7130,7 +7153,13 @@ function UnifiedWalkInModal({
       // 🆕 2026-07-05 (Khushi) — GUESTLIST = ENTRY LOG ONLY: no auto WhatsApp
       // for walk-in guest-list entries (and no QR auto-pop — there's no wallet
       // to hand over). Paid/entry walk-ins keep the auto-fire unchanged.
-      if (kind !== "guestlist") {
+      if (kind !== "guestlist" && !linkIsSigned) {
+        // 🔒 2026-07-15 — FAIL CLOSED: no secret → the link is dead on
+        // hodclub.in. Don't WhatsApp it, don't pop a dead QR. Wallet still
+        // works at the bar by phone/ref lookup.
+        setActionMsg((m) => `${m} · ⚠ WALLET LINK NOT READY (network) — NO WHATSAPP SENT. Guest's wallet still works at the bar by phone number. Use 📲 RESEND WALLET after network is back.`);
+        logNotificationOutcome(savedRef, { status: "qr_shown", reason: "wallet_secret_unresolved" });
+      } else if (kind !== "guestlist") {
         try {
           const waRes = await sendWhatsAppViaMeta({
             phone: waPhone,
@@ -7145,13 +7174,14 @@ function UnifiedWalkInModal({
           } else {
             // 🛟 SMART FALLBACK — auto-pop the QR so the door girl always has a
             // working way to hand over the wallet.
-            setActionMsg((m) => `${m} · ⚠ WHATSAPP NOT CONFIRMED — SHOW THIS QR`);
+            // 🆕 2026-07-15 — clearer message: say WHY + list ALL fallbacks.
+            setActionMsg((m) => `${m} · ⚠ WHATSAPP DID NOT SEND (${(waRes as any).error || "Meta rejected the message"}). Guest scans the QR on screen — or use 📲 SEND VIA WHATSAPP (THIS DEVICE) or ✉️ SEND VIA EMAIL below.`);
             setShowQrModal({ url: walletUrl, title: "📷 SCAN WALLET" });
             logNotificationOutcome(savedRef, { status: "qr_shown", reason: "wa_failed", code: (waRes as any).code || "" });
           }
         } catch (waErr: any) {
           console.warn("[door][auto-wa] error", waErr);
-          setActionMsg((m) => `${m} · ⚠ WHATSAPP FAILED — SHOW THIS QR`);
+          setActionMsg((m) => `${m} · ⚠ WHATSAPP FAILED (network error). Guest scans the QR on screen — or use 📲 SEND VIA WHATSAPP (THIS DEVICE) or ✉️ SEND VIA EMAIL below.`);
           setShowQrModal({ url: walletUrl, title: "📷 SCAN WALLET" });
         }
       }
@@ -7198,6 +7228,16 @@ function UnifiedWalkInModal({
     // WHATSAPP (THIS DEVICE) all carry the same secured link as the auto-fire.
     const walletUrl = mkWalletUrl(done.ref, done.walletSecret);
 
+    // 🔒 2026-07-15 — last-chance signed-link resolver for the done-screen
+    // buttons. If the auto-flow couldn't mint/read the secret (network blip),
+    // each button retries here; still unresolved → fail closed (no dead link).
+    const resolveDoneUrl = async (): Promise<string | null> => {
+      const s = await resolveWalletSecret(done.ref, done.walletSecret);
+      if (!s) return null;
+      if (!done.walletSecret) setDone((d) => (d ? { ...d, walletSecret: s } : d));
+      return mkWalletUrl(done.ref, s);
+    };
+
     // 📲 RESEND WALLET — fallback in case the auto-fire WhatsApp didn't
     // land (Meta rate limit / customer blocked etc). Re-uses the SAME
     // approved template the auto-fire used — guarantees same message.
@@ -7223,6 +7263,9 @@ function UnifiedWalkInModal({
           });
         } catch (e) { console.warn("[door][sendMenu] cover ensure failed (continuing)", e); }
       }
+      // 🔒 2026-07-15 — fail-closed: never resend an unsigned link.
+      const signedUrl = await resolveDoneUrl();
+      if (!signedUrl) { setActionMsg("⚠ WALLET LINK NOT READY (network) — nothing sent. Retry when network is back; wallet still works at the bar by phone number."); return; }
       // 🔴 2026-05-21 (Khushi) — route through pickBookingTemplate so the
       // RESEND uses the SAME approved template the auto-fire used. Walk-in
       // bookings (paymentId="") → unpaid variants per detectWaPaid.
@@ -7245,15 +7288,15 @@ function UnifiedWalkInModal({
         isWalkIn: true,
         _isGuestList: kind === "guestlist",
       } as any;
-      const tpl = pickBookingTemplate(synthetic, walletUrl);
-      const fallbackText = buildBookingWhatsAppText(synthetic, walletUrl);
+      const tpl = pickBookingTemplate(synthetic, signedUrl);
+      const fallbackText = buildBookingWhatsAppText(synthetic, signedUrl);
       const r = await sendWhatsAppViaMeta({
         phone: done.phone,
         template: tpl ? { name: tpl.name, params: tpl.params } : undefined,
         fallbackText,
       });
       if (r.ok) setActionMsg(`✅ Wallet link re-sent on WhatsApp (${r.via})`);
-      else { setActionMsg("⚠ WhatsApp failed — showing QR fallback"); setShowQrModal({ url: walletUrl, title: "📷 SCAN WALLET" }); }
+      else { setActionMsg("⚠ WhatsApp failed — showing QR fallback"); setShowQrModal({ url: signedUrl, title: "📷 SCAN WALLET" }); }
     };
 
     // 📷 SHOW QR — instant offline path. Customer scans the WALLET URL
@@ -7267,7 +7310,10 @@ function UnifiedWalkInModal({
         if (!ok) return;
         setQrRevealed(true);
       }
-      setShowQrModal({ url: walletUrl, title: "📷 SCAN WALLET" });
+      // 🔒 2026-07-15 — fail-closed: never show a QR with an unsigned link.
+      const signedUrl = await resolveDoneUrl();
+      if (!signedUrl) { setActionMsg("⚠ WALLET LINK NOT READY (network) — QR not shown. Retry when network is back; wallet still works at the bar by phone number."); return; }
+      setShowQrModal({ url: signedUrl, title: "📷 SCAN WALLET" });
     };
 
     // 🆕 2026-07-04 (Khushi) — 📲 SEND VIA WHATSAPP (THIS DEVICE): when the auto
@@ -7275,7 +7321,11 @@ function UnifiedWalkInModal({
     // door phone's OWN WhatsApp (SIM) with the guest's number + the SAME wallet
     // message pre-filled, then hit SEND. Bypasses the Cloud API + 24h window
     // entirely. Fail-open: no valid phone → tell staff to use SHOW QR instead.
-    const sendViaDevice = () => {
+    const sendViaDevice = async () => {
+      // 🔒 2026-07-15 — fail-closed: never hand the device WhatsApp an
+      // unsigned link either.
+      const signedUrl = await resolveDoneUrl();
+      if (!signedUrl) { setActionMsg("⚠ WALLET LINK NOT READY (network) — nothing sent. Retry when network is back; wallet still works at the bar by phone number."); return; }
       const synthetic: HodBooking = {
         id: done.ref,
         ref: done.ref,
@@ -7292,11 +7342,62 @@ function UnifiedWalkInModal({
         isWalkIn: true,
         _isGuestList: kind === "guestlist",
       } as any;
-      const text = buildBookingWhatsAppText(synthetic, walletUrl);
+      const text = buildBookingWhatsAppText(synthetic, signedUrl);
       const ok = openWhatsAppOnDevice(done.phone, text);
       setActionMsg(ok
         ? "📲 Opening WhatsApp on THIS device — confirm the guest chat and tap SEND."
         : "⚠ No valid phone on file — use 📷 SHOW QR instead.");
+    };
+
+    // 🆕 2026-07-15 — ✉️ SEND VIA EMAIL: manual email fallback when WhatsApp
+    // won't deliver. Same sendBookingEmail Cloud Function + payload shape as
+    // the auto-fire email in submit(). Prompts for an address if none was
+    // typed. NOTE: the CF's CORS allowlist covers the production POS origin —
+    // from the dev sandbox the send may fail (CORS), that's expected.
+    const sendViaEmail = async () => {
+      const signedUrl = await resolveDoneUrl();
+      if (!signedUrl) { setActionMsg("⚠ WALLET LINK NOT READY (network) — email not sent. Retry when network is back."); return; }
+      let addr = email.trim();
+      if (!addr) {
+        addr = (window.prompt("Guest's email address:") || "").trim();
+        if (!addr) return;
+        if (!/^\S+@\S+\.\S+$/.test(addr)) { setActionMsg("⚠ That doesn't look like an email address — nothing sent."); return; }
+        setEmail(addr);
+      }
+      setActionMsg(`✉️ Sending email to ${addr}…`);
+      try {
+        const totalStr = (done.total || 0) > 0 ? `₹${(done.total || 0).toLocaleString("en-IN")} Paid` : "FREE";
+        const r = await fetch(EMAIL_CF_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to_email:     addr,
+            to_name:      name.trim() || "Guest",
+            ref:          done.ref,
+            event_title:  eventTitle || "Tonight at H.O.D",
+            event_date:   TODAY_STR(),
+            event_time:   "",
+            event_venue:  "Koramangala 7th Block, Bengaluru",
+            entry_type:   done.isCover
+              ? `Cover Wallet ₹${(done.coverAmount || 0).toLocaleString("en-IN")} (Redeemable on F&B)`
+              : `Entry · ₹${(done.total || 0).toLocaleString("en-IN")}`,
+            qty:          guests || 1,
+            total:        totalStr,
+            phone:        done.phone,
+            club_name:    "HOD — House of Dopamine",
+            club_phone:   "+91 96864 44906",
+            club_address: "Koramangala 7th Block, Bengaluru",
+            wallet_link:  signedUrl,
+            qr_url:       `https://hodclub.in/?verify=${encodeURIComponent(done.ref)}`,
+          }),
+        });
+        if (r.ok) { setActionMsg(`✅ Email sent to ${addr}`); setEmailStatus(`Sent to ${addr}`); }
+        else { setActionMsg(`⚠ Email failed (HTTP ${r.status}) — use 📷 SHOW QR instead.`); setEmailStatus("Email failed — show QR"); }
+      } catch (e) {
+        console.warn("[door][sendViaEmail] error", e);
+        setActionMsg("⚠ Email failed (network/CORS) — use 📷 SHOW QR instead.");
+        setEmailStatus("Email failed — show QR");
+      }
     };
 
     // 🆕 2026-06-02 (Khushi) — the wallet is ALREADY created + activated in
@@ -7368,7 +7469,7 @@ function UnifiedWalkInModal({
                     </div>
                   ) : (
                   <div style={{ textAlign: "center", marginBottom: 14 }}>
-                    {qrRevealed ? (
+                    {qrRevealed && done.walletSecret ? (
                       <>
                         <div style={{ fontSize: 11, fontWeight: 800, color: "#6B6B6B", letterSpacing: 1, marginBottom: 6 }}>SHOW THIS QR TO THE GUEST (WALLET)</div>
                         <div style={{ background: "#fff", padding: 10, borderRadius: 6, border: "2px solid #000", display: "inline-block" }}>
@@ -7380,7 +7481,13 @@ function UnifiedWalkInModal({
                       <button
                         onClick={async () => {
                           const ok = await requireDoorManagerPin("Show the wallet QR to the guest.");
-                          if (ok) setQrRevealed(true);
+                          if (!ok) return;
+                          // 🔒 2026-07-15 — fail-closed: resolve (and self-heal)
+                          // the signed link BEFORE revealing the QR. Unresolved →
+                          // block, never render an unsigned dead-link QR.
+                          const u = await resolveDoneUrl();
+                          if (!u) { setActionMsg("⚠ WALLET LINK NOT READY (network) — QR not shown. Retry when network is back; wallet still works at the bar by phone number."); return; }
+                          setQrRevealed(true);
                         }}
                         style={{ width: "100%", padding: "16px 16px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 800, letterSpacing: .5, cursor: "pointer" }}>
                         🔒 SHOW SCANNER
@@ -7406,6 +7513,9 @@ function UnifiedWalkInModal({
               )}
               {kind !== "guestlist" && (
                 <button onClick={sendViaDevice} style={{ ..._actionBtn("#25D366"), gridColumn: "1 / span 2" }}>📲 SEND VIA WHATSAPP (THIS DEVICE)</button>
+              )}
+              {kind !== "guestlist" && (
+                <button onClick={sendViaEmail} style={{ ..._actionBtn("#90CAF9"), gridColumn: "1 / span 2" }}>✉️ SEND VIA EMAIL</button>
               )}
               <button onClick={resetForNext} style={{ ..._actionBtn("#FF90E8"), gridColumn: "1 / span 2" }}>+ NEXT WALK-IN</button>
             </div>
