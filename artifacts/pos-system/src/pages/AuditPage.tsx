@@ -10,6 +10,10 @@ import { getOperationalNightStr } from "@/lib/utils-pos";
 import { collection, query, where, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { fetchNcForRange, type BillDueDoc } from "@/lib/bill-due";
+import {
+  prettyPayMode, BILL_MODE_COLS, gstNightStartMsOf, gstBreakup,
+  buildCoverPayMap, buildGstInvoices, makeFillModeAmts, summarizeGstInvoices,
+} from "@/lib/gst-engine";
 import { closeOnBackdrop } from "@/lib/centered-ui";
 
 const GOLD = "#C9A84C";
@@ -18,18 +22,21 @@ const AMBER = "#F59E0B";
 const BLUE = "#2563EB";
 const PURPLE = "#A855F7";
 
-/** Operational-night start (07:00 IST). A club night runs past midnight, so
- *  "today" = since 7 AM IST, NOT calendar midnight (a 1 AM bill still belongs to
- *  the night that opened the evening before). 07:00 IST = 01:30 UTC. Computed via
- *  UTC fields so it is correct no matter what timezone the viewer's device is in. */
+/** Operational-night start (12:00 PM noon IST). A club night runs past midnight,
+ *  so "today" = since NOON IST, NOT calendar midnight (a 1 AM bill still belongs
+ *  to the night that opened the evening before). 2026-07-16 (owner): aligned from
+ *  7 AM → NOON so the GST report night matches the Door reports night
+ *  (getOperationalNightStr, noon-to-noon) EXACTLY — same window, same rupees.
+ *  12:00 IST = 06:30 UTC. Computed via UTC fields so it is correct no matter
+ *  what timezone the viewer's device is in. */
 function operationalNightStartMs(): number {
   const istNow = new Date(Date.now() + 5.5 * 3600_000); // UTC fields now read as IST wall-clock
   let y = istNow.getUTCFullYear(), m = istNow.getUTCMonth(), d = istNow.getUTCDate();
-  if (istNow.getUTCHours() < 7) {                        // before 7 AM IST → still the previous night
+  if (istNow.getUTCHours() < 12) {                       // before NOON IST → still the previous night
     const prev = new Date(Date.UTC(y, m, d) - 86400_000);
     y = prev.getUTCFullYear(); m = prev.getUTCMonth(); d = prev.getUTCDate();
   }
-  return Date.UTC(y, m, d, 1, 30, 0, 0);                 // 07:00 IST == 01:30 UTC
+  return Date.UTC(y, m, d, 6, 30, 0, 0);                 // 12:00 IST == 06:30 UTC
 }
 
 type AuditEvent =
@@ -68,50 +75,8 @@ function auditSearchText(ev: AuditEvent): string {
   return parts.filter(Boolean).join(" ").toLowerCase();
 }
 
-/** Map a raw payment-method token to a human label. Combined modes like
- *  "wallet+upi" are split on "+" and each part rendered separately. */
-const prettyPayMode = (raw: string | undefined): string => {
-  const s = (raw || "").trim().toLowerCase();
-  if (!s) return "";
-  const one = (t0: string): string => {
-    const t = t0.replace(/^split:/, "").trim();
-    if (!t) return "";
-    if (t.includes("swiggy")) return "Swiggy";
-    if (t.includes("zomato") || t.includes("district")) return "Zomato";
-    if (t.includes("eazy")) return "EazyDiner";
-    if (t.includes("magic")) return "Magicpin";
-    if (t === "cash") return "Cash";
-    if (t === "card") return "Card";
-    if (t === "upi") return "UPI";
-    if (t === "wallet" || t === "prepaid") return "Wallet (prepaid)";
-    if (t === "aggregator") return "Aggregator";
-    if (t === "complimentary" || t === "comp") return "Complimentary";
-    if (t === "waived") return "Waived";
-    if (t.includes("due") || t.includes("salary")) return "Bill Due";
-    if (t === "online") return "Online";
-    if (t === "other") return "Other";
-    return t.charAt(0).toUpperCase() + t.slice(1);
-  };
-  const parts = s.split("+").map(one).filter(Boolean);
-  return parts.length ? parts.join(" + ") : "Unspecified";
-};
-
-/** Per-mode column keys for the CSV invoice register. */
-const BILL_MODE_COLS = ["Cash", "Card", "UPI", "Prepaid", "Swiggy", "Zomato", "EazyDiner", "Magicpin", "Bill Due"] as const;
-type BillModeCol = typeof BILL_MODE_COLS[number];
-const singleModeCol = (raw: string): BillModeCol | null => {
-  const m = (raw || "").toLowerCase().replace(/^split:/, "").trim();
-  if (m === "cash") return "Cash";
-  if (m === "card") return "Card";
-  if (m === "upi" || m === "online" || m.includes("razorpay")) return "UPI";
-  if (m === "wallet" || m === "prepaid") return "Prepaid";
-  if (m.includes("swiggy")) return "Swiggy";
-  if (m.includes("zomato") || m.includes("district")) return "Zomato";
-  if (m.includes("eazy")) return "EazyDiner";
-  if (m.includes("magic")) return "Magicpin";
-  if (m.includes("due") || m.includes("salary")) return "Bill Due";
-  return null;
-};
+// prettyPayMode / BILL_MODE_COLS / singleModeCol now live in @/lib/gst-engine
+// (extracted 2026-07-16 so Venue Sales shows the same numbers — same behaviour).
 
 export default function AuditPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [events, setEvents] = useState<AuditEvent[]>([]);
@@ -238,11 +203,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // 🛡 2026-07-09 — posKOTs may contain TWO entries for the same bill when
       // the NC-comp settle fires a second printBill() call (initial print + the
       // ₹0 NC receipt). De-dup by base bill ref + tableId + operational night
-      // (7AM IST boundary), keeping the LATEST entry and carrying over any
+      // (NOON IST boundary), keeping the LATEST entry and carrying over any
       // NC/comp paymentMethod so the Bill tab filter can exclude it correctly.
       const _brf = (bn: string) => bn.replace(/-\d+$/, "");
       const _opn = (at: string) =>
-        new Date(new Date(at).getTime() - 7 * 3600_000)
+        new Date(new Date(at).getTime() - 12 * 3600_000)
           .toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
       type RBill = typeof bills[number];
       const _byRef = new Map<string, RBill>();
@@ -286,7 +251,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     setPastLoading(false);
   };
 
-  // 🌙 Tonight tab = events since 7 AM IST. Past-loaded bills (extraEvents) are
+  // 🌙 Tonight tab = events since NOON IST. Past-loaded bills (extraEvents) are
   // shown below tonight when a search term is active — no time gate so any bill
   // number from any date can be found here without downloading a CSV.
   const nightStart = operationalNightStartMs();
@@ -372,14 +337,15 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   //    the exact range from the permanent posKOTs cloud log (a real read, only on
   //    tap — never a listener). Every row carries its own IST Date + Time so the
   //    owner can sort/filter by any single day in Excel. ──
-  // 07:00 IST (operational-night start) on the morning of YYYY-MM-DD = 01:30 UTC.
-  const nightStartMsOf = (ymd: string) => Date.parse(`${ymd}T01:30:00Z`);
+  // 12:00 PM noon IST (operational-night start — same boundary as Door reports /
+  // getOperationalNightStr) on YYYY-MM-DD = 06:30 UTC. Aligned 2026-07-16.
+  const nightStartMsOf = gstNightStartMsOf;
 
   const downloadCsv = async () => {
     if (downloading) return;
     const start = nightStartMsOf(dlFrom);
-    // End = last millisecond BEFORE 07:00 IST the morning after `to`, so a print at
-    // exactly the next night's 7 AM is NOT pulled into this night (exclusive boundary).
+    // End = last millisecond BEFORE NOON IST the day after `to`, so a print at
+    // exactly the next night's noon is NOT pulled into this night (exclusive boundary).
     const end = nightStartMsOf(dlTo) + 86_400_000 - 1;
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
       alert("Please pick a valid date range — 'To' must be on or after 'From'."); return;
@@ -407,61 +373,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // residual to the direct tenders recorded on the cover (by method). FAIL-OPEN:
       // any fetch error or missing cover → old inference, byte-identical output.
       // Grand totals / GST / taxable are untouched — only the mode-column split.
-      type CoverPayInfo = { barWalletSpend: number; directByMethod: Record<string, number> };
-      const coverPayByRef = new Map<string, CoverPayInfo>();
-      try {
-        const csnap = await getDocs(query(
-          collection(db, "covers"),
-          where("date", ">=", dlFrom), where("date", "<=", dlTo),
-        ));
-        csnap.forEach((doc) => {
-          const c = doc.data() as Record<string, unknown>;
-          const ref = String(c.ref || "").toUpperCase();
-          if (!/^HODENT/.test(ref)) return;
-          const txs = Array.isArray(c.transactions) ? (c.transactions as Array<Record<string, unknown>>) : [];
-          let tableRedeemed = 0;
-          let directVoided = 0;
-          const directByMethod: Record<string, number> = {};
-          for (const t of txs) {
-            const ty = String(t?.type || "");
-            const amt = Number(t?.amount) || 0;
-            if (ty === "table-redemption") tableRedeemed += amt;
-            else if (ty === "table-redemption-undo") tableRedeemed = Math.max(0, tableRedeemed - amt);
-            else if (ty === "void-direct-refund") directVoided += amt;
-            else if (ty === "split_direct") {
-              const sp = (t?.split || {}) as Record<string, unknown>;
-              for (const meth of ["cash", "upi", "card"]) {
-                const v = Number(sp[meth]) || 0;
-                if (v > 0) directByMethod[meth] = (directByMethod[meth] || 0) + v;
-              }
-            } else {
-              const m = ty.match(/^(cash|upi|card)_direct$/);
-              if (m) directByMethod[m[1]] = (directByMethod[m[1]] || 0) + amt;
-            }
-          }
-          // Voided direct payments were physically handed back — net them out
-          // proportionally across methods (the void tx carries no method split).
-          if (directVoided > 0) {
-            const dTot = Object.values(directByMethod).reduce((s, v) => s + v, 0);
-            if (dTot > 0) {
-              const factor = Math.max(0, dTot - directVoided) / dTot;
-              for (const k of Object.keys(directByMethod)) {
-                directByMethod[k] = Math.round(directByMethod[k] * factor * 100) / 100;
-              }
-            }
-          }
-          const used = Number(c.coverUsed) ||
-            Math.max(0, (Number(c.coverActivated) || 0) - (Number(c.coverBalance) || 0));
-          const prev = coverPayByRef.get(ref) || { barWalletSpend: 0, directByMethod: {} };
-          prev.barWalletSpend += Math.max(0, used - tableRedeemed);
-          for (const [k, v] of Object.entries(directByMethod)) {
-            prev.directByMethod[k] = (prev.directByMethod[k] || 0) + v;
-          }
-          coverPayByRef.set(ref, prev);
-        });
-      } catch {
-        // fail-open — inference proceeds uncapped exactly as before
-      }
+      const coverPayByRef = await buildCoverPayMap(dlFrom, dlTo);
       const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
       const row = (cells: unknown[]) => cells.map(esc).join(",");
       const r2 = (n: number) => Math.round(n * 100) / 100; // 2-decimal rupees
@@ -471,196 +383,15 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         const time = d.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour12: false });
         return [date, time];
       };
-      // GST back-calculation — must mirror the bill engine (computeHodBreakdown):
-      //   gstBase = (food + non-alcoholic) + serviceCharge   ← alcohol is EXEMPT,
-      //   but service charge IS taxed. GST = gstBase × 5% (CGST 2.5 + SGST 2.5).
-      // So the value GST was actually charged on = (CGST+SGST)/5% = gstBase, and
-      // that is the legal "Taxable Value @5%" for GSTR (it already includes SC).
-      // The alcohol/exempt supply = net item value − the taxable food/soft items
-      //   = (subtotal − discount) − (gstBase − serviceCharge).
-      // These columns reconcile exactly:
-      //   Taxable@5% + Exempt + CGST + SGST + RoundOff = Invoice Total.
-      const gstBreakup = (b: { subtotal: number; discount: number; serviceCharge: number; cgst: number; sgst: number }) => {
-        const gst = (b.cgst || 0) + (b.sgst || 0);
-        const taxableValue = gst > 0 ? r2(gst / 0.05) : 0;          // = gstBase (incl. SC)
-        const net = Math.max(0, (b.subtotal || 0) - (b.discount || 0));
-        const taxableItemsExclSc = Math.max(0, taxableValue - (b.serviceCharge || 0));
-        const exempt = Math.max(0, r2(net - taxableItemsExclSc));   // alcohol / non-GST supply
-        return { gst, taxableValue, exempt };
-      };
+      // gstBreakup imported from @/lib/gst-engine (verbatim extraction).
 
-      // De-duplicate reprints: a bill ref prints "REF-1" (original) and "REF-2"
-      // (reprint, often after a discount). For GST the FINAL print of each ref is
-      // the real invoice. Group by ref base (strip trailing -N) + table + the
-      // operational night (7AM IST) so reprints (seconds apart, same club night,
-      // even across midnight) merge but two genuine bills that ever share a base
-      // ref on different nights/tables never collapse.
-      // Keep the latest print as the invoice; earlier prints are excluded reprints.
-      const baseRef = (bn: string) => bn.replace(/-\d+$/, "");
-      // Operational-night string (7AM IST boundary) for a given epoch-ms — same
-      // rule as getOperationalNightStr() but for an arbitrary bill time, so a
-      // reprint at 23:59 and 00:05 of the SAME club night share a key and merge.
-      const opNight = (at: string) =>
-        new Date(new Date(at).getTime() - 7 * 60 * 60 * 1000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-      const finalByRef = new Map<string, typeof bills[number]>();
-      for (const b of bills) {
-        const night = opNight(b.at);
-        const key = b.billNumber ? `${baseRef(b.billNumber)}|${b.tableId}|${night}` : `__${b.tableId}__${b.at}`;
-        const ex = finalByRef.get(key);
-        if (!ex || b.at > ex.at) {
-          // 🛡 2026-07-09 — preserve the settled entry's paymentMethod on duplicate
-          // reprints. When a different captain reprints an already-settled bill, the
-          // BillView initialises paymentMethod to "cash" (the UI default), so the
-          // reprint posKOT lands with paymentMethod="cash" even if the original was
-          // settled as "OWNER — OWED" / "NC COMP" / etc.  Taking the later entry
-          // verbatim would overwrite the real settlement method and let the bill slip
-          // through the isNcExclude check into the GST register.
-          // Rule: if the new entry is a duplicate-flagged print AND the prior entry
-          // carries a paymentMethod, keep the prior paymentMethod (settlement is
-          // immutable after the fact; only the paper copy is re-issued).
-          const inheritedPm = (b.isDuplicate && ex?.paymentMethod && !b.paymentMethod)
-            ? ex.paymentMethod
-            : b.paymentMethod;
-          finalByRef.set(key, { ...b, paymentMethod: inheritedPm });
-        }
-      }
-
-      // ── SECONDARY PASS: remove NC/comp/owners/ladies from GST register ──────
-      // These bills must NOT appear in the Tax Invoice Register — nothing was
-      // collected, no GST is due. They go to the NC Register (Section 4).
-      //
-      // Step 1: when a captain settles as NC comp AFTER already printing a
-      //   numbered preview bill, a fire-and-forget printBill fires WITHOUT a bill
-      //   number. The original preview (with the number, paymentMethod null) and
-      //   the ₹0 NC comp receipt are both in posKOTs. Delete both.
-      // Step 2: filter out any remaining NC/comp/ladies/owners by payment method
-      //   (bar-mode NC comp, NC ladies, owners — these are standalone posKOTs
-      //   records with no prior numbered print to match against).
-      const isNcCompReceipt = (pm: string, total: number) =>
-        total === 0 &&
-        ((pm || "").toLowerCase().replace(/[\s_]/g, "").includes("nc") ||
-         (pm || "").toLowerCase().includes("comp") ||
-         (pm || "").toLowerCase() === "waived" ||
-         (pm || "").toLowerCase().includes("complimentary"));
-
-      for (const b of bills) {
-        if (b.billNumber || !isNcCompReceipt(b.paymentMethod, b.total)) continue;
-        const night = opNight(b.at);
-        const ncKey = `__${b.tableId}__${b.at}`;
-        for (const [key, inv] of finalByRef.entries()) {
-          if (inv.tableId === b.tableId && opNight(inv.at) === night && inv.billNumber) {
-            // Original preview print belonged to a comped table — exclude it
-            // entirely (no money collected, no GST due) and drop the ₹0 receipt.
-            finalByRef.delete(key);
-            finalByRef.delete(ncKey);
-            break;
-          }
-        }
-        // If unmatched (no prior numbered print), the Step-2 filter below
-        // will also catch it via paymentMethod check.
-      }
-
-      // Step 2 — exclude any remaining NC/comp/ladies/owners entries.
-      // Covers: bar NC comp ("COMPLIMENTARY"), NC ladies ("LADIES FREE DRINKS"),
-      // bar/captain owners ("OWNER — OWED", "owner"), captain NC comp ("NC COMP",
-      // "nc_comp"), and waived bills.
-      const isNcExclude = (pm: string): boolean => {
-        const t = (pm || "").toLowerCase().replace(/[\s_]/g, "");
-        return (
-          t === "nccomp" || t.startsWith("nc") && t.includes("comp") ||
-          t === "complimentary" || t.startsWith("complimentary") ||
-          t.startsWith("ladiesfree") || t === "ladiesfreedrinks" ||
-          t === "owner" || t.startsWith("owner") ||
-          t === "waived"
-        );
-      };
-      for (const [key, b] of finalByRef.entries()) {
-        if (isNcExclude(b.paymentMethod)) finalByRef.delete(key);
-      }
-      // Also exclude any ₹0 bill (NC comp that slipped through the paymentMethod filter —
-      // zero total means nothing was collected, no GST is due).
-      for (const [key, b] of finalByRef.entries()) {
-        if ((b.total || 0) <= 0) finalByRef.delete(key);
-      }
-      // Defence-in-depth: any bill from the NC bar tab (tableId = "NC") that has
-      // zero GST is a comp / ladies / owner bill regardless of paymentMethod string.
-      // NC Bill Due is the ONLY NC-tableId bill that carries real GST — it stays.
-      // This catches old records where paymentMethod was missing or mis-spelled.
-      for (const [key, b] of finalByRef.entries()) {
-        if (
-          (b.tableId || "").toUpperCase() === "NC" &&
-          (b.cgst || 0) === 0 && (b.sgst || 0) === 0
-        ) finalByRef.delete(key);
-      }
-
-      // 🆕 2026-07-12 (owner audit, Jul-11 night) — Step 3: NC CROSS-REFERENCE.
-      // A captain can PRINT a numbered bill first and settle the table as
-      // NC COMP / owners MINUTES LATER. The numbered preview print stays in
-      // posKOTs with paymentMethod = null, so Steps 1–2 miss it and it lands
-      // in the register as "Unknown (check records)" — inflating GST on money
-      // that was never collected (Jul-11: 11 comp bills, ~₹6.6k).
-      // The authoritative record of that settlement is the billDue NC row
-      // (kind comp/ladies/owner) — cross-reference by operationalNight +
-      // normalised customer name and drop the orphaned print.
-      // FAIL-SAFE: only bills with NO recorded tender are eligible — a bill
-      // with real money recorded (any paymentMethod or tenders[]) is NEVER
-      // dropped, even if the customer name coincides with an NC row.
-      const normName = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-      const ncNightNames = new Set<string>();
-      // 🆕 2026-07-12b — DETERMINISTIC join (primary): NC rows written by the
-      // captain settle paths now record the EXACT GST invoice number of the
-      // numbered bill that was printed before the table was comped
-      // (sourceInvoiceNumber / sourceInvoiceNumbers[]). An exact number match is
-      // authoritative — the stamp is only ever written by the NC settlement of
-      // that same table — so it drops the print regardless of name spelling.
-      const ncSourceInvoices = new Set<string>();
-      for (const r of ncRows || []) {
-        if (r.kind !== "comp" && r.kind !== "ladies" && r.kind !== "owner") continue;
-        const nm = normName(r.customerName);
-        if (nm && r.operationalNight) ncNightNames.add(`${r.operationalNight}|${nm}`);
-        if (r.sourceInvoiceNumber) {
-          ncSourceInvoices.add(String(r.sourceInvoiceNumber));
-          ncSourceInvoices.add(baseRef(String(r.sourceInvoiceNumber)));
-        }
-        for (const s of r.sourceInvoiceNumbers || []) if (s) {
-          ncSourceInvoices.add(String(s));
-          ncSourceInvoices.add(baseRef(String(s)));
-        }
-      }
-      let ncCrossRefCount = 0;
-      for (const [key, b] of finalByRef.entries()) {
-        // MONEY-SAFETY GATE (applies to BOTH matches below): a bill with real
-        // money recorded (any paymentMethod or tenders[]) is NEVER dropped —
-        // even if an NC row points at its invoice number. If the data ever
-        // contradicts itself (stale/mis-bound stamp), the bill STAYS in the
-        // register; over-reporting GST is recoverable, hiding a sale is not.
-        const hasTender = Boolean(b.paymentMethod) || (b.tenders && b.tenders.length > 0);
-        if (hasTender) continue;
-        // Primary: exact invoice-number match against the NC settlement stamp.
-        // Modern prints carry the HOD serial as billNumber (resolveTableInvoice-
-        // Number returns invoiceNumber as billNumber); legacy refs get "-N"
-        // suffixes, so match on the base ref too.
-        const inv = b.billNumber || "";
-        if (inv && (ncSourceInvoices.has(inv) || ncSourceInvoices.has(baseRef(inv)))) {
-          finalByRef.delete(key);
-          ncCrossRefCount++;
-          continue;
-        }
-        // Fallback: night + normalised-name match (weaker key — same fail-safe).
-        const nm = normName(b.customerName);
-        if (nm && ncNightNames.has(`${opNight(b.at)}|${nm}`)) {
-          finalByRef.delete(key);
-          ncCrossRefCount++;
-        }
-      }
-
-      const invoices = Array.from(finalByRef.values()).sort((a, b) => (a.at > b.at ? 1 : -1));
-      const reprintCount = bills.length - invoices.length;
+      // Reprint-dedup + NC-exclusion pipeline (Steps 1-3) — @/lib/gst-engine.
+      const { invoices, reprintCount, ncCrossRefCount } = buildGstInvoices(bills, ncRows);
 
       const L: string[] = [];
       L.push("HOUSE OF DOPAMINE — GST REPORT (Bills + KOTs)");
       L.push(row(["Supplier GSTIN", bills.find((b) => b.gstin)?.gstin || "29AARFH2309E1ZC"]));
-      L.push(row(["Period (club nights)", `${dlFrom} to ${dlTo}`, "A club night = 7 AM to next 7 AM"]));
+      L.push(row(["Period (club nights)", `${dlFrom} to ${dlTo}`, "A club night = 12 PM (noon) to next 12 PM — same window as Door reports"]));
       L.push(row(["Generated", new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })]));
       L.push("");
       L.push("THIS FILE HAS 4 PARTS:");
@@ -672,76 +403,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push("");
 
       // ── GST SUMMARY (over final invoices only) ──
-      const emptyModes = (): Record<BillModeCol, number> =>
-        Object.fromEntries(BILL_MODE_COLS.map((k) => [k, 0])) as Record<BillModeCol, number>;
+      // Per-bill mode split (HODENT Prepaid cap incl.) — @/lib/gst-engine.
+      const fillModeAmts = makeFillModeAmts(coverPayByRef);
 
-      // Fills per-mode amounts for one bill.
-      // For wallet covers (HODENT* tableId), the cover-balance portion = total − sum(tenders)
-      // is added to Prepaid, because the cover-balance deduction happens on the cover doc
-      // itself and is never written as a tender entry.
-      const fillModeAmts = (b: (typeof invoices)[number]): { modeAmts: Record<BillModeCol, number>; walletAdded: number } => {
-        const modeAmts = emptyModes();
-        const isWalletCover = /^HODENT/i.test(b.tableId || "");
-        if (b.tenders && b.tenders.length > 0) {
-          for (const t of b.tenders) {
-            const col = singleModeCol(t.method);
-            if (col) modeAmts[col] = Math.round(((modeAmts[col] || 0) + t.amount) * 100) / 100;
-          }
-        } else if (b.paymentMethod) {
-          const col = singleModeCol(b.paymentMethod);
-          if (col) modeAmts[col] = b.total;
-        }
-        let walletAdded = 0;
-        if (isWalletCover) {
-          const tenderedSum = BILL_MODE_COLS.reduce((s, c) => s + (modeAmts[c] || 0), 0);
-          const walletPortion = Math.round((b.total - tenderedSum) * 100) / 100;
-          if (walletPortion > 0.5) {
-            // 🆕 2026-07-15 — cap the inferred wallet portion at the cover's ACTUAL
-            // bar-wallet spend; reallocate the residual to the *_direct tenders
-            // recorded on the cover (minus what the bill's own tenders already
-            // cover per method). Any still-unmatched residual stays in Prepaid so
-            // the row always sums to the invoice total. No cover data → uncapped
-            // (legacy behaviour).
-            let wallet = walletPortion;
-            const info = coverPayByRef.get((b.tableId || "").toUpperCase());
-            if (info) {
-              wallet = Math.min(wallet, r2(Math.max(0, info.barWalletSpend)));
-              let residual = r2(walletPortion - wallet);
-              if (residual > 0.5) {
-                const methodCol: Array<[string, BillModeCol]> = [["cash", "Cash"], ["upi", "UPI"], ["card", "Card"]];
-                for (const [meth, col] of methodCol) {
-                  if (residual <= 0.5) break;
-                  const already = modeAmts[col] || 0;
-                  const avail = Math.max(0, (info.directByMethod[meth] || 0) - already);
-                  const take = Math.min(avail, residual);
-                  if (take > 0.5) {
-                    modeAmts[col] = r2(already + take);
-                    residual = r2(residual - take);
-                  }
-                }
-                if (residual > 0.5) wallet = r2(wallet + residual);
-              }
-            }
-            if (wallet > 0.5) {
-              modeAmts["Prepaid"] = r2((modeAmts["Prepaid"] || 0) + wallet);
-              walletAdded = wallet;
-            }
-          }
-        }
-        return { modeAmts, walletAdded };
-      };
-
-      const sum = invoices.reduce((a, b) => {
-        const g = gstBreakup(b);
-        a.subtotal += b.subtotal; a.discount += b.discount; a.sc += b.serviceCharge;
-        a.cgst += b.cgst; a.sgst += b.sgst; a.taxable += g.taxableValue; a.exempt += g.exempt;
-        a.roundOff += b.roundOff; a.total += b.total;
-        const { modeAmts } = fillModeAmts(b);
-        for (const col of BILL_MODE_COLS) {
-          a.byMode[col] = (a.byMode[col] || 0) + (modeAmts[col] || 0);
-        }
-        return a;
-      }, { subtotal: 0, discount: 0, sc: 0, cgst: 0, sgst: 0, taxable: 0, exempt: 0, roundOff: 0, total: 0, byMode: emptyModes() });
+      const sum = summarizeGstInvoices(invoices, fillModeAmts);
       L.push("=== GST SUMMARY (final invoices only) ===");
       L.push(row(["Number of invoices", invoices.length]));
       L.push(row(["Taxable value @5% (food + soft drinks + service charge)", r2(sum.taxable)]));
@@ -957,7 +622,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             🔍 Operations Audit
           </h1>
           <div style={{ fontSize: 12, fontWeight: 800, color: "#000", marginTop: 3 }}>
-            <span style={{ background: "#FF90E8", color: "#000", padding: "2px 8px", border: "2px solid #000" }}>🌙 TONIGHT · {nightLabel} · since 7 AM</span>
+            <span style={{ background: "#FF90E8", color: "#000", padding: "2px 8px", border: "2px solid #000" }}>🌙 TONIGHT · {nightLabel} · since 12 PM</span>
           </div>
         </div>
         <button onClick={load} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "#F4F4F0", border: "2px solid #000", color: "#000", padding: "8px 14px", cursor: "pointer", fontWeight: 700, boxShadow: "2px 2px 0px #000", fontSize: 13 }}>
@@ -1081,7 +746,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       )}
 
       <div style={{ marginTop: 24, fontSize: 11, color: "#777", textAlign: "center" }}>
-        Tonight = since 7 AM IST (a club night runs past midnight). Bill prints, KOTs, voids & manager-PIN overrides. Append-only — staff cannot delete. Tap a KOT or Bill for its items. Use 📥 Download Bills + KOTs (top) to export any past dates — every row has its date & time, so sort by date in Excel.
+        Tonight = since 12 PM (noon) IST — the same night window as Door reports, so GST and Door tallies match to the rupee. Bill prints, KOTs, voids & manager-PIN overrides. Append-only — staff cannot delete. Tap a KOT or Bill for its items. Use 📥 Download Bills + KOTs (top) to export any past dates — every row has its date & time, so sort by date in Excel.
       </div>
 
       {detail && <DetailModal ev={detail} fmt={fmt} onClose={() => setDetail(null)} />}

@@ -4120,6 +4120,127 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
   );
 }
 
+/* 🆕 2026-07-16 — 🖨 PRINT SETTLED BILL shared core. The reprint button used to
+   live ONLY inside the TABLE TRANSACTIONS panel's expanded rows; the owner
+   looked for it on the SETTLED TABLE's own detail modal (TableCard) and it
+   wasn't there. Extracted to module scope so BOTH sites print the identical
+   bill: amounts rebuilt from the PERSISTED settle stamps
+   (serviceChargeAmount / taxAmount / discountAmount → subtotal back-solved,
+   aggregator gross/net stamps honoured) — never recomputed from live menu
+   prices; tenders from paymentSplits / walletPaidAmount / paymentMode;
+   invoice via resolveTableInvoiceNumber (existing invoiceNumber reprints with
+   the DUPLICATE banner). Derivation math is a verbatim mirror of the txRows
+   paid-branch shaping so the paper always matches the transactions row card. */
+function buildSettledBillPrintModel(r: HodTableReservation) {
+  const rounds = r.tabRounds || [];
+  const allItems = rounds.flatMap((rd) => rd.items || []);
+  const discPct = r.discountPercent || 0;
+  const amountPaid = r.amountPaid || 0;
+  const walletPaid = r.walletPaidAmount || 0;
+  const std = computeHodBreakdownAdjusted(allItems, discPct, true);
+  let billed = amountPaid;
+  let subtotal: number, discount: number, serviceCharge: number, tax: number;
+  const scAmt = r.serviceChargeAmount;
+  const taxAmt = r.taxAmount;
+  const discAmt = r.discountAmount;
+  if (scAmt !== undefined && taxAmt !== undefined) {
+    serviceCharge = scAmt;
+    tax = taxAmt;
+    discount = discAmt !== undefined ? discAmt : Math.max(0, std.discount);
+    subtotal = amountPaid - scAmt - taxAmt + discount;
+  } else {
+    const scOn = r.serviceChargeApplied !== false;
+    const bd = scOn ? std : computeHodBreakdownAdjusted(allItems, discPct, false);
+    subtotal = bd.subtotal; discount = bd.discount; serviceCharge = bd.serviceCharge; tax = bd.gst;
+  }
+  const _aggGross = (r as { aggregatorGrossAmount?: number }).aggregatorGrossAmount;
+  const _aggNet = (r as { aggregatorNetAmount?: number }).aggregatorNetAmount;
+  const isAggSettled = typeof _aggGross === "number" && typeof _aggNet === "number" && _aggGross > _aggNet + 0.5;
+  let _aggDiscPct = 0;
+  if (isAggSettled) {
+    serviceCharge = scAmt !== undefined ? scAmt : std.serviceCharge;
+    tax = taxAmt !== undefined ? taxAmt : std.gst;
+    subtotal = Math.max(0, Math.round((_aggGross as number) - serviceCharge - tax));
+    discount = Math.round((_aggGross as number) - (_aggNet as number));
+    billed = Math.round(_aggNet as number);
+    _aggDiscPct = (r as { aggregatorDiscount?: number }).aggregatorDiscount
+      || ((_aggGross as number) > 0 ? Math.round((discount / (_aggGross as number)) * 100) : 0);
+  }
+  const discountPct = isAggSettled ? _aggDiscPct : (subtotal > 0 && discount > 0 ? Math.round((discount / subtotal) * 100) : 0);
+  return { allItems, billed, subtotal, discount, discountPct, serviceCharge, tax, walletPaid };
+}
+
+/* Eligibility mirror of the TABLE TRANSACTIONS button gate: only a REAL settled
+   customer bill can reprint — never BILL DUE / OWNERS TAB (no customer bill
+   exists), COMP (₹0 collected) or a voided bill. */
+function isSettledBillReprintable(r: HodTableReservation): boolean {
+  const _x = r as { movedToBillDue?: boolean; ownerTab?: boolean; complimentary?: boolean; complimentaryValue?: number; status?: string; voided?: boolean };
+  const payMode = (r.paymentMode || "").toLowerCase();
+  const isBillDue = !!_x.movedToBillDue;
+  const isComp = !!_x.complimentary || payMode === "complimentary" || (_x.complimentaryValue || 0) > 0;
+  const isVoided = (r.paymentStatus || "").toLowerCase() === "voided" || _x.status === "voided" || !!_x.voided;
+  return r.paymentStatus === "paid" && !isBillDue && !isComp && !isVoided;
+}
+
+async function printSettledBillShared(r: HodTableReservation, captainName: string): Promise<void> {
+  const model = buildSettledBillPrintModel(r);
+  const printItems = model.allItems
+    .filter((it) => it && (it.qty || 0) > 0)
+    .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
+  if (printItems.length === 0) {
+    await centeredAlert("NOTHING TO PRINT", "This table has no items on record.", "error", true);
+    return;
+  }
+  const floor: TabletFloor = tableFloorForId(r.tableId);
+  const billBase = r._docId.slice(-6).toUpperCase();
+  const prevCount = r.billPrintCount || 0;
+  const aggName = (r as any).aggregator || (r as any).source || "inhouse";
+  const { billNumber, isDuplicate } = await resolveTableInvoiceNumber(
+    r._docId, (r as any).invoiceNumber,
+    `${billBase}-${prevCount + 1}`, prevCount > 0,
+    { by: captainName, total: Math.round(model.billed), discountPct: model.discountPct || 0, aggregator: aggName, billNumberBase: billBase },
+  );
+  // Tender lines from persisted settlement fields (mirror of the settle
+  // receipt's printTenders), rounding residual absorbed on the last line.
+  const tenders: Array<{ method: string; amount: number }> = [];
+  if (model.walletPaid > 0) tenders.push({ method: "WALLET", amount: Math.round(model.walletPaid) });
+  const splits = (r as any).paymentSplits as Array<{ method: string; amount: number }> | undefined;
+  const nonWallet = Math.max(0, Math.round(model.billed) - Math.round(model.walletPaid));
+  if (nonWallet > 0) {
+    if (splits && splits.length > 0) {
+      for (const s of splits) tenders.push({ method: (s.method || "").toUpperCase(), amount: Math.round(s.amount) });
+    } else {
+      tenders.push({ method: (r.paymentMode || "PAID").toUpperCase(), amount: nonWallet });
+    }
+  }
+  if (tenders.length > 0) {
+    const tSum = tenders.reduce((s, t) => s + t.amount, 0);
+    const delta = Math.round(model.billed) - tSum;
+    if (delta !== 0) tenders[tenders.length - 1].amount += delta;
+  }
+  const cgst = Math.round(model.tax / 2);
+  const sgst = Math.round(model.tax) - cgst;
+  const printedOk = await printBill({
+    tableId: r.tableId, floorLabel: r.floorLabel,
+    customerName: r.customerName, partySize: (r as any).partySize, staff: captainName,
+    items: printItems,
+    amounts: {
+      subtotal: model.subtotal, serviceCharge: model.serviceCharge,
+      cgst, sgst,
+      discount: model.discount, roundOff: 0, total: Math.round(model.billed),
+      discountPct: model.discountPct || 0,
+    },
+    paymentMethod: r.paymentMode ? r.paymentMode.toUpperCase() : "PAID",
+    tenders: tenders.length > 0 ? tenders : undefined,
+    billNumber, isDuplicate, tabletFloor: floor,
+  });
+  if (printedOk) {
+    await centeredAlert("🖨 SETTLED BILL SENT TO PRINTER", `${r.tableId || ""} · ₹${Math.round(model.billed)} · ${isDuplicate ? "DUPLICATE copy" : "Invoice " + billNumber}`, "success", true);
+  } else {
+    await centeredAlert("BILL MAY NOT HAVE PRINTED", "Check the printer and try again.", "error", true);
+  }
+}
+
 function TableCard({ r, captainName, playAlert, existingTables, allReservations, isPastDate, canSettle = true, canWalletScan, onSeatAnother }: {
   r: HodTableReservation; captainName: string; playAlert: (u: boolean) => void; existingTables: string[]; allReservations: HodTableReservation[]; isPastDate?: boolean;
   /** 🆕 2026-06-25 (Khushi) — when FALSE, this captain may only NOTIFY a
@@ -5685,6 +5806,30 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                 🔔 Notify Supervisor To Settle Bill
               </button>
             )
+          )}
+          {/* 🆕 2026-07-16 — 🖨 PRINT SETTLED BILL on the settled table's own
+              modal (owner request: "if the customer asks for the bill after
+              settling, print it from here"). Same shared core as the TABLE
+              TRANSACTIONS panel: persisted-stamp amounts, same invoice number,
+              DUPLICATE banner on reprint. Hidden for BILL DUE / OWNERS / COMP /
+              voided (no real customer bill exists for those). */}
+          {billSettled && !voided && isSettledBillReprintable(r) && (
+            <button onClick={async () => {
+              if (busy) return;
+              setBusy("printsettled");
+              try {
+                await printSettledBillShared(r, captainName);
+              } catch (e: any) {
+                await centeredAlert("BILL MAY NOT HAVE PRINTED", e?.message || "Check the printer and try again.", "error", true);
+              } finally {
+                setBusy("");
+              }
+            }}
+              disabled={busy === "printsettled"}
+              data-testid="button-print-settled-bill"
+              style={{ flex: 1, minWidth: 150, padding: "9px 12px", borderRadius: 9, background: busy === "printsettled" ? "#F4F4F0" : "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, cursor: busy === "printsettled" ? "wait" : "pointer", letterSpacing: ".5px", fontFamily: "inherit", textTransform: "uppercase", opacity: busy === "printsettled" ? 0.6 : 1, boxShadow: "2px 2px 0px #000" }}>
+              {busy === "printsettled" ? "Printing…" : "🖨 Print Settled Bill"}
+            </button>
           )}
           {!billSettled && !voided && (r.billPrintCount || 0) > 0 && (
             <button onClick={async () => {
@@ -7835,66 +7980,16 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   // from persisted paymentSplits/walletPaidAmount/paymentMode. Excluded rows:
   // BILL DUE / OWNERS TAB (moved to NC tabs — no customer bill exists),
   // COMP (₹0 collected) and fully-voided bills.
+  // 🆕 2026-07-16 — body extracted to module-level printSettledBillShared so the
+  // SETTLED TABLE detail modal (TableCard) offers the same reprint. The shared
+  // core derives the identical amounts from the persisted settle stamps (same
+  // math as the txRows paid-branch shaping above), so the paper is unchanged.
   const printSettledBill = async (row: (typeof txRows)[number]) => {
     const r = row.r;
     if (txPrintBusy) return;
     setTxPrintBusy(r._docId);
     try {
-      const printItems = row.allItems
-        .filter((it) => it && (it.qty || 0) > 0)
-        .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
-      if (printItems.length === 0) {
-        await centeredAlert("NOTHING TO PRINT", "This table has no items on record.", "error", true);
-        return;
-      }
-      const floor: TabletFloor = tableFloorForId(r.tableId);
-      const billBase = r._docId.slice(-6).toUpperCase();
-      const prevCount = r.billPrintCount || 0;
-      const aggName = (r as any).aggregator || (r as any).source || "inhouse";
-      const { billNumber, isDuplicate } = await resolveTableInvoiceNumber(
-        r._docId, (r as any).invoiceNumber,
-        `${billBase}-${prevCount + 1}`, prevCount > 0,
-        { by: captainName, total: Math.round(row.billed), discountPct: row.discountPct || 0, aggregator: aggName, billNumberBase: billBase },
-      );
-      // Tender lines from persisted settlement fields (mirror of the settle
-      // receipt's printTenders), rounding residual absorbed on the last line.
-      const tenders: Array<{ method: string; amount: number }> = [];
-      if (row.walletPaid > 0) tenders.push({ method: "WALLET", amount: Math.round(row.walletPaid) });
-      const splits = (r as any).paymentSplits as Array<{ method: string; amount: number }> | undefined;
-      const nonWallet = Math.max(0, Math.round(row.billed) - Math.round(row.walletPaid));
-      if (nonWallet > 0) {
-        if (splits && splits.length > 0) {
-          for (const s of splits) tenders.push({ method: (s.method || "").toUpperCase(), amount: Math.round(s.amount) });
-        } else {
-          tenders.push({ method: (r.paymentMode || "PAID").toUpperCase(), amount: nonWallet });
-        }
-      }
-      if (tenders.length > 0) {
-        const tSum = tenders.reduce((s, t) => s + t.amount, 0);
-        const delta = Math.round(row.billed) - tSum;
-        if (delta !== 0) tenders[tenders.length - 1].amount += delta;
-      }
-      const cgst = Math.round(row.tax / 2);
-      const sgst = Math.round(row.tax) - cgst;
-      const printedOk = await printBill({
-        tableId: r.tableId, floorLabel: r.floorLabel,
-        customerName: r.customerName, partySize: (r as any).partySize, staff: captainName,
-        items: printItems,
-        amounts: {
-          subtotal: row.subtotal, serviceCharge: row.serviceCharge,
-          cgst, sgst,
-          discount: row.discount, roundOff: 0, total: Math.round(row.billed),
-          discountPct: row.discountPct || 0,
-        },
-        paymentMethod: r.paymentMode ? r.paymentMode.toUpperCase() : "PAID",
-        tenders: tenders.length > 0 ? tenders : undefined,
-        billNumber, isDuplicate, tabletFloor: floor,
-      });
-      if (printedOk) {
-        await centeredAlert("🖨 SETTLED BILL SENT TO PRINTER", `${r.tableId || ""} · ₹${Math.round(row.billed)} · ${isDuplicate ? "DUPLICATE copy" : "Invoice " + billNumber}`, "success", true);
-      } else {
-        await centeredAlert("BILL MAY NOT HAVE PRINTED", "Check the printer and try again.", "error", true);
-      }
+      await printSettledBillShared(r, captainName);
     } catch (e: any) {
       await centeredAlert("BILL MAY NOT HAVE PRINTED", e?.message || "Check the printer and try again.", "error", true);
     } finally {
