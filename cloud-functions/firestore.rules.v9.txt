@@ -1,0 +1,384 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// HOD FIRESTORE RULES v9 — 2026-07-10
+//
+// ✅ v9 = your full live v8 ruleset, BYTE-FOR-BYTE, PLUS exactly 3 additive
+//    blocks at the end:
+//
+//    1. venueSettings/{doc}
+//       Stores EDC default card machine (edc.defaultVendor), posHappyHour
+//       and posAggregatorSettings data. READ public so Door Mode + customer
+//       wallet subscribe live without auth; WRITE auth-only (POS/anonymous).
+//
+//    2. edcTransactions/{doc}
+//       EDC charge ledger written by Cloud Functions and read by POS Reports
+//       → "💳 EDC Card" tab for accountant reconciliation. Auth-only (no
+//       public reads — contains card metadata). No delete (audit trail).
+//
+//    3. posStaffSecrets/{doc}  [optional — only needed if VITE_STAFF_AUTH=1]
+//       PIN hashes for Staff Auth Path A (server-side login). Completely
+//       locked — read:false, write:false. Cloud Function reads/writes only
+//       via Admin SDK (bypasses these rules). Add now so a future client-
+//       side typo can never accidentally expose hashes.
+//
+// NOTHING was removed — every rule from v8 is preserved exactly.
+// Paste the ENTIRE file into Firebase Console → Firestore → Rules → PUBLISH.
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ═══════════════════════════════════════════════════════════════════════════
+// HOD FIRESTORE RULES v8 — 2026-06-15 (Phase 3 — block BROWSER money writes)
+//
+// ✅ v8 = your full live v7 ruleset, BYTE-FOR-BYTE, PLUS:
+//    • a helper customerMoneyUnchanged() and
+//    • field-level locks on the UNAUTH UPDATE branch of /covers and
+//      /tableReservations so the customer browser can no longer change the
+//      money fields (tabRounds, tabTotal, paymentStatus, amountPaid,
+//      orderTotal, paymentId, paymentMode, paymentMethod, paidAt).
+// ═══════════════════════════════════════════════════════════════════════════
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ════════════════════════════════════════════════════════════════
+    // 🆕 v8 (2026-06-15) — Phase 3 money-write lock helper.
+    // ════════════════════════════════════════════════════════════════
+    function customerMoneyUnchanged() {
+      return request.resource.data.get('tabRounds', [])
+               == resource.data.get('tabRounds', [])
+        && request.resource.data.get('tabTotal', 0)
+               == resource.data.get('tabTotal', 0)
+        && request.resource.data.get('paymentStatus', '')
+               == resource.data.get('paymentStatus', '')
+        && request.resource.data.get('amountPaid', 0)
+               == resource.data.get('amountPaid', 0)
+        && request.resource.data.get('orderTotal', 0)
+               == resource.data.get('orderTotal', 0)
+        && request.resource.data.get('paymentId', '')
+               == resource.data.get('paymentId', '')
+        && request.resource.data.get('paymentMode', '')
+               == resource.data.get('paymentMode', '')
+        && request.resource.data.get('paymentMethod', '')
+               == resource.data.get('paymentMethod', '')
+        && request.resource.data.get('paidAt', '')
+               == resource.data.get('paidAt', '')
+        && request.resource.data.get('billDiscountPct', 0)
+               == resource.data.get('billDiscountPct', 0)
+        && request.resource.data.get('billScOn', true)
+               == resource.data.get('billScOn', true);
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    // 🆕 v3 (2026-05-28) — walk-in table QR ordering
+    // ════════════════════════════════════════════════════════════════
+    match /tableCallRequests/{docId} {
+      allow create: if
+        request.resource.data.keys().hasOnly([
+          'tableId','type','status','customerName','customerPhone',
+          'customerEmail','items','createdAt','operationalNight',
+          'acknowledgedBy','acknowledgedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'tableId','type','status','customerName','customerPhone',
+          'items','createdAt','operationalNight'
+        ])
+        && request.resource.data.tableId is string
+        && request.resource.data.tableId.size() >= 2
+        && request.resource.data.tableId.size() <= 8
+        && request.resource.data.tableId.matches('^[A-Z0-9]+$')
+        && request.resource.data.type in ['call_waiter','place_order']
+        && request.resource.data.status == 'pending'
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() >= 1
+        && request.resource.data.customerName.size() <= 60
+        && request.resource.data.customerPhone is string
+        && request.resource.data.customerPhone.size() >= 10
+        && request.resource.data.customerPhone.size() <= 15
+        && (!('customerEmail' in request.resource.data.keys())
+            || (request.resource.data.customerEmail is string
+                && request.resource.data.customerEmail.size() <= 120))
+        && request.resource.data.items is list
+        && request.resource.data.items.size() <= 40
+        && request.resource.data.operationalNight is string
+        && request.resource.data.operationalNight.size() <= 20
+        && request.resource.data.createdAt is string;
+
+      allow read: if request.auth != null;
+
+      allow update: if request.auth != null
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'acknowledged'
+        && request.resource.data.diff(resource.data)
+             .affectedKeys()
+             .hasOnly(['status','acknowledgedBy','acknowledgedAt']);
+
+      allow delete: if false;
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    // 🔒 v2 HARDENING — POS signs in anonymously (firebase.ts →
+    // signInAnonymously), so every POS request has request.auth != null.
+    // Customer site (hodclub.in) does NOT auth.
+    // ════════════════════════════════════════════════════════════════
+
+    // ─── POS-ONLY (require anonymous auth, no client deletes) ───
+    match /posKOTs/{kotId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /posMenuOverrides/{doc} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if request.auth != null;
+    }
+    match /posOrders/{doc} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /posShifts/{doc} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /posAudit/{doc} {
+      allow read, create: if request.auth != null;
+      allow update, delete: if false;
+    }
+    match /posAuditLog/{doc} {
+      allow read, create: if request.auth != null;
+      allow update, delete: if false;
+    }
+
+    // ─── v6 STAFF CRM ───
+    match /posStaff/{staffId} {
+      allow read, create, update, delete: if request.auth != null;
+    }
+    match /posComps/{compId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /posWastage/{wId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /posCounters/{doc} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /billDue/{doc} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /posKDSItems/{id} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    // ─── Events (public read, admin write) ───
+    match /events/{doc} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // ─── Bookings (customer creates with paymentVerified) ───
+    match /bookings/{doc} {
+      allow read: if true;
+      allow create: if request.auth != null
+        || request.resource.data.paymentVerified == true
+        || (request.resource.data.paymentId is string
+            && (request.resource.data.paymentId.matches('^cash_pending_.*')
+             || request.resource.data.paymentId.matches('^free_.*')
+             || request.resource.data.paymentId.matches('^demo_.*')));
+      allow update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    // ─── Covers / wallets — 🔒 HARDENED v4 + v8 ───
+    // ════════════════════════════════════════════════════════════════
+    match /covers/{doc} {
+      allow read: if true;
+      allow create: if request.auth != null
+        || (request.resource.data.get('coverBalance', 0) is number
+            && request.resource.data.get('coverBalance', 0) >= 0
+            && request.resource.data.get('coverBalance', 0) <= 10000000);
+      // v8: unauth update keeps the v4 coverBalance lock AND now requires
+      // every money field to be unchanged (rounds/totals/payment status are
+      // server-side as of v3.296). Non-money updates (atBar / call pings)
+      // still pass.
+      allow update: if request.auth != null
+        || (request.resource.data.get('coverBalance', 0) == resource.data.get('coverBalance', 0)
+            && customerMoneyUnchanged());
+      allow delete: if false;
+    }
+
+    // ─── Music ───
+    match /music_library/{doc} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+    match /music_queue/{doc} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+    match /music_state/{doc} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+    match /music_commands/{doc} {
+      allow read, write: if request.auth != null;
+    }
+    match /music_requests/{doc} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if request.auth != null;
+    }
+    match /music_wishlist/{doc} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if request.auth != null;
+    }
+
+    // ─── Verified phones / OTPs / rate limits (locked to server) ───
+    match /verified_phones/{doc} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /otps/{doc} {
+      allow read, write: if false;
+    }
+    match /rate_limits/{doc} {
+      allow read, write: if false;
+    }
+
+    // ─── Table reservations (customer + POS both write) ───
+    match /tableReservations/{doc} {
+      allow read: if true;
+      allow create: if true;
+      allow update: if request.auth != null || customerMoneyUnchanged();
+      allow delete: if request.auth != null;
+    }
+
+    // ─── Released-reservation markers ───
+    match /releasedReservations/{doc} {
+      allow read: if true;
+      allow create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /tableWaitlist/{id} {
+      allow read, write: if request.auth != null;
+    }
+    match /appSettings/{id} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // ─── Guest list ───
+    match /guestlist/{doc} {
+      allow read: if true;
+      allow create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    // ─── Waitlist (customer creates) ───
+    match /waitlist/{doc} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if request.auth != null;
+    }
+
+    // ─── Attendance ───
+    match /staff/{staffId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /attendance/{recordId} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    // ─── Promo codes ───
+    match /promo_codes/{doc} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // ─── Aggregator bookings (server-only writes) ───
+    match /aggregatorBookings/{doc} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // ─── Bar sessions / table history (POS-only) ───
+    match /barSessions/{doc} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+    match /tableHistory/{doc} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    // ─── Feedback ───
+    match /feedback/{doc} {
+      allow read: if request.auth != null;
+      allow create: if true;
+      allow update, delete: if request.auth != null;
+    }
+    match /customerFeedback/{id} {
+      allow create: if true;
+      allow read, update, delete: if false;
+    }
+
+    // ─── Bot ───
+    match /posBotKnowledge/{doc} {
+      allow read, create, update, delete: if request.auth != null;
+    }
+    match /botConversations/{doc} {
+      allow read, create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    // ─── Waiter calls ───
+    match /waiterCalls/{id} {
+      allow create: if true;
+      allow read, update, delete: if request.auth != null;
+    }
+
+    // ─── v7 Menu CRM + Menu Editor ───
+    match /menuCategories/{catId} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+    match /venueMenu/{tabId} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    // 🆕 v9 (2026-07-10) — THREE new blocks. Nothing else changed.
+    // ════════════════════════════════════════════════════════════════
+
+    // ─── venueSettings — EDC default vendor, happy hour, aggregator settings.
+    //     READ public: Door tablet + customer wallet subscribe live without auth.
+    //     WRITE auth: POS (anonymous-auth) only — Admin → Settings writes here.
+    match /venueSettings/{doc} {
+      allow read: if true;
+      allow create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    // ─── edcTransactions — Cloud Function writes, POS Reports reads.
+    //     Auth-only (card metadata — no public access).
+    //     No delete: permanent audit trail for accountant reconciliation.
+    match /edcTransactions/{txnId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null;
+      allow delete: if false;
+    }
+
+    // ─── posStaffSecrets — PIN hashes for Staff Auth Path A (VITE_STAFF_AUTH=1).
+    //     Completely client-locked. Cloud Function uses Admin SDK (bypasses rules).
+    //     Add now so a future code change can never accidentally expose hashes.
+    match /posStaffSecrets/{doc} {
+      allow read, write: if false;
+    }
+
+  }
+}

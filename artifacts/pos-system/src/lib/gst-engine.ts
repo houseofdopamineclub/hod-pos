@@ -286,7 +286,33 @@ export const emptyModes = (): Record<BillModeCol, number> =>
  *  capped (2026-07-15) at the cover's ACTUAL bar-wallet spend with the residual
  *  reallocated to the cover's *_direct tenders. */
 export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>) {
+  // 🆕 2026-07-16 — RUNNING BUDGET (multi-bill covers). The 2026-07-15 cap
+  // checked each bill against the cover's FULL bar-wallet spend, so a cover
+  // that paid several bar bills could be credited more Prepaid than it ever
+  // spent (e.g. two bills each individually ≤ the budget). Fix: the budget is
+  // a per-cover RUNNING balance consumed in bill-time order — stamped WALLET
+  // tenders consume it too, and inferred Prepaid is capped at what REMAINS.
+  // Because the same closure instance is called repeatedly over the same
+  // sorted invoice list (GST summary, CSV register rows, per-night summaries),
+  // each bill's allocation is MEMOIZED on first sight: repeat calls return the
+  // identical result without touching the budget again.
+  const remaining = new Map<string, CoverPayInfo>();
+  const getRemaining = (ref: string): CoverPayInfo | undefined => {
+    let rem = remaining.get(ref);
+    if (!rem) {
+      const src = coverPayByRef.get(ref);
+      if (!src) return undefined;
+      rem = { barWalletSpend: src.barWalletSpend, directByMethod: { ...src.directByMethod } };
+      remaining.set(ref, rem);
+    }
+    return rem;
+  };
+  const memo = new Map<string, { modeAmts: Record<BillModeCol, number>; walletAdded: number }>();
   return (b: RangeBillRow): { modeAmts: Record<BillModeCol, number>; walletAdded: number } => {
+    const memoKey = `${b.billNumber || ""}|${b.tableId || ""}|${b.at || ""}|${b.total}`;
+    const hit = memo.get(memoKey);
+    if (hit) return { modeAmts: { ...hit.modeAmts }, walletAdded: hit.walletAdded };
+
     const modeAmts = emptyModes();
     const isWalletCover = /^HODENT/i.test(b.tableId || "");
     if (b.tenders && b.tenders.length > 0) {
@@ -300,28 +326,37 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>) {
     }
     let walletAdded = 0;
     if (isWalletCover) {
+      const rem = getRemaining((b.tableId || "").toUpperCase());
+      // Stamped WALLET tenders are real settle records — never rewritten, but
+      // they DO consume the cover's running budget so later inferred bills
+      // can't be credited the same rupees again.
+      const stampedPrepaid = modeAmts["Prepaid"] || 0;
+      if (rem && stampedPrepaid > 0) {
+        rem.barWalletSpend = r2(Math.max(0, rem.barWalletSpend - stampedPrepaid));
+      }
       const tenderedSum = BILL_MODE_COLS.reduce((s, c) => s + (modeAmts[c] || 0), 0);
       const walletPortion = Math.round((b.total - tenderedSum) * 100) / 100;
       if (walletPortion > 0.5) {
         let wallet = walletPortion;
-        const info = coverPayByRef.get((b.tableId || "").toUpperCase());
-        if (info) {
-          wallet = Math.min(wallet, r2(Math.max(0, info.barWalletSpend)));
+        if (rem) {
+          wallet = Math.min(wallet, r2(Math.max(0, rem.barWalletSpend)));
           let residual = r2(walletPortion - wallet);
           if (residual > 0.5) {
             const methodCol: Array<[string, BillModeCol]> = [["cash", "Cash"], ["upi", "UPI"], ["card", "Card"]];
             for (const [meth, col] of methodCol) {
               if (residual <= 0.5) break;
               const already = modeAmts[col] || 0;
-              const avail = Math.max(0, (info.directByMethod[meth] || 0) - already);
+              const avail = Math.max(0, (rem.directByMethod[meth] || 0) - already);
               const take = Math.min(avail, residual);
               if (take > 0.5) {
                 modeAmts[col] = r2(already + take);
+                rem.directByMethod[meth] = r2(Math.max(0, (rem.directByMethod[meth] || 0) - take));
                 residual = r2(residual - take);
               }
             }
             if (residual > 0.5) wallet = r2(wallet + residual);
           }
+          rem.barWalletSpend = r2(Math.max(0, rem.barWalletSpend - wallet));
         }
         if (wallet > 0.5) {
           modeAmts["Prepaid"] = r2((modeAmts["Prepaid"] || 0) + wallet);
@@ -329,6 +364,7 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>) {
         }
       }
     }
+    memo.set(memoKey, { modeAmts: { ...modeAmts }, walletAdded });
     return { modeAmts, walletAdded };
   };
 }
@@ -376,7 +412,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 2; // 2 = reprint tender inheritance (2026-07-16); 1 = initial
+export const GST_NIGHT_SCHEMA = 3; // 3 = running-budget Prepaid cap (2026-07-16); 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {

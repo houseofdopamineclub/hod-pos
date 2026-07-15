@@ -387,7 +387,13 @@ export function aggregateNight(
   // ── TABLES (live ∪ released, deduped) — mirrors LiveReports.processRes ──
   const seen = new Set<string>();
   const processRes = (r: HodTableReservation) => {
-    if ((r.status || "").toLowerCase() === "cancelled") return;
+    const st = (r.status || "").toLowerCase();
+    // 🆕 2026-07-16 — voidBill() stamps status:"voided" (never paymentStatus:
+    // "paid"), so without this skip a voided bill fell into the "billed but
+    // unsettled" branch and showed as a RUNNING table forever (owner saw
+    // 5 tables/₹3,232 running at 3:49 AM with Captain OPEN = 0). A voided
+    // bill is not a sale — treat exactly like cancelled.
+    if (st === "cancelled" || st === "voided") return;
     // 🆕 2026-07-01 (Khushi) — a table SETTLED as a staff BILL DUE was moved to an
     // NC "billdue" running tab (kind="billdue"), which accrues its Net/Gross/SC/GST
     // on the round night (see ncBillDueRows below). Counting the table here too
@@ -988,7 +994,10 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
 
   // ── TABLES (live ∪ released, deduped exactly like aggregateNight.processRes) ──
   const pushTable = (r: HodTableReservation) => {
-    if ((r.status || "").toLowerCase() === "cancelled") return;
+    // "voided" skip is belt-and-suspenders here: voided bills are never
+    // paid/settled so the ps filter below already excludes them.
+    const st0 = (r.status || "").toLowerCase();
+    if (st0 === "cancelled" || st0 === "voided") return;
     const dedupeKey = r.bookingRef
       ? `ref:${r.bookingRef}`
       : `cmp:${(r.tableId || "").toUpperCase()}|${r.bookedAt || ""}|${num(r.amountPaid)}|${r.arrivalTime || ""}`;
@@ -1379,7 +1388,8 @@ export function buildRunningSummary(raw: VenueRaw): RunningSummary {
   const out: RunningSummary = { orders: 0, guests: 0, net: 0, gross: 0, tables: [] };
   const seen = new Set<string>();
   const push = (r: HodTableReservation) => {
-    if ((r.status || "").toLowerCase() === "cancelled") return;
+    const st = (r.status || "").toLowerCase();
+    if (st === "cancelled" || st === "voided") return; // voided bill ≠ running
     if ((r as { movedToBillDue?: boolean }).movedToBillDue) return; // accrues on NC billdue
     const dedupeKey = r.bookingRef
       ? `ref:${r.bookingRef}`
@@ -1454,7 +1464,8 @@ export function buildRunningTickets(raw: VenueRaw): SalesTicketRow[] {
     }));
 
   const pushTable = (r: HodTableReservation) => {
-    if ((r.status || "").toLowerCase() === "cancelled") return;
+    const st = (r.status || "").toLowerCase();
+    if (st === "cancelled" || st === "voided") return; // voided bill ≠ running
     if ((r as { movedToBillDue?: boolean }).movedToBillDue) return; // accrues on NC billdue
     const dedupeKey = r.bookingRef
       ? `ref:${r.bookingRef}`
@@ -1596,7 +1607,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 13; // 13 = 🆕 aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
+export const SUMMARY_SCHEMA = 14; // 14 = 🆕 status:"voided" tables skipped like cancelled — no more phantom RUNNING orders (2026-07-16); 13 = aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
 /** Inclusive list of YYYY-MM-DD nights from `start` to `end` (calendar days). */

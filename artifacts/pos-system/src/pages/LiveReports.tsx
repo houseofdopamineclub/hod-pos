@@ -254,7 +254,10 @@ export default function LiveReports() {
     // both lists (shouldn't — release deletes the live doc) is counted once.
     const seenRefs = new Set<string>();
     const processRes = (r: HodTableReservation, countOccupancy: boolean) => {
-      if ((r.status || "").toLowerCase() === "cancelled") return;
+      const st = (r.status || "").toLowerCase();
+      // 2026-07-16 — voidBill() stamps status:"voided"; a voided bill is not a
+      // sale and must not show as an open/running table (mirrors venue-sales).
+      if (st === "cancelled" || st === "voided") return;
       // Dedupe across live + history. Prefer bookingRef (stable across the
       // archive copy). Fallback to a composite of identity fields so a row
       // WITHOUT a bookingRef still can't double-count between the two lists
