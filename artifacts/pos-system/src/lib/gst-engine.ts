@@ -385,7 +385,19 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>, diag?
                 residual = r2(residual - take);
               }
             }
-            if (residual > 0.5) wallet = r2(wallet + residual);
+            // 🆕 2026-07-16 v3 — THE ACTUAL Jul-15 BUG: this used to be
+            // `wallet += residual` (add the unallocatable residual back into
+            // Prepaid so the row sums to the invoice total) — which silently
+            // UNDID the running-budget cap whenever the cover's direct-tender
+            // pool couldn't absorb the excess. Reproduced live to the rupee on
+            // 2026-07-15 (924+576→1500, 444+596→1040, 498+463→961 = the exact
+            // uncapped CSV values, with "capped: 0" because only the stamped
+            // path counted). Same doctrine as the stamped-tender cap: rupees
+            // beyond the cover's budget that no recorded fresh tender explains
+            // are ALREADY invoiced in another bill's columns — DROP them
+            // (columns may sum below the invoice total; grand totals are
+            // computed from invoice amounts, never from mode columns).
+            if (residual > 0.5 && diag) { diag.cappedBills += 1; diag.droppedTotal = r2(diag.droppedTotal + residual); }
           }
           rem.barWalletSpend = r2(Math.max(0, rem.barWalletSpend - wallet));
         }
@@ -443,7 +455,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 5; // 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 6; // 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {
