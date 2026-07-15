@@ -138,7 +138,12 @@ export interface PaymentMix {
 // can split the single "Aggregator" tender line into Zomato / Swiggy / EazyDiner.
 // gross = full bill printed to the guest; net = what the venue actually received
 // after the platform discount. (discount = gross − net.)
-export interface AggPlatformAmt { gross: number; net: number; }
+// 🆕 2026-07-16 — `disc` = the platform discount for this bucket. New pre-tax
+// rows (2026-07-15+) stamp gross === net with the discount in discountAmount,
+// so gross−net alone reads 0; `disc` carries the stamped discount (and for
+// legacy post-tax rows, the gross−net platform cut) so the per-platform table
+// can show the real discount. `gross` = pre-discount printed value.
+export interface AggPlatformAmt { gross: number; net: number; disc: number; }
 
 // 🆕 2026-07-02 (Khushi) — GROSS SALES TALLY: where every rupee of grossSales
 // went, by settlement mode. Accumulated in the SAME processRes loop that builds
@@ -293,10 +298,10 @@ const zeroGrossTally = (): GrossTally => ({
 
 // 🆕 2026-06-30 — per-platform aggregator settlement accumulator.
 const zeroAggByPlatform = (): AggByPlatform => ({
-  zomato: { gross: 0, net: 0 },
-  swiggy: { gross: 0, net: 0 },
-  eazydiner: { gross: 0, net: 0 },
-  other: { gross: 0, net: 0 },
+  zomato: { gross: 0, net: 0, disc: 0 },
+  swiggy: { gross: 0, net: 0, disc: 0 },
+  eazydiner: { gross: 0, net: 0, disc: 0 },
+  other: { gross: 0, net: 0, disc: 0 },
 });
 
 // Bucket a platform name into one of the 4 aggByPlatform keys. Mirrors isInhouse's
@@ -507,8 +512,19 @@ export function aggregateNight(
         // Reports can break the single Aggregator tender line into Zomato/Swiggy/
         // EazyDiner. Key off the same name isInhouse matched on (aggregator||source).
         const pk = aggPlatformKey((r.aggregator || r.source || "") + "");
-        out.aggByPlatform[pk].gross += aggGross;
+        // 🆕 2026-07-16 — new pre-tax rows stamp gross === net with the platform
+        // discount in `disc` (discountAmount): the pre-discount printed value is
+        // gross + disc, and the per-platform discount mirrors the
+        // aggregatorDiscount guard above (stamped disc, else legacy gross−net —
+        // never both, so hybrid rows can't double-count).
+        // gross column = pre-discount printed value: new-model rows (stamped
+        // disc, gross ≈ net) need `+ disc` to get back to pre-discount; legacy
+        // and hybrid rows already carry a pre-discount gross — leave as-is so
+        // a hybrid row (disc>0 AND gross>net) is never inflated twice.
+        const isNewModel = disc > 0 && Math.abs(aggGross - num(aggNet)) < 1;
+        out.aggByPlatform[pk].gross += isNewModel ? aggGross + disc : aggGross;
         out.aggByPlatform[pk].net += num(aggNet);
+        out.aggByPlatform[pk].disc += disc + (disc === 0 ? Math.max(0, aggGross - num(aggNet)) : 0);
         // grossTally: platform NET + any wallet slice; the rest (platform cut +
         // round-off) is giveaway.
         const aggWallet = num((r as { walletPaidAmount?: number }).walletPaidAmount);
@@ -797,6 +813,7 @@ function sumSales(nights: VenueSales[]): VenueSales {
     for (const k of ["zomato", "swiggy", "eazydiner", "other"] as const) {
       t.aggByPlatform[k].gross += n.aggByPlatform[k].gross;
       t.aggByPlatform[k].net += n.aggByPlatform[k].net;
+      t.aggByPlatform[k].disc += n.aggByPlatform[k].disc;
     }
     // 🆕 2026-07-02 — gross-sales tally (sums linearly, identity preserved)
     for (const k of Object.keys(t.grossTally.tender) as Array<keyof PaymentMix>) {
@@ -1579,7 +1596,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 12; // 12 = 🆕 walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
+export const SUMMARY_SCHEMA = 13; // 13 = 🆕 aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
 /** Inclusive list of YYYY-MM-DD nights from `start` to `end` (calendar days). */
@@ -1672,7 +1689,9 @@ function aggByPlatformFromDoc(raw: unknown): AggByPlatform {
   const src = (raw || {}) as Record<string, unknown>;
   const one = (k: string): AggPlatformAmt => {
     const v = (src[k] || {}) as Record<string, unknown>;
-    return { gross: num(v.gross), net: num(v.net) };
+    // legacy cached docs have no `disc` — fall back to gross−net (old post-tax model)
+    const gross = num(v.gross), net = num(v.net);
+    return { gross, net, disc: v.disc !== undefined ? num(v.disc) : Math.max(0, gross - net) };
   };
   return { zomato: one("zomato"), swiggy: one("swiggy"), eazydiner: one("eazydiner"), other: one("other") };
 }

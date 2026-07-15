@@ -116,15 +116,22 @@ const PAY_META: Array<{ key: keyof PaymentMix; label: string; color: string }> =
   { key: "other", label: "Other", color: "#6B7280" },
 ];
 
-// The Payment Methods pie + the mini-table below it show ONLY the real tender
-// types collected at settlement (Cash / Card / UPI / Other). Wallet / aggregator
-// / comp are not cash-in-hand tenders, so they stay out of this chart.
-const TENDER_META: Array<{ key: keyof PaymentMix; label: string; color: string }> = [
-  { key: "cash", label: "Cash", color: "#23A094" },
-  { key: "card", label: "Card", color: "#2563EB" },
-  { key: "upi", label: "UPI", color: "#7C3AED" },
-  { key: "other", label: "Other", color: "#6B7280" },
-];
+// 🆕 2026-07-16 (owner) — the Payment Methods pie + the mode table below it now
+// show the GST-REPORT per-invoice payment split (recon.sum.byMode) instead of
+// the old accrual Cash/Card/UPI/Other tender mix, so the pie ties to the same
+// numbers as the money tiles + GST CSV. One color per GST mode column.
+const MODE_COLORS: Record<string, string> = {
+  Cash: "#23A094",
+  Card: "#2563EB",
+  UPI: "#7C3AED",
+  Prepaid: "#F59E0B",
+  Swiggy: "#FC8019",
+  Zomato: "#E23744",
+  EazyDiner: "#4C1D95",
+  Magicpin: "#EC4899",
+  "Bill Due": "#6B7280",
+  "Other / unallocated": "#9CA3AF",
+};
 
 export default function SalesTab() {
   const today = useMemo(() => getOperationalNightStr(), []);
@@ -304,7 +311,7 @@ export default function SalesTab() {
       for (const [key, label] of [["zomato", "Zomato"], ["swiggy", "Swiggy"], ["eazydiner", "EazyDiner"], ["other", "Other"]] as const) {
         const a = t.aggByPlatform[key];
         if (a.gross <= 0 && a.net <= 0) continue;
-        L.push([label, Math.round(a.gross), Math.round(Math.max(0, a.gross - a.net)), Math.round(a.net)].map(esc).join(","));
+        L.push([label, Math.round(a.gross), Math.round(a.disc > 0 ? a.disc : Math.max(0, a.gross - a.net)), Math.round(a.net)].map(esc).join(","));
       }
     }
     L.push("");
@@ -765,10 +772,18 @@ export default function SalesTab() {
   );
 
   const t = result?.total;
-  const payData = useMemo(
-    () => !t ? [] : TENDER_META.map((m) => ({ name: m.label, value: Math.round(t.pay[m.key]), color: m.color })).filter((d) => d.value > 0),
-    [t],
-  );
+  // 🆕 2026-07-16 — pie data = GST-report per-invoice payment split (same rows
+  // as the "By Mode — GST Report" table), NOT the old accrual tender mix.
+  const payData = useMemo(() => {
+    if (!recon) return [];
+    const rows = BILL_MODE_COLS
+      .map((m) => ({ name: m as string, value: Math.round(recon.sum.byMode[m]), color: MODE_COLORS[m] || "#9CA3AF" }))
+      .filter((d) => d.value > 0);
+    const allocated = BILL_MODE_COLS.reduce((a, m) => a + recon.sum.byMode[m], 0);
+    const other = Math.round(recon.sum.total - allocated);
+    if (Math.abs(other) >= 1) rows.push({ name: "Other / unallocated", value: other, color: MODE_COLORS["Other / unallocated"] });
+    return rows;
+  }, [recon]);
   const trendData = useMemo(
     () => !result ? [] : result.perNight.map((n) => ({ night: n.night.slice(5), Net: Math.round(n.netSales - n.compNet), Gross: Math.round(n.grossSales - n.compGross) })),
     [result],
@@ -869,6 +884,12 @@ export default function SalesTab() {
                 venue engine (they are door/wallet money, not bill money). */}
             <Tile label="Net Sales" value={recon ? inr(Math.round(recon.sum.subtotal - recon.sum.discount)) : "…"} accent={C.accent}
               sub={recon ? "matches GST report · item value − discount" : "computing from the GST-report engine…"} />
+            {/* 🆕 2026-07-16 (owner) — Running Orders lives HERE as a tile next
+                to Net Sales (was a full-width banner below the grid). Display-
+                only: open tables are NOT in the GST-engine money tiles until
+                settled — never feeds GST report or Sales Report. */}
+            <Tile label="⏳ Running Orders" value={inr(t.openGross)} accent="#B45309"
+              sub={`${t.openOrders} table${t.openOrders === 1 ? "" : "s"} still running — billed value incl. SC + GST, NOT in the money tiles until settled`} />
             <Tile label="Gross Sales" value={recon ? inr(Math.round(recon.sum.total)) : "…"}
               sub={recon ? "incl. SC + GST · matches GST report GRAND TOTAL" : "computing from the GST-report engine…"} />
             <Tile label="Total Orders" value={recon ? String(recon.invoiceCount) : "…"} sub="GST invoices (final bill prints)" />
@@ -899,40 +920,53 @@ export default function SalesTab() {
             <Tile label="NC Due" value={inr(t.ncDue)} sub="chargeable above ₹1000" />
             <Tile label="Taxes (GST)" value={recon ? inr(Math.round(recon.sum.cgst + recon.sum.sgst)) : "…"} sub="CGST + SGST · matches GST report" />
             <Tile label="Food / Drink" value={recon ? `${inr(Math.round(recon.food))} / ${inr(Math.round(recon.drink))}` : "…"} sub="item value on GST invoices" />
+            {/* 🆕 2026-07-16 (owner) — TOTAL EARNINGS block: Net Sales (GST
+                engine) + Paid Entry + Not Redeemed. Owner's-view figure,
+                display-only — never feeds GST report / Sales Report / CSVs.
+                Fail-closed with the money tiles: no recon → "…" total. */}
+            <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, minWidth: 0 }}>
+              <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey }}>Total Earnings</div>
+              {(() => {
+                const netS = recon ? Math.round(recon.sum.subtotal - recon.sum.discount) : null;
+                const rows: Array<[string, string]> = [
+                  ["Net Sales", netS !== null ? inr(netS) : "…"],
+                  ["Paid Entry (profit)", inr(t.entryCollected)],
+                  ["Not Redeemed", inr(t.notRedeemed)],
+                ];
+                return (
+                  <>
+                    <div style={{ fontSize: 26, fontWeight: 900, fontFamily: NUM_FONT, color: C.accent, marginTop: 6, lineHeight: 1.1, wordBreak: "break-word" }}>
+                      {netS !== null ? inr(netS + Math.round(t.entryCollected) + Math.round(t.notRedeemed)) : "…"}
+                    </div>
+                    <div style={{ borderTop: `1px dashed ${C.grey}`, marginTop: 10, paddingTop: 8 }}>
+                      {rows.map(([label, val], i) => (
+                        <div key={label} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11, fontWeight: 800, marginTop: i === 0 ? 0 : 4 }}>
+                          <span style={{ color: C.grey }}>{i === 0 ? "" : "+ "}{label}</span>
+                          <span style={{ fontFamily: NUM_FONT }}>{val}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 6 }}>owner's view — display-only, not an accounting figure</div>
+                  </>
+                );
+              })()}
+            </div>
           </div>
 
           {/* 🆕 2026-07-16 — "Settled Bills — Report View" and the
               "Reconciliation — Accrual → Collected" bridge removed (owner
               request): the tiles above now ARE the report numbers. */}
 
-          {/* 🆕 2026-07-16 (owner) — ⏳ RUNNING ORDERS info block restored.
-              The GST-engine tiles above count FINAL BILL PRINTS only, so
-              tables still running (ordered, no final bill yet) are invisible
-              in the money numbers. This note surfaces them — count + billed
-              value from the venue engine's open-table scan. Display-only:
-              it never feeds the tiles, the GST report or the Sales Report. */}
-          {t.openOrders > 0 && (
-            <div style={{ background: "#FBF3D6", border: `2px solid ${C.ink}`, borderRadius: 14, padding: "12px 16px", boxShadow: SHADOW_SM, marginBottom: 20, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>⏳ Running Orders</div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 2 }}>
-                  {t.openOrders} table{t.openOrders === 1 ? "" : "s"} still running — ordered but no final bill printed yet, so NOT in the money tiles above. They appear there once settled.
-                </div>
-              </div>
-              <div style={{ textAlign: "right" }}>
-                <div style={{ fontSize: 22, fontWeight: 900, fontFamily: NUM_FONT }}>{inr(t.openGross)}</div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: C.grey }}>billed value so far (incl. SC + GST)</div>
-              </div>
-            </div>
-          )}
-
           {/* CHARTS */}
           <div style={{ display: "grid", gridTemplateColumns: trendData.length > 1 ? "minmax(0,1fr) minmax(0,1.4fr)" : "minmax(0,1fr)", gap: 16, marginBottom: 20 }}>
             <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16 }}>
+              {/* 🆕 2026-07-16 (owner) — pie + table below both show the SAME
+                  GST-report per-invoice payment split (payData ← recon.sum.byMode).
+                  The old accrual Cash/Card/UPI/Other tender mini-table is removed. */}
               <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", marginBottom: 2 }}>Payment Methods</div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginBottom: 8 }}>Real cash / card / UPI collected — bar wallet loads + table & NC bills.</div>
+              <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginBottom: 8 }}>Per-invoice payment split — matches the GST report CSV columns.</div>
               {payData.length === 0 ? (
-                <div style={{ color: C.grey, fontWeight: 700, fontSize: 13, padding: 20, textAlign: "center" }}>No settled payments in range.</div>
+                <div style={{ color: C.grey, fontWeight: 700, fontSize: 13, padding: 20, textAlign: "center" }}>{reconBusy ? "computing from the GST-report engine…" : "No settled payments in range."}</div>
               ) : (
                 <ResponsiveContainer width="100%" height={260}>
                   <PieChart>
@@ -944,44 +978,18 @@ export default function SalesTab() {
                   </PieChart>
                 </ResponsiveContainer>
               )}
-              {/* Cash / Card / UPI sales table inside the pie box */}
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginTop: 10 }}>
-                <tbody>
-                  {TENDER_META.map((m) => (
-                    <tr key={m.key} style={{ borderTop: `1px solid #E5E5E0` }}>
-                      <td style={{ padding: "7px 4px", fontWeight: 800 }}>
-                        <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: m.color, border: "1px solid #000", marginRight: 8, verticalAlign: "middle" }} />
-                        {m.label}
-                      </td>
-                      <td style={{ padding: "7px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT }}>{inr(t.pay[m.key])}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {/* 🆕 2026-07-16 — payment-mode split from the GST-report engine:
-                  same per-invoice bucketing as the GST CSV (splits honoured,
-                  HODENT Prepaid capped at real wallet spend). */}
-              <div style={{ fontSize: 12, fontWeight: 900, letterSpacing: 0.5, textTransform: "uppercase", marginTop: 16 }}>By Mode — GST Report</div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginBottom: 6 }}>Per-invoice payment split — matches the GST report CSV columns.</div>
               {recon ? (
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginTop: 10 }}>
                   <tbody>
-                    {BILL_MODE_COLS.filter((m) => Math.round(recon.sum.byMode[m]) !== 0).map((m) => (
-                      <tr key={m} style={{ borderTop: "1px solid #E5E5E0" }}>
-                        <td style={{ padding: "7px 4px", fontWeight: 800 }}>{m}</td>
-                        <td style={{ padding: "7px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT }}>{inr(recon.sum.byMode[m])}</td>
+                    {payData.map((d) => (
+                      <tr key={d.name} style={{ borderTop: "1px solid #E5E5E0" }}>
+                        <td style={{ padding: "7px 4px", fontWeight: 800 }}>
+                          <span style={{ display: "inline-block", width: 10, height: 10, borderRadius: 2, background: d.color, border: "1px solid #000", marginRight: 8, verticalAlign: "middle" }} />
+                          {d.name}
+                        </td>
+                        <td style={{ padding: "7px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT }}>{inr(d.value)}</td>
                       </tr>
                     ))}
-                    {(() => {
-                      const allocated = BILL_MODE_COLS.reduce((a, m) => a + recon.sum.byMode[m], 0);
-                      const other = recon.sum.total - allocated;
-                      return Math.abs(other) >= 1 ? (
-                        <tr style={{ borderTop: "1px solid #E5E5E0" }}>
-                          <td style={{ padding: "7px 4px", fontWeight: 800, color: C.grey }}>Other / unallocated</td>
-                          <td style={{ padding: "7px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT, color: C.grey }}>{inr(other)}</td>
-                        </tr>
-                      ) : null;
-                    })()}
                     <tr style={{ borderTop: `2px solid ${C.ink}` }}>
                       <td style={{ padding: "9px 4px", fontWeight: 900, textTransform: "uppercase", letterSpacing: 0.4 }}>Total = Gross Sales</td>
                       <td style={{ padding: "9px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT, color: C.accent }}>{inr(recon.sum.total)}</td>
@@ -1041,7 +1049,9 @@ export default function SalesTab() {
                       <tr key={p.key} style={{ borderTop: "1px solid #E5E5E5" }}>
                         <td style={{ padding: "8px 10px", fontWeight: 800 }}>{p.label}</td>
                         <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(p.amt.gross)}</td>
-                        <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, color: "#B45309" }}>{inr(Math.max(0, p.amt.gross - p.amt.net))}</td>
+                        {/* 🆕 2026-07-16 — per-platform discount = amt.disc (stamped
+                            pre-tax discount OR legacy gross−net platform cut). */}
+                        <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, color: "#B45309" }}>{inr(p.amt.disc > 0 ? p.amt.disc : Math.max(0, p.amt.gross - p.amt.net))}</td>
                         <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, fontWeight: 900 }}>{inr(p.amt.net)}</td>
                       </tr>
                     ))}
