@@ -6,7 +6,7 @@
 // ⚠️ EVERY function here is a behaviour-identical extraction. AuditPage imports
 // these; changing any rule here changes the GST report the CA reconciles.
 // ─────────────────────────────────────────────────────────────────────────────
-import { collection, query, where, getDocs } from "firebase/firestore";
+import { collection, query, where, getDocs, doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import {
   getBillKotPrintsByRange,
@@ -176,7 +176,14 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
       const inheritedPm = (b.isDuplicate && ex?.paymentMethod && !b.paymentMethod)
         ? ex.paymentMethod
         : b.paymentMethod;
-      finalByRef.set(key, { ...b, paymentMethod: inheritedPm });
+      // 🆕 2026-07-16 — inherit the per-tender split the same way: reprints
+      // never carry `tenders`, so without this a reprinted settle bill lost
+      // its WALLET/CASH/UPI amounts and fell into "Other / unallocated" in
+      // the payment-mode columns (money never lost — just unbucketed).
+      const inheritedTenders = (ex?.tenders && ex.tenders.length > 0 && (!b.tenders || b.tenders.length === 0))
+        ? ex.tenders
+        : b.tenders;
+      finalByRef.set(key, { ...b, paymentMethod: inheritedPm, tenders: inheritedTenders });
     }
   }
 
@@ -358,6 +365,149 @@ export interface GstRangeResult {
   reprintCount: number;
   ncCrossRefCount: number;
   fillModeAmts: (b: RangeBillRow) => { modeAmts: Record<BillModeCol, number>; walletAdded: number };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 🗂 PER-NIGHT SUMMARIES + LAZY NIGHT CACHE (2026-07-16, owner: "make it load
+// in a second"). One tiny doc per CLOSED club night at gst_night_summaries/
+// {night} holding that night's GST summary (sum + byMode + food/drink +
+// invoice count). Tonight (and any future night) is ALWAYS computed live.
+// Cache is an accelerator only: read/write failures fall back to the live
+// range compute — numbers can never be wrong because of the cache, and
+// GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
+// ─────────────────────────────────────────────────────────────────────────────
+export const GST_NIGHT_SCHEMA = 2; // 2 = reprint tender inheritance (2026-07-16); 1 = initial
+const GST_NIGHT_COL = "gst_night_summaries";
+
+export interface GstNightSummary extends GstSummary {
+  invoiceCount: number;
+  food: number;
+  drink: number;
+}
+
+export type FoodClassifier = (it: { n: string; t?: string }) => boolean;
+
+const emptyNight = (): GstNightSummary => ({
+  subtotal: 0, discount: 0, sc: 0, cgst: 0, sgst: 0, taxable: 0, exempt: 0,
+  roundOff: 0, total: 0, byMode: emptyModes(), invoiceCount: 0, food: 0, drink: 0,
+});
+
+/** Group final invoices by club night and summarize each with the SAME
+ *  reducer + mode-bucketing the range summary uses, plus the food/drink
+ *  line-item split (classifier injected — menu lookup lives in the UI). */
+export function summarizeGstPerNight(
+  invoices: RangeBillRow[],
+  fillModeAmts: (b: RangeBillRow) => { modeAmts: Record<BillModeCol, number>; walletAdded: number },
+  isFood: FoodClassifier,
+): Record<string, GstNightSummary> {
+  const perNight: Record<string, GstNightSummary> = {};
+  for (const b of invoices) {
+    const night = opNight(b.at);
+    const n = perNight[night] || (perNight[night] = emptyNight());
+    const g = gstBreakup(b);
+    n.subtotal += b.subtotal; n.discount += b.discount; n.sc += b.serviceCharge;
+    n.cgst += b.cgst; n.sgst += b.sgst; n.taxable += g.taxableValue; n.exempt += g.exempt;
+    n.roundOff += b.roundOff; n.total += b.total; n.invoiceCount += 1;
+    const { modeAmts } = fillModeAmts(b);
+    for (const col of BILL_MODE_COLS) n.byMode[col] = (n.byMode[col] || 0) + (modeAmts[col] || 0);
+    for (const it of b.items || []) {
+      const line = (it.p || 0) * (it.qty || 0);
+      if (isFood({ n: it.n || "", t: it.t })) n.food += line; else n.drink += line;
+    }
+  }
+  return perNight;
+}
+
+const addNight = (a: GstNightSummary, b: GstNightSummary) => {
+  a.subtotal += b.subtotal; a.discount += b.discount; a.sc += b.sc;
+  a.cgst += b.cgst; a.sgst += b.sgst; a.taxable += b.taxable; a.exempt += b.exempt;
+  a.roundOff += b.roundOff; a.total += b.total; a.invoiceCount += b.invoiceCount;
+  a.food += b.food; a.drink += b.drink;
+  for (const col of BILL_MODE_COLS) a.byMode[col] = (a.byMode[col] || 0) + (b.byMode[col] || 0);
+};
+
+const ymdList = (fromYmd: string, toYmd: string): string[] => {
+  const out: string[] = [];
+  const d = new Date(`${fromYmd}T00:00:00Z`);
+  const end = new Date(`${toYmd}T00:00:00Z`);
+  while (d <= end && out.length < 400) {
+    out.push(d.toISOString().slice(0, 10));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+};
+
+const parseCachedNight = (data: Record<string, unknown>): GstNightSummary | null => {
+  if (Number(data._schema) !== GST_NIGHT_SCHEMA) return null; // stale math → miss
+  const n = emptyNight();
+  for (const k of ["subtotal", "discount", "sc", "cgst", "sgst", "taxable", "exempt", "roundOff", "total", "invoiceCount", "food", "drink"] as const) {
+    n[k] = Number(data[k]) || 0;
+  }
+  const bm = (data.byMode || {}) as Record<string, unknown>;
+  for (const col of BILL_MODE_COLS) n.byMode[col] = Number(bm[col]) || 0;
+  return n;
+};
+
+export interface GstRangeCachedResult {
+  sum: GstSummary;
+  invoiceCount: number;
+  food: number;
+  drink: number;
+  perNight: Record<string, GstNightSummary>;
+  cachedNights: number;
+  liveNights: number;
+}
+
+/** Range fetch with the per-night cache. Closed nights are served from
+ *  gst_night_summaries when fresh; everything else (tonight + misses) runs the
+ *  live pipeline ONCE for the missing span, then closed misses are cached for
+ *  next time. THROWS on live-fetch failure (fail-closed, same as fetchGstRange). */
+export async function fetchGstRangeCached(
+  fromYmd: string, toYmd: string, isFood: FoodClassifier,
+): Promise<GstRangeCachedResult> {
+  const nights = ymdList(fromYmd, toYmd);
+  if (nights.length === 0) throw new Error("Invalid date range");
+  const currentNight = opNight(new Date().toISOString());
+  const closed = (night: string) => night < currentNight;
+
+  // 1) Cache reads for closed nights (parallel; any read error → miss).
+  const cached = new Map<string, GstNightSummary>();
+  await Promise.all(nights.filter(closed).map(async (night) => {
+    try {
+      const snap = await getDoc(doc(db, GST_NIGHT_COL, night));
+      if (!snap.exists()) return;
+      const n = parseCachedNight(snap.data() as Record<string, unknown>);
+      if (n) cached.set(night, n);
+    } catch { /* miss → live compute below */ }
+  }));
+
+  // 2) Live compute for the contiguous span covering every uncached night.
+  const missing = nights.filter((n) => !cached.has(n));
+  const perNight: Record<string, GstNightSummary> = {};
+  for (const [night, n] of cached.entries()) perNight[night] = n;
+  if (missing.length > 0) {
+    const g = await fetchGstRange(missing[0], missing[missing.length - 1]);
+    const live = summarizeGstPerNight(g.invoices, g.fillModeAmts, isFood);
+    for (const night of missing) {
+      const n = live[night] || emptyNight(); // dead night → cached as zeros (scanned once, never again)
+      perNight[night] = n;
+      if (closed(night)) {
+        // Fire-and-forget cache write — a rules-denied write must never break the load.
+        setDoc(doc(db, GST_NIGHT_COL, night), {
+          ...n, _schema: GST_NIGHT_SCHEMA, _at: new Date().toISOString(),
+        }).catch(() => { /* cache is an accelerator only */ });
+      }
+    }
+  }
+
+  // 3) Aggregate the range totals from the per-night rows.
+  const totalN = emptyNight();
+  for (const night of nights) if (perNight[night]) addNight(totalN, perNight[night]);
+  const { invoiceCount, food, drink, ...sumRest } = totalN;
+  return {
+    sum: sumRest, invoiceCount, food, drink, perNight,
+    cachedNights: cached.size, liveNights: missing.length,
+  };
 }
 
 /** One-call convenience: run the FULL GST-report pipeline for a night range

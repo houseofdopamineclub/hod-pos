@@ -33,7 +33,7 @@ import { BarReportsModal } from "./BarMode";
 // 🆕 2026-07-16 — the headline money tiles + the payment-mode table now come
 // from the SAME engine as the accountant-tested GST report (AuditPage CSV):
 // noon→noon club nights, reprint-dedup, NC exclusion, HODENT Prepaid cap.
-import { fetchGstRange, BILL_MODE_COLS, type GstSummary } from "@/lib/gst-engine";
+import { fetchGstRangeCached, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
 
 // ── Gumroad theme tokens (match LiveReports / AdminPage) ──
 const C = { ink: "#000", grey: "#6B6B6B", bg: "#F4F4F0", card: "#fff", accent: "#23A094", pink: "#FF90E8" };
@@ -167,6 +167,9 @@ export default function SalesTab() {
   const reconSeq = useRef(0); // request token — only the LATEST reconcile may write state
   const [recon, setRecon] = useState<null | {
     sum: GstSummary; invoiceCount: number; food: number; drink: number;
+    // 🆕 2026-07-16 — per-night GST summaries (same engine) so the Daily
+    // Breakdown table + CSV read the SAME numbers as the headline tiles.
+    perNight: Record<string, GstNightSummary>;
   }>(null);
   // norm-name → menu info, for classifying stored round items whose t/alc tags
   // are missing (old rows). Fail-open: unknown name → billing defaults.
@@ -315,11 +318,16 @@ export default function SalesTab() {
       }
     }
     L.push("");
-    L.push("DAILY BREAKDOWN");
+    // 🆕 2026-07-16 — money columns per night = GST engine (same as the tiles
+    // + Daily Breakdown table). Blank when the GST numbers haven't loaded —
+    // never a silently-different accrual figure.
+    L.push("DAILY BREAKDOWN (Net/Gross/Orders/SC/Tax/Discount = GST report engine)");
     L.push(["Night", "Net", "Gross", "Orders", "Guests", "Service Charge", "Tax", "Discount", "Recharges", "Redeemed", "Not Redeemed"].join(","));
     for (const n of result.perNight) {
-      L.push([n.night, Math.round(n.netSales - n.compNet), Math.round(n.grossSales - n.compGross), n.orders, n.guests,
-        Math.round(n.serviceCharge), Math.round(n.tax), Math.round(n.discount),
+      const gn = recon?.perNight[n.night];
+      L.push([n.night,
+        gn ? Math.round(gn.subtotal - gn.discount) : "", gn ? Math.round(gn.total) : "", gn ? gn.invoiceCount : "", n.guests,
+        gn ? Math.round(gn.sc) : "", gn ? Math.round(gn.cgst + gn.sgst) : "", gn ? Math.round(gn.discount) : "",
         Math.round(n.recharges), Math.round(n.redeemed), Math.round(n.notRedeemed)].map(esc).join(","));
     }
     const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -621,20 +629,15 @@ export default function SalesTab() {
     const seq = ++reconSeq.current;
     setReconBusy(true);
     try {
-      const g = await fetchGstRange(b.s, b.e);
+      // 🆕 2026-07-16 — cached per-night engine ("make it load in a second"):
+      // finished nights come from tiny gst_night_summaries docs; only tonight
+      // (+ any never-cached night) runs the full pipeline. Food/Drink split
+      // classifier: stored t/alc tags first, menu-name lookup fallback, then
+      // "drink" (billing default) — same rule as before, now applied per night.
+      const g = await fetchGstRangeCached(b.s, b.e, (it) =>
+        it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim()));
       if (seq !== reconSeq.current) return; // stale response for an old range — drop it
-      // Food / Drink split from the invoices' own line items (same rows the
-      // GST register prints). Old rows missing t/alc tags fall back to the
-      // menu-name lookup, then to "drink" (billing default).
-      let food = 0, drink = 0;
-      for (const inv of g.invoices) {
-        for (const it of inv.items || []) {
-          const line = (it.p || 0) * (it.qty || 0);
-          const isFood = it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim());
-          if (isFood) food += line; else drink += line;
-        }
-      }
-      setRecon({ sum: g.sum, invoiceCount: g.invoices.length, food, drink });
+      setRecon({ sum: g.sum, invoiceCount: g.invoiceCount, food: g.food, drink: g.drink, perNight: g.perNight });
       setErr("");
     } catch {
       if (seq === reconSeq.current) {
@@ -784,9 +787,16 @@ export default function SalesTab() {
     if (Math.abs(other) >= 1) rows.push({ name: "Other / unallocated", value: other, color: MODE_COLORS["Other / unallocated"] });
     return rows;
   }, [recon]);
+  // 🆕 2026-07-16 — trend chart prefers the per-night GST numbers (same as the
+  // tiles + Daily Breakdown); accrual fallback only while GST is still loading.
   const trendData = useMemo(
-    () => !result ? [] : result.perNight.map((n) => ({ night: n.night.slice(5), Net: Math.round(n.netSales - n.compNet), Gross: Math.round(n.grossSales - n.compGross) })),
-    [result],
+    () => !result ? [] : result.perNight.map((n) => {
+      const gn = recon?.perNight[n.night];
+      return gn
+        ? { night: n.night.slice(5), Net: Math.round(gn.subtotal - gn.discount), Gross: Math.round(gn.total) }
+        : { night: n.night.slice(5), Net: Math.round(n.netSales - n.compNet), Gross: Math.round(n.grossSales - n.compGross) };
+    }),
+    [result, recon],
   );
 
   // (grossTallyRows memo removed 2026-07-16 — Gross Sales Tally card retired.)
@@ -999,6 +1009,14 @@ export default function SalesTab() {
               ) : (
                 <div style={{ color: C.grey, fontWeight: 700, fontSize: 12, padding: "8px 0" }}>{reconBusy ? "computing from the GST-report engine…" : "not loaded"}</div>
               )}
+              {/* 🆕 2026-07-16 — running tables aren't settled yet, so they're
+                  not in the GST-engine chart above. Say so where the owner
+                  looks instead of leaving them to wonder about a gap. */}
+              {t.openOrders > 0 ? (
+                <div style={{ marginTop: 10, padding: "8px 10px", background: "#FFF8E1", border: "2px solid #000", borderRadius: 10, fontSize: 12, fontWeight: 800 }}>
+                  ⏳ {inr(t.openGross)} on {t.openOrders} running table{t.openOrders === 1 ? "" : "s"} — unsettled, not included above yet
+                </div>
+              ) : null}
             </div>
             {trendData.length > 1 ? (
               <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16 }}>
@@ -1079,20 +1097,30 @@ export default function SalesTab() {
                   ))}
                 </tr></thead>
                 <tbody>
-                  {result.perNight.map((n: VenueSales) => (
+                  {/* 🆕 2026-07-16 (owner: "this must be accurate") — the money
+                      columns (Net/Gross/Orders/SC/Tax/Discount) now come from
+                      the SAME GST engine as the tiles above, per night, so a
+                      single-night load and a range row read identically.
+                      Guests/Recharges/Not Redeemed stay on the door/wallet
+                      engine (door money, not bill money). Fail-closed: until
+                      the GST numbers land, money cells show "…". */}
+                  {result.perNight.map((n: VenueSales) => {
+                    const gn = recon?.perNight[n.night];
+                    const cell = (v: number | null) => (v === null ? "…" : inr(v));
+                    return (
                     <tr key={n.night} style={{ borderTop: "1px solid #E5E5E5" }}>
                       <td style={{ padding: "8px 10px", fontWeight: 800 }}>{n.night}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, fontWeight: 800 }}>{inr(n.netSales - n.compNet)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.grossSales - n.compGross)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{n.orders}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, fontWeight: 800 }}>{cell(gn ? Math.round(gn.subtotal - gn.discount) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(gn ? Math.round(gn.total) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{gn ? gn.invoiceCount : "…"}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{n.guests}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.serviceCharge)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.tax)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.discount)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(gn ? Math.round(gn.sc) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(gn ? Math.round(gn.cgst + gn.sgst) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(gn ? Math.round(gn.discount) : null)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.recharges)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.notRedeemed)}</td>
                     </tr>
-                  ))}
+                  );})}
                 </tbody>
               </table>
             </div>
