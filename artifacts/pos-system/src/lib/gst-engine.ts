@@ -6,7 +6,7 @@
 // ⚠️ EVERY function here is a behaviour-identical extraction. AuditPage imports
 // these; changing any rule here changes the GST report the CA reconciles.
 // ─────────────────────────────────────────────────────────────────────────────
-import { collection, query, where, getDocs, doc, getDoc, setDoc } from "firebase/firestore";
+import { collection, query, where, getDocs, getDocsFromServer, doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import {
   getBillKotPrintsByRange,
@@ -103,16 +103,25 @@ export type CoverPayInfo = { barWalletSpend: number; directByMethod: Record<stri
 /** 🆕 2026-07-16 — optional diagnostics collector so a silently-failed cover
  *  fetch (fail-open → uncapped Prepaid) becomes VISIBLE in the CSV instead of
  *  producing mystery numbers. Display-only; never changes any amount. */
-export type PrepaidCapDiag = { coversLoaded: number; fetchError: string; cappedBills: number; droppedTotal: number };
-export const newPrepaidCapDiag = (): PrepaidCapDiag => ({ coversLoaded: 0, fetchError: "", cappedBills: 0, droppedTotal: 0 });
+export type PrepaidCapDiag = { coversLoaded: number; fetchError: string; cappedBills: number; droppedTotal: number; fromCache: boolean };
+export const newPrepaidCapDiag = (): PrepaidCapDiag => ({ coversLoaded: 0, fetchError: "", cappedBills: 0, droppedTotal: 0, fromCache: false });
 
 export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: PrepaidCapDiag): Promise<Map<string, CoverPayInfo>> {
   const coverPayByRef = new Map<string, CoverPayInfo>();
   try {
-    const csnap = await getDocs(query(
+    // 🆕 2026-07-16 — MUST be a SERVER read. The POS enables IndexedDB offline
+    // persistence, and on a stalled/flaky connection getDocs() can resolve from
+    // the LOCAL CACHE with a partial cover set (observed live: 127 of 442
+    // covers → the 3 wallet bills that needed capping were missing → Prepaid
+    // silently uncapped). getDocsFromServer() bypasses the cache entirely; if
+    // the server is unreachable it THROWS into the fail-open catch below (old
+    // inference, visible in the diagnostics line) instead of quietly using
+    // stale data.
+    const csnap = await getDocsFromServer(query(
       collection(db, "covers"),
       where("date", ">=", fromYmd), where("date", "<=", toYmd),
     ));
+    if (diag) diag.fromCache = csnap.metadata.fromCache;
     csnap.forEach((doc) => {
       const c = doc.data() as Record<string, unknown>;
       const ref = String(c.ref || "").toUpperCase();
@@ -434,7 +443,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 4; // 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 5; // 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {
