@@ -13,6 +13,7 @@ import { fetchNcForRange, type BillDueDoc } from "@/lib/bill-due";
 import {
   prettyPayMode, BILL_MODE_COLS, gstNightStartMsOf, gstBreakup,
   buildCoverPayMap, buildGstInvoices, makeFillModeAmts, summarizeGstInvoices,
+  newPrepaidCapDiag, GST_NIGHT_SCHEMA,
 } from "@/lib/gst-engine";
 import { closeOnBackdrop } from "@/lib/centered-ui";
 
@@ -373,7 +374,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // residual to the direct tenders recorded on the cover (by method). FAIL-OPEN:
       // any fetch error or missing cover → old inference, byte-identical output.
       // Grand totals / GST / taxable are untouched — only the mode-column split.
-      const coverPayByRef = await buildCoverPayMap(dlFrom, dlTo);
+      // 🆕 2026-07-16 — diagnostics: a silently-failed cover fetch used to
+      // fail-open into uncapped Prepaid with NO trace. The diag object makes
+      // the cap's inputs/outcome visible in the CSV (display-only).
+      const capDiag = newPrepaidCapDiag();
+      const coverPayByRef = await buildCoverPayMap(dlFrom, dlTo, capDiag);
       const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
       const row = (cells: unknown[]) => cells.map(esc).join(",");
       const r2 = (n: number) => Math.round(n * 100) / 100; // 2-decimal rupees
@@ -404,7 +409,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
       // ── GST SUMMARY (over final invoices only) ──
       // Per-bill mode split (HODENT Prepaid cap incl.) — @/lib/gst-engine.
-      const fillModeAmts = makeFillModeAmts(coverPayByRef);
+      const fillModeAmts = makeFillModeAmts(coverPayByRef, capDiag);
 
       const sum = summarizeGstInvoices(invoices, fillModeAmts);
       L.push("=== GST SUMMARY (final invoices only) ===");
@@ -424,6 +429,16 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       for (const col of BILL_MODE_COLS) {
         if (sum.byMode[col]) L.push(row([col, r2(sum.byMode[col])]));
       }
+      // 🆕 2026-07-16 — always-printed diagnostics line: engine version + the
+      // Prepaid-cap trace, so a report can never again hide WHICH build made
+      // it or whether the cover fetch silently failed. Display-only.
+      L.push(row([
+        "Report engine",
+        `schema v${GST_NIGHT_SCHEMA}`,
+        capDiag.fetchError
+          ? `COVER FETCH FAILED (Prepaid NOT capped): ${capDiag.fetchError}`
+          : `covers loaded: ${capDiag.coversLoaded}; wallet bills capped: ${capDiag.cappedBills}; over-stamped Prepaid dropped: ${r2(capDiag.droppedTotal)}`,
+      ]));
       L.push("");
 
       // ── SECTION 1: TAX INVOICE REGISTER ──

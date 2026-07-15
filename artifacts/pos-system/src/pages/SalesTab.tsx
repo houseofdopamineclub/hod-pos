@@ -893,6 +893,12 @@ export default function SalesTab() {
                 so this tab and the GST report read the SAME headline to the
                 rupee. Guests / covers / recharges / wallet tiles stay on the
                 venue engine (they are door/wallet money, not bill money). */}
+            {/* 🆕 2026-07-16 (owner) — BASE PRICE tile before Net Sales: the
+                full menu-price item value billed (food + liquor + NAB) BEFORE
+                any discount = GST report "Item Value" column total. Same
+                engine, display-only: Base Price − Discount = Net Sales. */}
+            <Tile label="Base Price" value={recon ? inr(Math.round(recon.sum.subtotal)) : "…"}
+              sub={recon ? "all items billed at menu price · before discount" : "computing from the GST-report engine…"} />
             <Tile label="Net Sales" value={recon ? inr(Math.round(recon.sum.subtotal - recon.sum.discount)) : "…"} accent={C.accent}
               sub={recon ? "matches GST report · item value − discount" : "computing from the GST-report engine…"} />
             {/* 🆕 2026-07-16 (owner) — Running Orders lives HERE as a tile next

@@ -100,7 +100,13 @@ export type CoverPayInfo = { barWalletSpend: number; directByMethod: Record<stri
  *  the Prepaid-cap map: each bill's inferred Prepaid is capped at the cover's
  *  ACTUAL bar-wallet spend; the residual reallocates to the cover's *_direct
  *  tenders. FAIL-OPEN: any fetch error → empty map → old inference, unchanged. */
-export async function buildCoverPayMap(fromYmd: string, toYmd: string): Promise<Map<string, CoverPayInfo>> {
+/** 🆕 2026-07-16 — optional diagnostics collector so a silently-failed cover
+ *  fetch (fail-open → uncapped Prepaid) becomes VISIBLE in the CSV instead of
+ *  producing mystery numbers. Display-only; never changes any amount. */
+export type PrepaidCapDiag = { coversLoaded: number; fetchError: string; cappedBills: number; droppedTotal: number };
+export const newPrepaidCapDiag = (): PrepaidCapDiag => ({ coversLoaded: 0, fetchError: "", cappedBills: 0, droppedTotal: 0 });
+
+export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: PrepaidCapDiag): Promise<Map<string, CoverPayInfo>> {
   const coverPayByRef = new Map<string, CoverPayInfo>();
   try {
     const csnap = await getDocs(query(
@@ -152,8 +158,10 @@ export async function buildCoverPayMap(fromYmd: string, toYmd: string): Promise<
       }
       coverPayByRef.set(ref, prev);
     });
-  } catch {
+    if (diag) diag.coversLoaded = coverPayByRef.size;
+  } catch (e) {
     // fail-open — inference proceeds uncapped exactly as before
+    if (diag) diag.fetchError = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
   }
   return coverPayByRef;
 }
@@ -285,7 +293,7 @@ export const emptyModes = (): Record<BillModeCol, number> =>
  *  the cover-balance portion = total − sum(tenders) is added to Prepaid,
  *  capped (2026-07-15) at the cover's ACTUAL bar-wallet spend with the residual
  *  reallocated to the cover's *_direct tenders. */
-export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>) {
+export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>, diag?: PrepaidCapDiag) {
   // 🆕 2026-07-16 — RUNNING BUDGET (multi-bill covers). The 2026-07-15 cap
   // checked each bill against the cover's FULL bar-wallet spend, so a cover
   // that paid several bar bills could be credited more Prepaid than it ever
@@ -342,6 +350,7 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>) {
         if (allowed < stampedPrepaid) {
           modeAmts["Prepaid"] = allowed;
           stampedDropped = r2(stampedPrepaid - allowed);
+          if (diag) { diag.cappedBills += 1; diag.droppedTotal = r2(diag.droppedTotal + stampedDropped); }
         }
         rem.barWalletSpend = r2(Math.max(0, rem.barWalletSpend - allowed));
       }
