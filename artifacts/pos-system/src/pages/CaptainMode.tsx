@@ -1680,7 +1680,15 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // payMethod==="aggregator" (above) and the platform discount computes off
   // aggBase = post-wallet `payable` — Zomato 30% still discounts only the
   // remaining ₹2000, exactly as before.
-  const effDiscountPct = discountPct;
+  // 🆕 2026-07-15 (owner) — AGGREGATOR DISCOUNTS ARE NOW PRE-TAX (discount-first),
+  // exactly like in-house discounts: items − platform % FIRST, then SC on the
+  // discounted base, then GST on the discounted food+SC. The old post-tax model
+  // (full SC/GST on gross, discount off the taxed total) is retired per owner
+  // decision 2026-07-15 — GST reports now show tax on the DISCOUNTED value.
+  // `discountPct` stays 0 for aggregator so the in-house manager-PIN discount
+  // gates (which aggregators skip BY DESIGN) are untouched; only the money
+  // breakdown routes the platform % through computeHodBreakdownAdjusted.
+  const effDiscountPct = payMethod === "aggregator" ? (aggEditDiscount || 0) : discountPct;
   // 🆕 2026-06-08 — route the ENTIRE settle bill through computeHodBreakdownAdjusted
   // (discount + SC-toggle aware, 2-decimal SC/GST, ONE final whole-rupee round) so the
   // captain's FINAL AMOUNT === the customer wallet's YOUR TAB === the printed bill, to
@@ -1707,8 +1715,11 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // wallet ₹ (already counted at wallet-load) is double-counted in the agg net.
   // Zero wallet → aggBase === finalAmount (unchanged behaviour).
   const aggBase = walletPaidSoFar > 0 ? payable : finalAmount;
+  // 🆕 2026-07-15 — the platform % is already inside finalAmount (pre-tax, via
+  // effDiscountPct above), so the venue NET = the remaining payable itself. No
+  // second post-tax haircut here — that would double-apply the discount.
   const aggregatorNetAmount = payMethod === "aggregator"
-    ? Math.round(aggBase * (1 - (aggEditDiscount || 0) / 100))
+    ? Math.round(aggBase)
     : undefined;
 
   // 🆕 2026-06-30 (Khushi) — the EFFECTIVE aggregator platform for this settle.
@@ -2231,7 +2242,8 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
       const proceed = await centeredConfirm(
         `${effAggShort} ${aggEditDiscount}% discount applied`,
         `The guest paid ${effAggShort} after a ${aggEditDiscount}% discount.\n` +
-          `Venue collects ₹${aggregatorNetAmount ?? finalAmount} (net) — ₹${finalAmount} is printed for the guest.\n\n` +
+          `Discount is applied BEFORE service charge & GST (like in-house bills).\n` +
+          `Bill total after discount: ₹${finalAmount} — venue collects ₹${aggregatorNetAmount ?? finalAmount}${walletPaidSoFar > 0 ? ` (+ ₹${Math.round(walletPaidSoFar)} wallet already redeemed)` : ""}.\n\n` +
           `Are you sure you want to settle this bill?`,
         "✓ Yes, Confirm",
         "Cancel",
@@ -2407,7 +2419,9 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         // platform discount is settled. Reports show this side-by-side with
         // the gross so admin can reconcile what was billed vs what was paid.
         aggregatorNetAmount,
-        discountPercent: discountPct || undefined,
+        // 🆕 2026-07-15 — aggregator settles now stamp the PRE-TAX platform
+        // discount (effDiscountPct) so reports show it like an in-house discount.
+        discountPercent: effDiscountPct || undefined,
         discountAmount: discountAmt || undefined,
         serviceChargeAmount: scAmt || undefined,
         serviceChargeApplied: serviceCharge,
@@ -2452,18 +2466,21 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           // the venue actually collected (amountPaid). Only the SETTLE receipt changes;
           // the standalone "PRINT BILL" preview is untouched (still a full invoice).
           const isAggPay = payMethod === "aggregator";
+          // 🆕 2026-07-15 — pre-tax aggregator discount: finalAmount is ALREADY the
+          // discounted grand total (discount inside discBreakdown), so the settle
+          // receipt prints exactly like an in-house discounted bill for both paths.
           const settleDiscPct = isAggPay ? (aggEditDiscount || 0) : discountPct;
           // 🆕 2026-07-01 — on a MIXED wallet+aggregator settle the paper TOTAL =
           // what the venue actually realised = wallet redeemed + aggregator net.
           // (No wallet → just the net; in-house → finalAmount, wallet already
           // included in it.) The platform discount is off the covered base (aggBase),
           // so gross-components − discount = total and the tender lines reconcile.
-          const settleTotal = isAggPay
-            ? (aggregatorNetAmount ?? aggBase) + walletPaidSoFar
-            : finalAmount;
-          const settleDiscVal = isAggPay
-            ? Math.max(0, Math.round(aggBase - (aggregatorNetAmount ?? aggBase)))
-            : discountAmt;
+          // 🆕 2026-07-15 — pre-tax model: the printed TOTAL is finalAmount for BOTH
+          // paths (aggregator finalAmount already carries the platform discount;
+          // wallet redemption is inside it too). The discount value printed is the
+          // pre-tax ₹ off the subtotal (discountAmt from the breakdown).
+          const settleTotal = finalAmount;
+          const settleDiscVal = discountAmt;
           // 🆕 2026-07-01 (Khushi) — per-tender "Paid by CASH/CARD/UPI" breakdown at the
           // bill bottom. Mirrors methodLabel: wallet redemption (if any) + the cash side
           // (split parts / single method / aggregator platform net). Sums to the printed
@@ -2474,6 +2491,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             if (splits) {
               for (const s of splits) printTenders.push({ method: s.method.toUpperCase(), amount: Math.round(s.amount) });
             } else if (isAggPay) {
+              // 2026-07-15 — net = payable (discount already pre-tax inside the bill)
               printTenders.push({ method: effAggName.toUpperCase(), amount: Math.round(aggregatorNetAmount ?? payable) });
             } else {
               printTenders.push({ method: payMethod.toUpperCase(), amount: Math.round(payable) });
@@ -2563,9 +2581,11 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             <span style={{ color: "#6B6B6B" }}>Tab Total</span>
             <span style={{ fontWeight: 800, color: "#000" }}>{formatINR(tabTotal)}</span>
           </div>
-          {discountPct > 0 && (
+          {/* 🆕 2026-07-15 — effDiscountPct so the AGGREGATOR pre-tax discount line
+              shows on the sheet exactly like an in-house discount. */}
+          {effDiscountPct > 0 && (
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 16, marginBottom: 6 }}>
-              <span style={{ color: "#FF5733" }}>Discount ({discountPct}%)</span>
+              <span style={{ color: "#FF5733" }}>Discount ({effDiscountPct}%)</span>
               <span style={{ fontWeight: 800, color: "#FF5733" }}>-{formatINR(discountAmt)}</span>
             </div>
           )}
@@ -2578,10 +2598,12 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             <div style={{ marginTop: 4, padding: "6px 8px", borderRadius: 4,
               background: "#FFF0EC", border: "1px solid #FF5733",
               fontSize: 12, color: "#FF5733", lineHeight: 1.5 }}>
-              ℹ Full {formatINR(finalAmount)} is PRINTED to the guest.
+              {/* 🆕 2026-07-15 — pre-tax model: the platform % is applied BEFORE
+                  SC/GST (like in-house), so the printed bill = the discounted total. */}
+              ℹ {formatINR(finalAmount)} is PRINTED to the guest{aggEditDiscount > 0 ? <> (after {effAggShort.toUpperCase()} {aggEditDiscount}% off, taken before SC &amp; GST)</> : null}.
               {walletPaidSoFar > 0 && <> Wallet redeemed {formatINR(walletPaidSoFar)} — {effAggShort.toUpperCase()} covers the remaining {formatINR(payable)}.</>}
               {aggEditDiscount > 0
-                ? <> After {effAggShort.toUpperCase()} {aggEditDiscount}% — venue collects <b>{formatINR(aggregatorNetAmount || 0)}</b>{walletPaidSoFar > 0 ? <> from the platform (+ {formatINR(walletPaidSoFar)} wallet)</> : null}.</>
+                ? <> Venue collects <b>{formatINR(aggregatorNetAmount || 0)}</b>{walletPaidSoFar > 0 ? <> from the platform (+ {formatINR(walletPaidSoFar)} wallet)</> : null}.</>
                 : <> No platform discount — venue collects the full {formatINR(payable)}.</>}
             </div>
           )}
@@ -4272,9 +4294,12 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   // discount → menu ₹1161 but collected ₹1045). Detected via a captain-modified
   // discount % OR a persisted discountAmount on a settled aggregator table.
   const inhouseDiscPct = r.discountPercent || 0;
+  // 🆕 2026-07-15 — exclude platform-tender settles (they stamp aggregatorNetAmount):
+  // under the pre-tax model their discountAmount is the NORMAL platform discount.
   const inhouseDiscOnAgg = isAgg && (
     (!!r.discountModifiedByCaptain && inhouseDiscPct > 0) ||
-    (r.paymentStatus === "paid" && (r.discountAmount || 0) > 0)
+    (r.paymentStatus === "paid" && (r.discountAmount || 0) > 0 &&
+      (r as any).aggregatorNetAmount === undefined)
   );
 
   const borderColor = billReq
@@ -4574,9 +4599,13 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // applied only inside the Settle Bill modal — it must NEVER reduce the printed
     // invoice. So force the print discount to 0 for aggregator bookings. (In-house
     // discounts are also given at settle, never auto on print, so this stays 0.)
+    // 🆕 2026-07-15 (owner) — PRE-TAX aggregator discount on the PRINTED bill too:
+    // the platform % now reduces the subtotal BEFORE SC/GST (discount-first, same
+    // as in-house), so the printed invoice shows the discount line and GST on the
+    // discounted value — matching the settle math and the GST report.
     const discountPct: number = aggName !== "inhouse"
-      ? 0
-      : ((r as any).aggregatorDiscount ?? getAggregatorDiscount(aggName) ?? 0);
+      ? ((r as any).aggregatorDiscount ?? getAggregatorDiscount(aggName) ?? 0)
+      : 0;
     // 🆕 2026-06-08 — canonical single-final-round grand (see Mark-Paid note) so the
     // PRINTED bill total === the customer wallet === Mark Paid, to the rupee.
     // 🆕 (Khushi) — SC is now toggleable on the print preview (printScOn); defaults
@@ -7693,7 +7722,10 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
       // in-house discount, so discount is 0 and this stays false.
       const _aggNm = (r.aggregator || r.source || "inhouse").toLowerCase();
       const _isAggBooking = /swiggy|zomato|eazydiner|eazydinner|payeazy/.test(_aggNm);
-      const inhouseDiscOnAgg = _isAggBooking && (discount > 0 || ((r.discountPercent || 0) > 0 && !!r.discountModifiedByCaptain) || (r.paymentStatus === "paid" && (r.discountAmount || 0) > 0));
+      // 🆕 2026-07-15 — platform-tender settles (aggregatorNetAmount stamped) carry a
+      // NORMAL pre-tax platform discount in discountAmount now — not an in-house ₹-off.
+      const _aggNetStamped = (r as { aggregatorNetAmount?: number }).aggregatorNetAmount !== undefined;
+      const inhouseDiscOnAgg = _isAggBooking && !_aggNetStamped && (discount > 0 || ((r.discountPercent || 0) > 0 && !!r.discountModifiedByCaptain) || (r.paymentStatus === "paid" && (r.discountAmount || 0) > 0));
       // 🆕 2026-07-01 (Khushi) — an AGGREGATOR bill settled via the platform tender
       // collects the NET (the platform discount is taken off the WHOLE gross bill).
       // The panel otherwise showed the full gross with NO discount line. Surface the

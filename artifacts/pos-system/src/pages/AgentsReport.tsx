@@ -840,6 +840,10 @@ export default function AgentsReport() {
           const aggNet = (r as any).aggregatorNetAmount ?? (r.amountPaid ?? aggGross);
           aggDisc = Math.max(0, aggGross - aggNet);
           aggBase = aggGross;
+          // 🆕 2026-07-15 — new pre-tax aggregator settles have gross === net (the
+          // platform % is inside the bill via discountAmount), so fall back to the
+          // stamped pre-tax discount and base it on the full accrual gross.
+          if (aggDisc === 0 && disc > 0) { aggDisc = disc; aggBase = subtotal + sc + tax; }
         }
         if (aggDisc > 0) { v.discAggAmt += aggDisc; v.discAggBase += aggBase; }
       } else {

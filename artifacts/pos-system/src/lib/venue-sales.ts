@@ -446,7 +446,10 @@ export function aggregateNight(
       out.inhouseDiscount += disc;
     } else {
       out.aggregatorDiscount += disc;
-      if (isPaid) {
+      // 2026-07-15 guard — new pre-tax rows carry the discount in `disc` and have
+      // gross === net (adds 0 here). Only add the gross−net platform cut when NO
+      // stamped disc exists (legacy post-tax rows), so a hybrid row can't double-count.
+      if (isPaid && disc === 0) {
         const aggGross = num((r as { aggregatorGrossAmount?: number }).aggregatorGrossAmount) || (num(r.amountPaid) || billFinal);
         const aggNet = (r as { aggregatorNetAmount?: number }).aggregatorNetAmount ?? (r.amountPaid ?? aggGross);
         out.aggregatorDiscount += Math.max(0, aggGross - num(aggNet));
@@ -1017,7 +1020,15 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
       const aggNet = Math.round(num((r as { aggregatorNetAmount?: number }).aggregatorNetAmount ?? r.amountPaid ?? grossWithTax));
       walletPaid = Math.max(0, Math.round(num((r as { walletPaidAmount?: number }).walletPaidAmount))); // wallet redeemed on the same bill (prepaid)
       total = walletPaid + aggNet; // money that actually satisfied the bill
-      disc = Math.max(0, Math.round((grossWithTax - total) * 100) / 100); // platform (post-tax) reduction
+      // 🆕 2026-07-15 (owner) — aggregator settles now stamp a PRE-TAX discount
+      // (discount-first, SC/GST charged on the discounted base — same as in-house).
+      // When discountAmount is stamped, trust it (and mark the row pre-tax so the
+      // per-item SC/GST weighting matches). Legacy rows (no stamp) keep the old
+      // post-tax derivation: reduction = grossWithTax − total.
+      const stampedPreTaxDisc = Math.max(0, Math.round(num(r.discountAmount)));
+      disc = stampedPreTaxDisc > 0
+        ? stampedPreTaxDisc
+        : Math.max(0, Math.round((grossWithTax - total) * 100) / 100); // platform (post-tax) reduction
       net = Math.round((subtotal - disc) * 100) / 100;
     }
     if (total <= 0) return;
@@ -1030,7 +1041,10 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
       closeAt: String((r as { paidAt?: string }).paidAt || r.bookedAt || ""),
       basePrice: subtotal, discount: disc, netSales: net,
       serviceCharge: sc, tax, roundOff, total,
-      postTaxDiscount: !inhouse,
+      // 2026-07-15 — a stamped discountAmount on an aggregator row means the
+      // discount was PRE-tax (new model / FD7-style in-house disc), so weight
+      // SC/GST on the discounted lines like an in-house row.
+      postTaxDiscount: !inhouse && !(num(r.discountAmount) > 0),
       cash: 0, swiggy: 0, zomato: 0, token: 0, card: 0, due: 0, upi: 0, prepaid: 0,
       items: items.map((it) => ({
         n: String(it.n || "—"),

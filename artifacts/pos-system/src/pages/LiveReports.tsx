@@ -330,14 +330,21 @@ export default function LiveReports() {
       // money (open + paid both count toward sales of the night)
       const ch = channelOf(r);
       if (ch === "In-house") A.inhDisc += disc; else A.aggDisc += disc;
-      if (ch !== "In-house" && disc > 0) { aggInhouseDiscCount += 1; aggInhouseDiscAmt += disc; }
+      // 🆕 2026-07-15 — skip rows settled VIA the platform tender (they stamp
+      // aggregatorNetAmount): their discountAmount is the normal PRE-tax platform
+      // discount now, not an unusual in-house ₹-off. FD7-style card settles on an
+      // aggregator booking never stamp aggregatorNetAmount, so the warning stays.
+      if (ch !== "In-house" && disc > 0 && (r as any).aggregatorNetAmount === undefined) { aggInhouseDiscCount += 1; aggInhouseDiscAmt += disc; }
       // 🆕 2026-06-26 (Khushi) — the AGGREGATOR discount is the platform commission
       // knocked off the bill = GROSS billed − NET received (settled aggregator bills
       // only). It lives in aggregatorGrossAmount/aggregatorNetAmount, NOT in the
       // in-house discountAmount/discountPercent fields — so without this the
       // "Aggregator" column always showed ₹0. Mirrors the AGGREGATOR BILLED vs
       // RECEIVED gross/net source exactly (legacy docs fall back to amountPaid → 0).
-      if (ch !== "In-house" && isPaid) {
+      // 2026-07-15 guard — pre-tax rows already added their stamped disc above
+      // (gross === net here anyway); only add gross−net when no disc was stamped
+      // so a hybrid row can't double-count the platform cut.
+      if (ch !== "In-house" && isPaid && disc === 0) {
         const aggGross = (r as any).aggregatorGrossAmount ?? (r.amountPaid || billFinal);
         const aggNet = (r as any).aggregatorNetAmount ?? (r.amountPaid ?? aggGross);
         A.aggDisc += Math.max(0, aggGross - aggNet);
