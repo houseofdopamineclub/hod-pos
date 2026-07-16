@@ -563,6 +563,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
       // ── SECTION 3: KOT REGISTER (operational, itemised) ──
       L.push("=== 3) KOT REGISTER (kitchen / bar order tickets — NOT tax bills) ===");
+      L.push("Operational audit trail only — nothing here counts toward GST. VOIDED bills' tickets and their *** BILL VOIDED / VOID NOTICE *** slips are kept ON PURPOSE (proof the kitchen/bar was told to stop); the voided bill itself is EXCLUDED from the Tax Invoice Register (Section 1).");
       L.push(row(["Date", "Time", "Table", "Customer", "Round", "Sent to", "Item", "Qty", "Rate", "Amount", "Staff", "Punched By", "Reprint"]));
       let kotItemRows = 0;
       for (const k of kots) {
