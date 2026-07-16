@@ -8772,6 +8772,9 @@ export interface FixableCoverTxRow {
   staff: string;
   note: string;
   split?: { cash?: number; upi?: number; card?: number };
+  /** 🆕 2026-07-16 (CA request) — the wallet's GST invoice serial (cover doc's
+   *  first serial), shown so the cashier can match a paper bill to the row. */
+  billNumber?: string;
 }
 
 export interface FixableTableRow {
@@ -8787,6 +8790,9 @@ export interface FixableTableRow {
   paymentSplits?: Array<{ method?: string; amount?: number }>;
   paidAt: string;
   captainName: string;
+  /** 🆕 2026-07-16 (CA request) — the bill's GST invoice number so the cashier
+   *  can find the exact wrongly-settled bill from the paper copy. */
+  billNumber?: string;
 }
 
 export type FixablePayRow = FixableCoverTxRow | FixableTableRow;
@@ -8804,31 +8810,46 @@ function isFixableTableMode(mode: string): boolean {
  *  (normally [tonight, yesterday]). Throws on failure — the modal shows the
  *  error + RETRY (this is a deliberate admin action, not a floor-blocking
  *  path, so we surface failures instead of silently returning []). */
-export async function fetchFixablePayments(nights: string[]): Promise<FixablePayRow[]> {
+export async function fetchFixablePayments(nights: string[]): Promise<{ rows: FixablePayRow[]; partial: boolean }> {
   await authReady;
   const rows: FixablePayRow[] = [];
+  // 🆕 2026-07-16 — one failing source (e.g. tableHistory perms on a dev
+  // build) no longer blanks the whole tool. We tally sources: if EVERY
+  // source failed → throw (old fail-closed behavior); if only some failed →
+  // return what we have with partial:true so the modal shows a warning.
+  let okSources = 0, failedSources = 0;
   for (const night of nights) {
     // ── covers: recharge / walk-in topup transactions ──
-    const cvSnap = await getDocs(query(collection(db, COVERS_COL), where("date", "==", night)));
-    cvSnap.forEach((d) => {
+    let cvSnap;
+    try {
+      cvSnap = await getDocs(query(collection(db, COVERS_COL), where("date", "==", night)));
+      okSources++;
+    } catch { failedSources++; cvSnap = null; }
+    cvSnap?.forEach((d) => {
       const cv = d.data() as HodCover & { date?: string };
       for (const tx of cv.transactions || []) {
         const t = String(tx.type || "");
         if (!FIXABLE_TX_RE.test(t)) continue; // skips online_topup + redemptions
         const amt = Number(tx.amount) || 0;
         if (amt <= 0) continue;
+        const cvInv = String((cv as { invoiceNumber?: string }).invoiceNumber || "");
         rows.push({
           kind: "cover", coverId: d.id,
           coverRef: cv.ref || d.id, coverName: cv.name || "", coverPhone: cv.phone || "",
           night, txTimestamp: String(tx.timestamp || ""), txType: t,
           amount: amt, staff: tx.staff || "", note: tx.note || "",
           ...(tx.split ? { split: tx.split } : {}),
+          ...(cvInv ? { billNumber: cvInv } : {}),
         });
       }
     });
     // ── settled table bills: live + released archive ──
     for (const col of [TABLE_RES_COL, TABLE_HISTORY_COL] as const) {
-      const snap = await getDocs(query(collection(db, col), where("date", "==", night)));
+      let snap;
+      try {
+        snap = await getDocs(query(collection(db, col), where("date", "==", night)));
+        okSources++;
+      } catch { failedSources++; continue; }
       snap.forEach((d) => {
         const r = d.data() as Record<string, unknown>;
         if ((String(r.paymentStatus || "")).toLowerCase() !== "paid") return;
@@ -8846,9 +8867,14 @@ export async function fetchFixablePayments(nights: string[]): Promise<FixablePay
           ...(Array.isArray(r.paymentSplits) && r.paymentSplits.length
             ? { paymentSplits: r.paymentSplits as Array<{ method?: string; amount?: number }> } : {}),
           paidAt: String(r.paidAt || ""), captainName: String(r.captainName || ""),
+          ...(r.invoiceNumber || r.billNumber
+            ? { billNumber: String(r.invoiceNumber || r.billNumber) } : {}),
         });
       });
     }
+  }
+  if (okSources === 0 && failedSources > 0) {
+    throw new Error("Couldn't load settled payments.");
   }
   // Latest first — cover txs by their tx time, tables by paidAt.
   rows.sort((a, b) => {
@@ -8856,7 +8882,7 @@ export async function fetchFixablePayments(nights: string[]): Promise<FixablePay
     const tb = b.kind === "cover" ? b.txTimestamp : b.paidAt;
     return tb.localeCompare(ta);
   });
-  return rows;
+  return { rows, partial: failedSources > 0 };
 }
 
 const FIX_METHOD_LABEL: Record<FixablePayMethod, string> = { cash: "Cash", upi: "UPI", card: "Card" };

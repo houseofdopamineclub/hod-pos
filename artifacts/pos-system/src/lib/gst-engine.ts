@@ -249,16 +249,36 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
   for (const [key, b] of finalByRef.entries()) {
     if (isNcExclude(b.paymentMethod)) finalByRef.delete(key);
   }
+  // 🆕 2026-07-16 v2 (CA, owner-confirmed) — every NC bar BILL DUE punch is
+  // now a REAL per-round GST invoice with its own fresh sequential HOD serial
+  // (round-only doctrine); the later settlement records the payment only and
+  // prints nothing. So: NC "BILL DUE" rows WITH a real HOD serial STAY in the
+  // register; only serialless legacy interim slips (pre-flip punches, whose
+  // sale enters via the settle receipt instead) are dropped.
+  // SCOPE: tableId "NC" ONLY — Captain Mode also prints legitimate settled
+  // table invoices with pm "BILL DUE" (real table, resolveTableInvoiceNumber
+  // serial); those MUST stay in the register.
+  for (const [key, b] of finalByRef.entries()) {
+    if (
+      (b.tableId || "").toUpperCase() === "NC" &&
+      (b.paymentMethod || "").toLowerCase().replace(/[\s_-]/g, "") === "billdue" &&
+      !(b.billNumber || "").toUpperCase().startsWith("HOD")
+    ) finalByRef.delete(key);
+  }
   // Also exclude any ₹0 bill (nothing collected, no GST due).
   for (const [key, b] of finalByRef.entries()) {
     if ((b.total || 0) <= 0) finalByRef.delete(key);
   }
   // Defence-in-depth: any bill from the NC bar tab (tableId = "NC") that has
   // zero GST is a comp / ladies / owner bill regardless of paymentMethod string.
+  // 🆕 2026-07-16 (CA) — EXCEPT bills carrying a REAL GST serial (HOD…): a
+  // settled BILL DUE tab that happens to be all-alcohol (GST-exempt → cgst 0)
+  // is still a numbered tax invoice with real money — never drop it.
   for (const [key, b] of finalByRef.entries()) {
     if (
       (b.tableId || "").toUpperCase() === "NC" &&
-      (b.cgst || 0) === 0 && (b.sgst || 0) === 0
+      (b.cgst || 0) === 0 && (b.sgst || 0) === 0 &&
+      !(b.billNumber || "").toUpperCase().startsWith("HOD")
     ) finalByRef.delete(key);
   }
 
@@ -463,7 +483,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 7; // 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 9; // 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {

@@ -28,7 +28,7 @@ import {
   computeNcBill,
   // 🆕 2026-06-30 — NC rework (3 kinds: comp / billdue / owner)
   NC_COMP_CAP, computeItemSubtotal, computeChargeBill, checkCompCap,
-  upsertOpenBillDueRound, upsertOpenOwnerRound, addBillDuePayment, waiveOwnerBillDue, subscribeOpenNc,
+  upsertOpenBillDueRound, upsertOpenOwnerRound, addBillDuePayment, waiveOwnerBillDue, subscribeOpenNc, stampBillDueRoundInvoice,
   type BillDueDoc, type BillDueItem, type NcRole, type NcPaymentMethod, type NcKind,
 } from "@/lib/bill-due";
 // 🔄 2026-05-25 (Khushi) — WaiterCallBanner removed from BarMode. Bartender
@@ -5254,6 +5254,8 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           paymentMethod: "COMPLIMENTARY",
           approvedBy: approvedBy.trim() || undefined,
           notes: ncNote.trim() || undefined,
+          // 🆕 2026-07-16 (CA) — print the NC register number on the paper.
+          billNumber: ncInvNum || undefined,
           token,
         }));
         due = 0; label = "COMP (FREE)";
@@ -5284,6 +5286,8 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           paymentMethod: "LADIES FREE DRINKS",
           approvedBy: approvedBy.trim() || undefined,
           notes: ncNote.trim() || undefined,
+          // 🆕 2026-07-16 (CA) — print the NC register number on the paper.
+          billNumber: ncInvNum || undefined,
           token,
         }));
         due = 0; label = "LADIES FREE DRINKS";
@@ -5312,24 +5316,45 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       } else {
         // BILL DUE — full SC + GST; append to the matched open running tab or
         // open a fresh one (txn re-checks status==="open" inside the lib).
+        // 🆕 2026-07-16 (CA, owner-confirmed) — EVERY BILL DUE punch is a REAL
+        // per-round GST invoice (fresh sequential serial, date, GSTIN) — same
+        // round-only doctrine as bar wallet bills. Items still accrue on the
+        // guest's running tab; the later settlement records the payment ONLY
+        // (no invoice at settle — the punch bills ARE the invoices).
+        // Serial is allocated BEFORE the upsert: the round is marked
+        // punchInvoiced ONLY when a real serial exists. If allocation fails
+        // twice, this punch prints a serialless INTERIM slip (excluded from
+        // the GST register) and the settle fallback invoices the round at
+        // clear time — a sale can never silently vanish from the register.
+        let gstSerial = "";
+        try { gstSerial = await allocateInvoiceNumber(); } catch { /* retry below */ }
+        if (!gstSerial) { try { gstSerial = await allocateInvoiceNumber(); } catch { /* keep "" */ } }
         const res = await upsertOpenBillDueRound(
           { name: name.trim(), phone: phone.replace(/\D/g, ""), role, approvedBy: approvedBy.trim(), staff: staffName },
-          docItems, ncNote.trim(), billDueMatch?.id,
+          docItems, ncNote.trim(), billDueMatch?.id, !!gstSerial,
         );
         due = res.balanceDue;
         label = "BILL DUE — BALANCE";
         // 🆕 BILL DUE bill — NORMAL full bill (10% SC + GST, alcohol exempt) for
         // THIS round's items, same math as a regular bar bill. Best-effort.
-        billBestEffort(printBill({
-          tableId: "NC", floorLabel: `NC · ${role}`,
-          customerName: name.trim(), staff: staffName,
-          items: billItems,
-          amounts: { subtotal: chargeBill.subtotal, serviceCharge: chargeBill.serviceCharge, cgst: chargeBill.cgst, sgst: chargeBill.sgst, discount: 0, roundOff: chargeBill.roundOff, total: chargeBill.total },
-          paymentMethod: "BILL DUE",
-          approvedBy: approvedBy.trim() || undefined,
-          notes: ncNote.trim() || undefined,
-          token,
-        }));
+        billBestEffort((async () => {
+          const printedOk = await printBill({
+            tableId: "NC", floorLabel: `NC · ${role}`,
+            customerName: name.trim(), staff: staffName,
+            items: billItems,
+            amounts: { subtotal: chargeBill.subtotal, serviceCharge: chargeBill.serviceCharge, cgst: chargeBill.cgst, sgst: chargeBill.sgst, discount: 0, roundOff: chargeBill.roundOff, total: chargeBill.total },
+            paymentMethod: "BILL DUE",
+            billNumber: gstSerial || undefined,
+            approvedBy: approvedBy.trim() || undefined,
+            notes: ncNote.trim() || undefined,
+            token,
+          });
+          // Serial stamped on the tab doc ONLY after a confirmed print — a
+          // failed print must not look "invoiced" (audit trail; the round
+          // itself is already marked punchInvoiced inside the upsert txn).
+          if (printedOk && gstSerial && res.id) void stampBillDueRoundInvoice(res.id, gstSerial);
+          return printedOk;
+        })());
         if (due > 0 && phone.replace(/\D/g, "").length >= 10) {
           sendBillDueWhatsApp(phone, name.trim(), due, docItems, token).catch(() => {});
         }
@@ -5964,6 +5989,64 @@ function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffN
       if (!res.ok) { await centeredAlert("FAILED", "Could not record payment. Try again.", "error", true); }
       else {
         const left = res.balanceDue ?? 0;
+        // 🆕 2026-07-16 v2 (CA, owner-confirmed) — settlement records the
+        // payment ONLY. No invoice is printed here: every BILL DUE punch now
+        // prints its own real per-round GST invoice at punch time (see the
+        // punch flow), so the invoices already exist when the tab clears.
+        // LEGACY FALLBACK: rounds punched BEFORE the flip have only serialless
+        // interim slips (excluded from the register) — on full clear, those
+        // rounds still get THE settle invoice so the sale enters the register.
+        // Post-flip rounds carry `punchInvoiced: true` (set inside the upsert
+        // transaction at punch time) and are NEVER re-billed here, even if the
+        // fire-and-forget serial stamp was lost — no double-count path.
+        if (left <= 0.5) {
+          try {
+            const rounds = r.rounds || [];
+            const uninvoicedRounds = rounds.filter((rd) => !rd.punchInvoiced);
+            const uninvoicedItems: BillDueItem[] =
+              rounds.length > 0
+                ? uninvoicedRounds.flatMap((rd) => rd.items || [])
+                : (r.items || []); // ancient docs without rounds[] = pure pre-flip
+            if (uninvoicedItems.length > 0) {
+              let gstSerial = await allocateInvoiceNumber();
+              if (!gstSerial) { try { gstSerial = await allocateInvoiceNumber(); } catch { /* keep "" */ } }
+              const fullTab = rounds.length === 0 || uninvoicedRounds.length === rounds.length;
+              // Whole-tab legacy clear → authoritative stored totals (2-decimal,
+              // set by the NC bill engine); hybrid (some rounds already
+              // invoiced) → same engine math over just the uninvoiced rounds.
+              const cb = fullTab ? null : computeChargeBill(uninvoicedItems);
+              const sub = fullTab ? (r.subtotal || 0) : cb!.subtotal;
+              const sc = fullTab ? (r.serviceCharge || 0) : cb!.serviceCharge;
+              const gst = fullTab ? (r.tax || 0) : cb!.cgst + cb!.sgst;
+              const tb = fullTab ? (typeof r.totalBill === "number" ? r.totalBill : sub + sc + gst) : cb!.total;
+              const roundOff = fullTab ? tb - (sub + sc + gst) : cb!.roundOff;
+              // Method-wise tender split: every prior partial payment + this one
+              // (only meaningful when the invoice covers the whole tab).
+              const tenderMap = new Map<string, number>();
+              const mk = method.toUpperCase();
+              if (fullTab) {
+                for (const p of r.payments || []) {
+                  const k = String(p.method || "cash").toUpperCase();
+                  tenderMap.set(k, (tenderMap.get(k) || 0) + (Number(p.amount) || 0));
+                }
+                tenderMap.set(mk, (tenderMap.get(mk) || 0) + (res.applied ?? amt));
+              } else {
+                tenderMap.set(mk, tb);
+              }
+              const tenders = Array.from(tenderMap, ([m, a]) => ({ method: m, amount: Math.round(a * 100) / 100 }));
+              await printBill({
+                tableId: "NC", floorLabel: `NC · ${r.role || "GUEST"}`,
+                customerName: r.customerName || "Guest", staff: staffName,
+                items: uninvoicedItems.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t })),
+                amounts: { subtotal: sub, serviceCharge: sc, cgst: gst / 2, sgst: gst / 2, discount: 0, roundOff, total: tb },
+                paymentMethod: tenders.length > 1 ? "SPLIT" : mk,
+                tenders,
+                billNumber: gstSerial || `NC-${r.token || (r.customerName || "GUEST").slice(0, 4).toUpperCase()}`,
+                token: r.token || undefined,
+              });
+            }
+          } catch { /* fail-open — payment already recorded */ }
+        }
         await centeredAlert(
           left <= 0.5 ? "✅ TAB CLEARED" : "✅ PAYMENT TAKEN",
           left <= 0.5
@@ -6051,6 +6134,13 @@ function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffN
         // (subtotal + SC + GST), so the printed line-items always reconcile
         // exactly: subtotal + SC + cgst + sgst − discount + roundOff === total.
         const roundOff = g.totalBill - (g.subtotal + g.serviceCharge + g.tax);
+        // 🆕 2026-07-16 (CA) — BILL DUE settle bill is THE tax invoice for the
+        // whole tab (all rounds), so it gets a REAL sequential GST serial from
+        // the same counter as every captain/bar bill. The per-round prints are
+        // interim balance slips (excluded from the GST register by the engine).
+        // WAIVED = written off, no money collected → NOT a tax invoice; keeps
+        // the legacy NC-token reference instead of burning a serial.
+        const gstSerial = method === "waived" ? "" : await allocateInvoiceNumber();
         await printBill({
           tableId: "NC",
           floorLabel: `NC · ${g.role}`,
@@ -6059,7 +6149,7 @@ function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffN
           items: g.items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t })),
           amounts: { subtotal: g.subtotal, serviceCharge: g.serviceCharge, cgst, sgst, discount: billDiscount, roundOff, total: finalAmt, discountPct: effPct },
           paymentMethod: method === "waived" ? "WAIVED" : method.toUpperCase(),
-          billNumber: `NC-${g.tokens[0] || g.customerName.slice(0, 4).toUpperCase()}`,
+          billNumber: gstSerial || `NC-${g.tokens[0] || g.customerName.slice(0, 4).toUpperCase()}`,
           token: g.tokens[0],
         });
       } catch { /* fail-open — the settle already succeeded; don't surface a print error as a settle failure */ }

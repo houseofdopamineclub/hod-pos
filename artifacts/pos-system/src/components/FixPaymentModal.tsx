@@ -83,6 +83,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
   const [step, setStep] = useState<Step>("search");
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState("");
+  const [partial, setPartial] = useState(false);
   const [rows, setRows] = useState<FixablePayRow[]>([]);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<FixablePayRow | null>(null);
@@ -98,10 +99,10 @@ export default function FixPaymentModal({ staffName, onClose }: {
   useEffect(() => () => { alive.current = false; }, []);
 
   const load = async () => {
-    setLoading(true); setLoadErr("");
+    setLoading(true); setLoadErr(""); setPartial(false);
     try {
       const r = await fetchFixablePayments([tonight, yesterday]);
-      if (alive.current) setRows(r);
+      if (alive.current) { setRows(r.rows); setPartial(r.partial); }
     } catch {
       if (alive.current) setLoadErr("Couldn't load settled payments — check the connection and retry.");
     } finally {
@@ -118,12 +119,14 @@ export default function FixPaymentModal({ staffName, onClose }: {
         return r.coverName.toLowerCase().includes(term)
           || r.coverPhone.includes(term)
           || r.coverRef.toLowerCase().includes(term)
-          || r.staff.toLowerCase().includes(term);
+          || r.staff.toLowerCase().includes(term)
+          || (r.billNumber || "").toLowerCase().includes(term);
       }
       return r.tableId.toLowerCase().includes(term)
         || r.name.toLowerCase().includes(term)
         || r.phone.includes(term)
-        || r.captainName.toLowerCase().includes(term);
+        || r.captainName.toLowerCase().includes(term)
+        || (r.billNumber || "").toLowerCase().includes(term);
     });
   }, [rows, q]);
 
@@ -219,12 +222,19 @@ export default function FixPaymentModal({ staffName, onClose }: {
 
         {step === "search" && (
           <>
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by name / phone / ref / table / staff" style={S.input} />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter by bill no / name / phone / ref / table / staff" style={S.input} />
             {loading ? (
               <div style={{ padding: "26px 0", textAlign: "center", fontSize: 13, fontWeight: 800, color: "#6B6B6B" }}>Loading settled payments…</div>
             ) : loadErr ? (
               <>
                 <div style={S.err}>{loadErr}</div>
+                <button onClick={() => void load()} style={{ ...S.btn("#FF90E8"), width: "100%", marginTop: 10 }}>↻ RETRY</button>
+              </>
+            ) : partial && filtered.length === 0 ? (
+              <>
+                <div style={{ marginTop: 10, padding: "10px 12px", borderRadius: 10, background: "#FFF7CC", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 800 }}>
+                  ⚠️ Some payment records couldn't be loaded and nothing else was found — retry before concluding there's nothing to fix.
+                </div>
                 <button onClick={() => void load()} style={{ ...S.btn("#FF90E8"), width: "100%", marginTop: 10 }}>↻ RETRY</button>
               </>
             ) : filtered.length === 0 ? (
@@ -234,6 +244,11 @@ export default function FixPaymentModal({ staffName, onClose }: {
               </div>
             ) : (
               <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+                {partial && (
+                  <div style={{ padding: "8px 12px", borderRadius: 10, background: "#FFF7CC", border: "2px solid #000", color: "#000", fontSize: 11, fontWeight: 800 }}>
+                    ⚠️ Some records couldn't be loaded — if the bill you need is missing, tap RETRY from a fresh open.
+                  </div>
+                )}
                 {filtered.slice(0, 60).map((r) => {
                   const key = r.kind === "cover" ? `c-${r.coverId}-${r.txTimestamp}` : `t-${r.col}-${r.docId}`;
                   const isPast = r.night < tonight;
@@ -247,6 +262,11 @@ export default function FixPaymentModal({ staffName, onClose }: {
                         </span>
                         <span style={{ fontSize: 13, fontWeight: 900, color: "#000" }}>₹{(r.kind === "cover" ? r.amount : r.amountPaid).toLocaleString("en-IN")}</span>
                       </div>
+                      {r.billNumber && (
+                        <div style={{ fontSize: 11, fontWeight: 900, color: "#000", marginTop: 3 }}>
+                          🧾 Bill {r.billNumber}
+                        </div>
+                      )}
                       <div style={{ fontSize: 11, fontWeight: 700, color: "#6B6B6B", marginTop: 3 }}>
                         {rowModeLabel(r)} · {fmtTimeIST(r.kind === "cover" ? r.txTimestamp : r.paidAt)}
                         {isPast ? " · LAST NIGHT" : ""} · by {r.kind === "cover" ? (r.staff || "?") : (r.captainName || "?")}
@@ -269,6 +289,9 @@ export default function FixPaymentModal({ staffName, onClose }: {
               <div style={{ fontSize: 14, fontWeight: 900, color: "#000" }}>
                 {sel.kind === "cover" ? `🍸 ${sel.coverName || sel.coverRef}` : `🍽 Table ${sel.tableId}${sel.name ? ` · ${sel.name}` : ""}`}
               </div>
+              {sel.billNumber && (
+                <div style={{ fontSize: 12, fontWeight: 900, color: "#000", marginTop: 4 }}>🧾 Bill {sel.billNumber}</div>
+              )}
               <div style={{ fontSize: 12, fontWeight: 700, color: "#6B6B6B", marginTop: 4 }}>
                 ₹{(sel.kind === "cover" ? sel.amount : sel.amountPaid).toLocaleString("en-IN")} · currently {rowModeLabel(sel)}
                 {sel.night < tonight ? " · LAST NIGHT" : " · TONIGHT"}

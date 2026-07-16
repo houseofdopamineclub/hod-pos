@@ -17,7 +17,7 @@
 // Khushi UX: ALL-CAPS labels. ONE STEP AT A TIME.
 
 import {
-  addDoc, collection, doc, getDocs, onSnapshot, orderBy, query,
+  addDoc, arrayUnion, collection, doc, getDocs, onSnapshot, orderBy, query,
   runTransaction, serverTimestamp, updateDoc, where,
 } from "firebase/firestore";
 import { db } from "./firebase";
@@ -67,6 +67,12 @@ export interface NcRound {
   serviceCharge: number;
   tax: number;              // GST (₹)
   total: number;            // tax-inclusive grand total for this round
+  /** 🆕 2026-07-16 (CA flip) — true when the punch flow prints (or attempts)
+   *  a real per-round GST invoice for this round. Set INSIDE the transactional
+   *  upsert, so the settle-time legacy fallback never re-invoices a post-flip
+   *  round even if the fire-and-forget serial stamp is lost. Pre-flip rounds
+   *  lack the field → treated as uninvoiced at settle. */
+  punchInvoiced?: boolean;
   note?: string | null;
   by?: string | null;       // staff who punched the round
 }
@@ -168,6 +174,11 @@ export interface BillDueDoc {
   /** Distinct operational nights that have a round (array-contains query for the
    *  per-night Sales accrual without scanning the whole collection). */
   roundNights?: string[] | null;
+  /** 🆕 2026-07-16 (CA flip) — real GST serials allocated per PUNCH (round-only
+   *  doctrine: each punch prints its own tax invoice). Tabs with entries here
+   *  settle payment-only; tabs WITHOUT any (legacy, pre-flip) still get a
+   *  settle invoice so the sale enters the register. */
+  roundInvoiceNumbers?: string[] | null;
   /** Distinct operational nights a payment was collected (per-night tender pie). */
   paymentNights?: string[] | null;
   /** Newest round's night — used to sort the open-tabs picker. */
@@ -391,6 +402,10 @@ export async function upsertOpenBillDueRound(
   roundItems: BillDueItem[],
   note?: string,
   existingOpenId?: string,
+  // 🆕 2026-07-16 flip — true ONLY when the caller already holds a real GST
+  // serial for this round's punch invoice. Serialless punches stay uninvoiced
+  // (interim slip) so the settle fallback bills them — no vanished sale.
+  punchInvoiced?: boolean,
 ): Promise<{ id: string; balanceDue: number; totalBill: number; created: boolean }> {
   const night = getOperationalNightStr();
   const at = new Date().toISOString();
@@ -398,6 +413,7 @@ export async function upsertOpenBillDueRound(
   const round: NcRound = {
     night, at, items: roundItems,
     subtotal: cb.subtotal, serviceCharge: cb.serviceCharge, tax: cb.gst, total: cb.total,
+    punchInvoiced: !!punchInvoiced,
     note: note || null, by: person.staff || null,
   };
   const nameKey = _slugName(person.name);
@@ -611,6 +627,20 @@ export async function addBillDuePayment(
   } catch (e) {
     console.warn("[billDue.payment] txn failed", e);
     return { ok: false };
+  }
+}
+
+/** 🆕 2026-07-16 (CA flip) — record the real GST serial allocated for a punch
+ *  on the tab doc. Fire-and-forget from the print path; failure only means the
+ *  legacy settle-invoice fallback fires at clear time (never double-counts in
+ *  the register — the engine dedups on serial, and worst case is one extra
+ *  paper invoice, flagged for the CA). */
+export async function stampBillDueRoundInvoice(id: string, serial: string): Promise<void> {
+  if (!id || !serial) return;
+  try {
+    await updateDoc(doc(db, COL, id), { roundInvoiceNumbers: arrayUnion(serial), updatedAt: serverTimestamp() });
+  } catch (e) {
+    console.warn("[billDue.stampRoundInvoice] failed", e);
   }
 }
 
