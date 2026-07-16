@@ -7579,6 +7579,9 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   }, [txOpen, txPastMode, txEffNight]);
   // 🆕 2026-06-12 v3.268 (Khushi) — OPEN / CLEARED tables filter for the panel.
   const [txFilter, setTxFilter] = useState<"all" | "open" | "cleared" | "voided" | "items_voided" | "aggregator" | "complimentary">("all");
+  // 🆕 2026-07-16 (owner) — search box for the TABLE TRANSACTIONS panel: pull a
+  // table by bill number, table, guest name, phone or booking ref. Display-only.
+  const [txSearch, setTxSearch] = useState("");
 
   // 🆕 2026-07-01 (Khushi) — CAPTAIN BILL DUE panel. Staff friends & family tabs
   // (opened via the captain settle "BILL DUE (STAFF F&F)" option — identified by
@@ -7957,7 +7960,10 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
         if (_pb && !_genericBy.test(_pb)) { _handler = _pb; break; }
       }
       const _captain = _handler || ((r.captainName || (r as { createdBy?: string }).createdBy || "") as string).trim();
+      // 🆕 2026-07-16 (owner) — surface the GST bill number on the card + search.
+      const invoiceNumber = String((r as { invoiceNumber?: string }).invoiceNumber ?? "").trim();
       return {
+        invoiceNumber,
         r, rounds, allItems, billed, subtotal, discount, discountPct, serviceCharge, tax,
         isPaid, amountPaid, walletPaid, estimated, override, inhouseDiscOnAgg, released, cleared,
         isVoided, isItemsVoided, itemsVoidedCount, voidedItemsList, isAgg, isComp, compValue, isBillDue, isOwnerTab, captain: _captain,
@@ -8017,7 +8023,18 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
     : txFilter === "aggregator" ? txRows.filter((r) => r.isAgg)
     : txFilter === "complimentary" ? txRows.filter((r) => r.isComp)
     : txRows;
-  const txShown = (txFull || txFilter !== "all") ? txFiltered : txFiltered.slice(0, 10);
+  // 🆕 2026-07-16 (owner) — free-text search over the filtered rows: bill number
+  // (invoiceNumber), table, guest name, phone, booking ref. Case-insensitive
+  // substring match; while searching, ALL matches show (no 10-row cap).
+  const _txQ = txSearch.trim().toLowerCase();
+  const txSearched = _txQ
+    ? txFiltered.filter((row) => {
+        const r = row.r;
+        return [row.invoiceNumber, r.tableId, r.customerName, r.phone, r.bookingRef]
+          .some((v) => (v || "").toLowerCase().includes(_txQ));
+      })
+    : txFiltered;
+  const txShown = (_txQ || txFull || txFilter !== "all") ? txSearched : txSearched.slice(0, 10);
   const _txStatusPill = (status: string, mode?: string) => {
     if (status === "paid") return { label: mode ? `✅ PAID · ${mode.toUpperCase()}` : "✅ PAID", bg: "#23A094", fg: "#fff" };
     if (status === "bill_requested") return { label: "🧾 BILL REQUESTED", bg: "#FF5733", fg: "#fff" };
@@ -8029,12 +8046,12 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
     const L: string[] = [];
     L.push(`HOD Table Transactions,${esc(night)}`);
     L.push("");
-    L.push(["Date & Time", "Table", "Floor", "Captain", "Customer", "Phone", "Ref", "Subtotal Rs", "Discount Rs", "Service Charge Rs", "GST Tax Rs", "Bill Total Rs", "Amount Paid Rs", "Wallet Redeemed Rs", "Payment Mode", "Status", "Items Ordered"].join(","));
+    L.push(["Date & Time", "Table", "Floor", "Captain", "Customer", "Phone", "Ref", "Bill Number", "Subtotal Rs", "Discount Rs", "Service Charge Rs", "GST Tax Rs", "Bill Total Rs", "Amount Paid Rs", "Wallet Redeemed Rs", "Payment Mode", "Status", "Items Ordered"].join(","));
     for (const row of txRows) {
       const r = row.r;
       const items = row.rounds.flatMap((rd) => (rd.items || []).map((it) => `${it.qty}x ${it.n}`)).join("; ");
       L.push([
-        _txTime(row.ms), r.tableId || "", r.floorLabel || r.floor || "", row.captain || "", r.customerName || "", r.phone || "", r.bookingRef || "",
+        _txTime(row.ms), r.tableId || "", r.floorLabel || r.floor || "", row.captain || "", r.customerName || "", r.phone || "", r.bookingRef || "", row.invoiceNumber || "",
         Math.round(row.subtotal), Math.round(row.discount), Math.round(row.serviceCharge), Math.round(row.tax), Math.round(row.billed),
         row.isBillDue ? "" : row.isPaid ? Math.round(row.amountPaid) : "", Math.round(row.walletPaid), row.isOwnerTab ? "owner" : row.isBillDue ? "billdue" : (r.paymentMode || ""),
         row.isOwnerTab ? `${row.status} (owners tab)` : row.isBillDue ? `${row.status} (bill due / staff tab)` : row.released ? `${row.status} (released)` : row.estimated ? `${row.status} (estimated)` : row.override ? `${row.status} (SC waiver/adjusted)` : row.status, items,
@@ -8746,6 +8763,28 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                     🔒 VIEW ONLY — the real numbers can't be changed here.
                   </div>
 
+                  {/* 🆕 2026-07-16 (owner) — search box: pull a table by bill number,
+                      table, guest name, phone or booking ref. Shows ALL matches. */}
+                  <div style={{ position: "relative", marginBottom: 10 }}>
+                    <input
+                      value={txSearch}
+                      onChange={(e) => setTxSearch(e.target.value)}
+                      placeholder="🔍 Search bill no / table / name / phone / ref…"
+                      style={{ width: "100%", boxSizing: "border-box", padding: "11px 40px 11px 12px", borderRadius: 9, border: "2px solid #000", background: "#fff", color: "#000", fontSize: 13, fontWeight: 700, fontFamily: "'Space Grotesk',sans-serif", outline: "none" }}
+                    />
+                    {txSearch && (
+                      <button onClick={() => setTxSearch("")}
+                        style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)", width: 28, height: 28, borderRadius: 7, border: "2px solid #000", background: "#FF90E8", color: "#000", fontSize: 13, fontWeight: 900, cursor: "pointer", lineHeight: 1 }}>
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                  {_txQ && (
+                    <div style={{ fontSize: 11, fontWeight: 800, color: "#6B6B6B", marginBottom: 8 }}>
+                      {txSearched.length === 0 ? `No tables match "${txSearch.trim()}".` : `${txSearched.length} table${txSearched.length === 1 ? "" : "s"} match${txSearched.length === 1 ? "es" : ""} "${txSearch.trim()}"`}
+                    </div>
+                  )}
+
                   {/* 🆕 2026-06-12 v3.268 (Khushi) — OPEN / CLEARED tables tabs.
                       OPEN = tables still running (not settled); CLEARED = settled
                       (paid) tables. Tap a tab to see that complete list. */}
@@ -8802,6 +8841,12 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                             <div style={{ fontSize: 13, color: "#6B6B6B", fontWeight: 700, marginTop: 3 }}>
                               {r.phone || "—"}{r.bookingRef ? ` · ${shortRef(r.bookingRef)}` : ""}
                             </div>
+                            {/* 🆕 2026-07-16 (owner) — GST bill number on the card. */}
+                            {row.invoiceNumber && (
+                              <div style={{ fontSize: 13, color: "#000", fontWeight: 900, marginTop: 2 }}>
+                                🧾 {row.invoiceNumber}
+                              </div>
+                            )}
                             {/* 🆕 2026-07-01 (Khushi) — captain handling this table, so
                                 the log shows who is doing what. */}
                             <div style={{ fontSize: 13, color: "#23A094", fontWeight: 800, marginTop: 2 }}>

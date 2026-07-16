@@ -152,30 +152,38 @@ export function addReservationTender(mix: TenderMix, r: {
 // morning (event closing time) and then expire.
 // HISTORY: next-day NOON → 3:00 AM (2026-06-15) → 2:00 AM (2026-07-09, event ends at 2 AM).
 // 2:00 AM IST = 8:30 PM UTC on the operational-night calendar day itself.
-// 🆕 2026-07-15 ONE-NIGHT EXTENSION (football match, owner request): the night
-// of 2026-07-15 runs until 4:00 AM IST instead of 2:00 AM (owner raised 3 → 4
-// by phone the same evening). Safe to remove after.
-const EXTENDED_NIGHT_HOURS: Record<string, number> = { "2026-07-15": 4 };
+// 🆕 EXTENDED NIGHTS (owner request): specific operational nights run past the
+// normal 2:00 AM close. 2026-07-18 & 2026-07-19 (Sat/Sun) → 5:00 AM IST
+// (football finals weekend). Remove entries after the dates pass.
+// HISTORY: 2026-07-15 ran to 4 AM (removed after the night ended).
+const EXTENDED_NIGHT_HOURS: Record<string, number> = {
+  "2026-07-18": 5,
+  "2026-07-19": 5,
+};
 export function getCoverExpiryFor(operationalNightStr: string): Date {
   const [y, m, d] = operationalNightStr.split("-").map(Number);
   const hour = EXTENDED_NIGHT_HOURS[operationalNightStr] ?? 2;
   return new Date(Date.UTC(y, m - 1, d + 1, hour, 0, 0) - (5 * 60 + 30) * 60 * 1000);
 }
 
-// 🆕 2026-07-15 ONE-NIGHT EXTENSION companion: covers activated EARLIER tonight
-// were stamped with expiresAt = 2:00 AM (or 3:00 AM after the first extension)
-// IST 2026-07-16. Rather than rewriting Firestore docs, every expiry gate reads
-// the stamp through this lift: a stamp falling between midnight and 3:00 AM IST
-// on 2026-07-16 is treated as 4:00 AM (owner raised 3 → 4 by phone).
-// All other stamps pass through unchanged. Returns null for missing/bad input.
+// 🆕 EXTENDED-NIGHT companion: covers activated BEFORE the extension went live
+// carry expiresAt = 2:00 AM stamps. Rather than rewriting Firestore docs, every
+// expiry gate reads the stamp through this lift: for each extended night, a
+// stamp falling between midnight and 3:00 AM IST on the FOLLOWING morning is
+// treated as that night's extended hour. All other stamps pass unchanged.
+// Returns null for missing/bad input.
 export function effectiveExpiryMs(expiresAt: string | Date | undefined | null): number | null {
   if (!expiresAt) return null;
   const ms = new Date(expiresAt as any).getTime();
   if (!Number.isFinite(ms)) return null;
-  const lo = Date.UTC(2026, 6, 15, 18, 30, 0);      // 2026-07-16 00:00 IST
-  const threeAm = Date.UTC(2026, 6, 15, 21, 30, 0); // 2026-07-16 03:00 IST
-  const fourAm = Date.UTC(2026, 6, 15, 22, 30, 0);  // 2026-07-16 04:00 IST
-  if (ms >= lo && ms <= threeAm) return fourAm;
+  const IST = (5 * 60 + 30) * 60 * 1000;
+  for (const [night, hour] of Object.entries(EXTENDED_NIGHT_HOURS)) {
+    const [y, m, d] = night.split("-").map(Number);
+    const lo = Date.UTC(y, m - 1, d + 1, 0, 0, 0) - IST;   // morning-after 00:00 IST
+    const hi = Date.UTC(y, m - 1, d + 1, 3, 0, 0) - IST;   // morning-after 03:00 IST
+    const lifted = Date.UTC(y, m - 1, d + 1, hour, 0, 0) - IST;
+    if (ms >= lo && ms <= hi) return lifted;
+  }
   return ms;
 }
 

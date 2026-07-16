@@ -190,13 +190,23 @@ export type SettledPayInfo = {
   splits?: Array<{ method?: string; amount?: number }>;
 };
 
+export type SettledPayLookup = { map: Map<string, SettledPayInfo>; voided: Set<string> };
+
 /** Fetch the range's SETTLED table records (live + released archive) and key
  *  them by GST invoice number (primary) and table|night (secondary, only when
  *  unambiguous — two settles on the same table+night drop the secondary key
- *  rather than risk labelling a bill with the wrong guest's mode). */
-export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promise<Map<string, SettledPayInfo>> {
+ *  rather than risk labelling a bill with the wrong guest's mode).
+ *  ALSO collects VOIDED bills (status:"voided" — printed then voided, no money
+ *  ever collected) so the register can DROP their payment-less prints entirely
+ *  instead of labelling them "Unknown (check records)". */
+export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promise<SettledPayLookup> {
   const map = new Map<string, SettledPayInfo>();
   const ambiguous = new Set<string>();
+  const voided = new Set<string>();
+  // Amount keys seen on ANY paid (non-voided) record — used to POISON voided
+  // amount keys: if a real paid bill shares table+night+₹ with a voided one,
+  // the amount key must never be allowed to drop the paid bill's print.
+  const paidAmtKeys = new Set<string>();
   // Deterministic conflict handling for invoice keys: the two collections are
   // fetched in parallel, so if the SAME invoice number shows up twice with a
   // DIFFERENT recorded mode (archive drift / manual correction edge case) we
@@ -219,7 +229,22 @@ export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promis
         const snap = await getDocsFromServer(query(collection(db, col), where("date", "==", night)));
         snap.forEach((d) => {
           const r = d.data() as Record<string, unknown>;
+          // 🆕 voided bills (2026-07-16): the pre-void PRINT BILL stays in the
+          // print log with no payment — collect keys so the register can drop
+          // those rows (a voided bill is not a sale). Keys mirror the healing
+          // lookup: invoice number + table|night|₹ (voidedBillTotal).
+          if (String(r.status || "").toLowerCase() === "voided") {
+            const vInv = String(r.invoiceNumber || r.billNumber || "").trim();
+            if (vInv) { voided.add(`inv|${vInv}`); voided.add(`inv|${baseRef(vInv)}`); }
+            const vAmt = Math.round(Number(r.voidedBillTotal) || 0);
+            if (vAmt > 0) voided.add(`amt|${String(r.tableId || "").toUpperCase()}|${night}|${vAmt}`);
+            return;
+          }
           if (String(r.paymentStatus || "").toLowerCase() !== "paid") return;
+          {
+            const pAmt = Math.round(Number(r.amountPaid) || 0);
+            if (pAmt > 0) paidAmtKeys.add(`amt|${String(r.tableId || "").toUpperCase()}|${night}|${pAmt}`);
+          }
           if (r.complimentary || r.movedToBillDue || r.ownerTab) return;
           const mode = String(r.paymentMode || "").trim();
           if (!mode) return;
@@ -233,6 +258,14 @@ export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promis
             setInv(`inv|${inv}`, info);
             setInv(`inv|${baseRef(inv)}`, info);
           }
+          // 🆕 amount-keyed match (table + night + exact ₹ paid) — settles that
+          // lack an invoiceNumber can still be matched SAFELY: the key only
+          // survives if exactly ONE settle on that table that night was for
+          // that exact amount (same poisoning rule as the other keys).
+          const amt = Math.round(Number(r.amountPaid) || 0);
+          if (amt > 0) {
+            setInv(`amt|${String(r.tableId || "").toUpperCase()}|${night}|${amt}`, info);
+          }
           const tKey = `tbl|${String(r.tableId || "").toUpperCase()}|${night}`;
           if (ambiguous.has(tKey)) return;
           if (map.has(tKey)) { map.delete(tKey); ambiguous.add(tKey); return; }
@@ -241,7 +274,31 @@ export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promis
       } catch { /* fail-open — this collection/night just contributes nothing */ }
     })
   ));
-  return map;
+  // Poison voided amount keys that collide with a PAID bill's amount on the
+  // same table+night — an ambiguous amount can never drop a register row.
+  for (const k of paidAmtKeys) voided.delete(k);
+  return { map, voided };
+}
+
+/** Remove register rows for VOIDED bills. Safety gate: only rows that STILL
+ *  have no payment info after the settled-pay healing pass are eligible — a
+ *  row with a recorded/healed mode is real money and is NEVER dropped, even if
+ *  an amount key collides. Runs in place; returns how many rows were dropped. */
+export function dropVoidedBills(invoices: RangeBillRow[], voided: Set<string>): number {
+  if (voided.size === 0) return 0;
+  let dropped = 0;
+  for (let i = invoices.length - 1; i >= 0; i--) {
+    const b = invoices[i];
+    if (b.paymentMethod || (b.tenders && b.tenders.length > 0)) continue;
+    const inv = b.billNumber || "";
+    const hit =
+      (inv && (voided.has(`inv|${inv}`) || voided.has(`inv|${baseRef(inv)}`))) ||
+      voided.has(`amt|${(b.tableId || "").toUpperCase()}|${opNight(b.at)}|${Math.round(b.total || 0)}`);
+    if (!hit) continue;
+    invoices.splice(i, 1);
+    dropped++;
+  }
+  return dropped;
 }
 
 /** Enrich final invoices that have NO recorded payment info with the settled
@@ -256,9 +313,12 @@ export function applySettledPayFallback(invoices: RangeBillRow[], settled: Map<s
     const b = invoices[i];
     if (b.paymentMethod || (b.tenders && b.tenders.length > 0)) continue;
     const inv = b.billNumber || "";
+    const tbl = (b.tableId || "").toUpperCase();
+    const night = opNight(b.at);
     const hit =
       (inv && (settled.get(`inv|${inv}`) || settled.get(`inv|${baseRef(inv)}`))) ||
-      settled.get(`tbl|${(b.tableId || "").toUpperCase()}|${opNight(b.at)}`);
+      settled.get(`amt|${tbl}|${night}|${Math.round(b.total || 0)}`) ||
+      settled.get(`tbl|${tbl}|${night}`);
     if (!hit) continue;
     const tenders = (hit.splits || [])
       .map((s) => ({ method: String(s.method || ""), amount: Number(s.amount) || 0 }))
@@ -581,7 +641,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 10; // 10 = settled-pay fallback: printed-only bills inherit the settled table record's payment mode/splits ("Unknown (check records)" only when genuinely no record anywhere, 2026-07-16); 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 12; // 12 = VOIDED bills dropped from the register (printed-then-voided prints with no payment info removed after healing pass, 2026-07-16); 11 = settled-pay fallback adds SAFE amount-keyed match (table+night+exact ₹ paid, poisoned on duplicates) for settles lacking an invoiceNumber (2026-07-16); 10 = settled-pay fallback: printed-only bills inherit the settled table record's payment mode/splits ("Unknown (check records)" only when genuinely no record anywhere, 2026-07-16); 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {
@@ -756,10 +816,13 @@ export async function fetchGstRange(fromYmd: string, toYmd: string): Promise<Gst
     getBillKotPrintsByRange(start, end),
     fetchNcForRange(fromYmd, toYmd).catch(() => [] as BillDueDoc[]),
     buildCoverPayMap(fromYmd, toYmd),
-    buildSettledPayMap(fromYmd, toYmd).catch(() => new Map<string, SettledPayInfo>()),
+    buildSettledPayMap(fromYmd, toYmd).catch(
+      (): SettledPayLookup => ({ map: new Map<string, SettledPayInfo>(), voided: new Set<string>() })
+    ),
   ]);
   const { invoices, reprintCount, ncCrossRefCount } = buildGstInvoices(bills, ncRows);
-  applySettledPayFallback(invoices, settledPay);
+  applySettledPayFallback(invoices, settledPay.map);
+  dropVoidedBills(invoices, settledPay.voided);
   const fillModeAmts = makeFillModeAmts(coverPayByRef);
   const sum = summarizeGstInvoices(invoices, fillModeAmts);
   return { invoices, kots, ncRows, sum, reprintCount, ncCrossRefCount, fillModeAmts };
