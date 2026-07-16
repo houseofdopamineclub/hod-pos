@@ -504,25 +504,35 @@ export default function AgentsReport() {
         const nonDup = log.filter((b) => !b.isDuplicate);
         if (nonDup.length) {
           const atMs = (b: any) => { const t = new Date(b?.at || 0).getTime(); return isNaN(t) ? 0 : t; };
-          const last = nonDup.reduce((p, q) => (atMs(q) >= atMs(p) ? q : p));
-          if (last.by) barBillActor = last.by;
-          if ((last.discount || 0) > 0 && last.by) {
-            const v = ensure(bar, last.by, zeroBar);
-            if (v) {
-              const dv = last.discount || 0;
-              v.discCount += 1; v.discAmt += dv;
-              const printedTotal = Number((last as any).total) || 0;
-              v.discDetail.push({
-                tableId: c.tableId || c.ref || "",
-                customerName: c.name || "", phone: c.phone || "",
-                at: (last as any).at || "", discAmt: dv, source: "Printed bill",
-                performedBy: last.by || "",
-                billBefore: printedTotal > 0 ? printedTotal + dv : 0,
-                billAfter: printedTotal,
-                items: coverTabItems(c),
-              });
+          // 🆕 2026-07-16 (CASH & CARRY v2) — roundBill entries are TRUE
+          // per-round invoices: attribute EACH entry's discount to the staffer
+          // who printed that round. Legacy (unmarked) entries re-printed the
+          // full running tab each round → keep latest-non-dup only for those.
+          const rbEntries = nonDup.filter((b) => (b as any).roundBill);
+          const legacy = nonDup.filter((b) => !(b as any).roundBill);
+          const legacyLast = legacy.length ? legacy.reduce((p, q) => (atMs(q) >= atMs(p) ? q : p)) : undefined;
+          const lastAny = nonDup.reduce((p, q) => (atMs(q) >= atMs(p) ? q : p));
+          if (lastAny.by) barBillActor = lastAny.by;
+          const creditEntries = [...rbEntries, ...(legacyLast ? [legacyLast] : [])];
+          for (const entry of creditEntries) {
+            if ((entry.discount || 0) > 0 && entry.by) {
+              const v = ensure(bar, entry.by, zeroBar);
+              if (v) {
+                const dv = entry.discount || 0;
+                v.discCount += 1; v.discAmt += dv;
+                const printedTotal = Number((entry as any).total) || 0;
+                v.discDetail.push({
+                  tableId: c.tableId || c.ref || "",
+                  customerName: c.name || "", phone: c.phone || "",
+                  at: (entry as any).at || "", discAmt: dv, source: "Printed bill",
+                  performedBy: entry.by || "",
+                  billBefore: printedTotal > 0 ? printedTotal + dv : 0,
+                  billAfter: printedTotal,
+                  items: coverTabItems(c),
+                });
+              }
+              barDiscCaptured = true;
             }
-            barDiscCaptured = true;
           }
         }
       }

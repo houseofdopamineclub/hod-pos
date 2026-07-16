@@ -441,21 +441,30 @@ function classifyWallet(args: {
 }
 
 function buildWalletRow(c: HodCover & { id: string }, bookings: Map<string, HodBooking>, guestlistByName: Map<string, HodGuestlistEntry>): WalletRow {
-  // 🆕 v3.226 (Khushi) — surface the final BILL (with full breakdown) from the
-  // cover's walletBillPrintLog. Bar bills re-print the FULL running tab each
-  // round, so the TRUE final total is the LATEST non-duplicate entry — never the
-  // sum (same rule Live Reports uses). Pre-v3.224 rows lack breakdown → treated 0.
+  // 🆕 v3.226 (Khushi) — surface the BILL (with full breakdown) from the
+  // cover's walletBillPrintLog.
+  // 🆕 2026-07-16 (owner: CASH & CARRY v2) — roundBill entries are TRUE
+  // per-round invoices: SUM them all. Legacy (unmarked) entries re-printed
+  // the FULL running tab each round, so those keep the latest-non-duplicate
+  // rule. Hybrid covers add both (round bills only start after the last
+  // cumulative print — no overlap). Pre-v3.224 rows lack breakdown → 0.
   const latestBill = (() => {
     const log = Array.isArray(c.walletBillPrintLog) ? c.walletBillPrintLog : [];
     const real = log.filter((b) => b && !b.isDuplicate);
-    const last = real.length ? real[real.length - 1] : undefined;
+    const rb = real.filter((b) => (b as { roundBill?: boolean }).roundBill);
+    const legacy = real.filter((b) => !(b as { roundBill?: boolean }).roundBill);
+    const legacyLast = legacy.length ? legacy[legacy.length - 1] : undefined;
+    const sumOf = (k: "total" | "subtotal" | "discount" | "serviceCharge" | "tax") =>
+      rb.reduce((s, e) => s + Number((e as Record<string, unknown>)[k] || 0), 0) +
+      Number((legacyLast as Record<string, unknown> | undefined)?.[k] || 0);
+    const lastAny = real.length ? real[real.length - 1] : undefined;
     return {
-      billTotal: Number(last?.total || 0),
-      billSubtotal: Number(last?.subtotal || 0),
-      billDiscount: Number(last?.discount || 0),
-      billServiceCharge: Number(last?.serviceCharge || 0),
-      billTax: Number(last?.tax || 0),
-      billNumber: String(last?.billNumber || ""),
+      billTotal: sumOf("total"),
+      billSubtotal: sumOf("subtotal"),
+      billDiscount: sumOf("discount"),
+      billServiceCharge: sumOf("serviceCharge"),
+      billTax: sumOf("tax"),
+      billNumber: String(lastAny?.billNumber || ""),
     };
   })();
   const linkedBooking = c.bookingId ? bookings.get(c.bookingId) : undefined;

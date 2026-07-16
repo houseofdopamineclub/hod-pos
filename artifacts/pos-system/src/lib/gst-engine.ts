@@ -184,7 +184,15 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
   const finalByRef = new Map<string, RangeBillRow>();
   for (const b of bills) {
     const night = opNight(b.at);
-    const key = b.billNumber ? `${baseRef(b.billNumber)}|${b.tableId}|${night}` : `__${b.tableId}__${b.at}`;
+    // 🆕 2026-07-16 (CASH & CARRY v2) — roundBill rows are TRUE per-round
+    // invoices, each with its own fresh serial: dedup on the FULL bill number
+    // (baseRef would collapse legacy HODENT<ref>-N siblings; round bills all
+    // carry distinct HODxxxx serials so each stays its own GST invoice).
+    const key = b.billNumber
+      ? ((b as { roundBill?: boolean }).roundBill
+          ? `RB|${b.billNumber}|${b.tableId}|${night}`
+          : `${baseRef(b.billNumber)}|${b.tableId}|${night}`)
+      : `__${b.tableId}__${b.at}`;
     const ex = finalByRef.get(key);
     if (!ex || b.at > ex.at) {
       // 🛡 2026-07-09 — preserve the settled entry's paymentMethod on duplicate
@@ -455,7 +463,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 6; // 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 7; // 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {

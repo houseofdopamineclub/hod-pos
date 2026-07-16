@@ -151,6 +151,14 @@ export interface HodCover {
     // LIVE REPORTS can total discount / service-charge / tax accurately.
     // Optional for back-compat with pre-v3.224 bill rows (treated as 0).
     subtotal?: number; discount?: number; serviceCharge?: number; tax?: number;
+    /** 🆕 2026-07-16 (owner: CASH & CARRY v2) — TRUE per-round bill. Each
+     *  KOT+BILL round is its OWN complete invoice (own serial, own total =
+     *  that round only). Reports SUM all roundBill entries per wallet;
+     *  legacy unmarked entries keep the latest-non-dup cumulative rule. */
+    roundBill?: boolean;
+    /** Per-bill GST invoice serial (round bills each carry their own —
+     *  cover.invoiceNumber only stores the FIRST one for legacy display). */
+    invoiceNumber?: string;
   }>;
   /** 🔒 2026-07-09 — 128-bit random token written at cover activation time.
    *  Appended as `&s=<token>` in every customer wallet URL so sequential cover
@@ -4450,6 +4458,9 @@ export interface RangeBillRow {
   /** Per-tender payment split (CASH/CARD/UPI amounts) — present on settle-time
    *  prints; absent on preview prints. Use for accurate payment-column bucketing. */
   tenders?: Array<{ method: string; amount: number }>;
+  /** 🆕 2026-07-16 (owner: CASH & CARRY v2) — TRUE per-round bar bill; the GST
+   *  engine must never reprint-collapse these (each is a real invoice). */
+  roundBill?: boolean;
 }
 export interface RangeKotRow {
   at: string; tableId: string; customerName: string; staff: string;
@@ -4496,6 +4507,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           staff: String(data.staff || ""),
           paymentMethod: data.paymentMethod ? String(data.paymentMethod) : "",
           isDuplicate: Boolean(data.isDuplicate),
+          roundBill: Boolean(data.roundBill),
           gstin: data.gstin ? String(data.gstin) : "",
           items,
           subtotal: Number(amt.subtotal) || 0,
@@ -4600,6 +4612,9 @@ export interface BillAuditRow {
   // shows this when present, else falls back to the legacy `billNumber` ref. This
   // is the SAME number the printed paper bill shows (recordBillPrint returns it).
   invoiceNumber: string;
+  /** 🆕 2026-07-16 (owner: CASH & CARRY v2) — TRUE per-round bar bill. Each is
+   *  its own real invoice: NEVER collapsed to "one bill per wallet". */
+  roundBill?: boolean;
   printIndex: number;    // 1 = original, 2+ = reprint
   // 🆕 2026-06-16 v3.302 — item lines + persisted tax breakdown so the Audit
   // page can show the FULL bill (items + GST/SC/discount) when a row is tapped.
@@ -4680,11 +4695,17 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
     const invNum = String((data as { invoiceNumber?: string }).invoiceNumber || "");
     const captain = latestRoundPuncher(data.tabRounds);
     log.forEach((e, i) => {
+      // 🆕 2026-07-16 — per-round bills carry their OWN serial on the log entry;
+      // the cover-level invoiceNumber is only the FIRST round's (legacy display).
+      const entryInv = (e as { invoiceNumber?: string }).invoiceNumber || "";
+      const isRoundBill = !!(e as { roundBill?: boolean }).roundBill;
       rows.push({
         at: e.at, source: "wallet", docId: d.id,
         ref: (data.ref || d.id).toUpperCase(), customerName: data.name || "",
         by: e.by, total: e.total, itemCount: e.itemCount,
-        isDuplicate: e.isDuplicate, billNumber: e.billNumber, invoiceNumber: invNum, printIndex: i + 1,
+        isDuplicate: e.isDuplicate, billNumber: e.billNumber,
+        invoiceNumber: entryInv || invNum,
+        roundBill: isRoundBill, printIndex: i + 1,
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
         serviceCharge: e.serviceCharge ?? 0, tax: e.tax ?? 0, captain,
         paymentMethod: String((data as any).paymentMode || (data as any).paymentChannel || ""),
@@ -4737,7 +4758,11 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
   // (e.g. captain tapped PRINT BILL twice → both entries live in the same doc).
   const finalByDoc = new Map<string, BillAuditRow>();
   for (const r of rows) {
-    const key = `${r.source}|${r.docId}`;
+    // 🆕 2026-07-16 — per-round bills are each a REAL invoice: never collapse
+    // them into "one bill per wallet". Key them by their own bill number.
+    const key = r.roundBill
+      ? `${r.source}|${r.docId}|RB|${r.invoiceNumber || r.billNumber}`
+      : `${r.source}|${r.docId}`;
     const prev = finalByDoc.get(key);
     const count = Math.max(r.printIndex, prev?.printIndex || 0);
     const latest = !prev || r.at > prev.at ? r : prev;
@@ -4755,9 +4780,14 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
       .toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const finalByBill = new Map<string, BillAuditRow>();
   for (const r of Array.from(finalByDoc.values())) {
-    const key = r.invoiceNumber || r.billNumber
-      ? `${_brf(r.invoiceNumber || r.billNumber || "")}|${r.ref}|${_opn(r.at)}`
-      : `__${r.ref}__${r.at}`;
+    // 🆕 2026-07-16 — round bills keep their FULL bill number in the key (no
+    // base-ref stripping): legacy fallback numbers ref-1/ref-2 share a base
+    // and would wrongly collapse two real per-round invoices into one.
+    const key = r.roundBill
+      ? `RB|${r.invoiceNumber || r.billNumber}|${r.ref}|${_opn(r.at)}`
+      : r.invoiceNumber || r.billNumber
+        ? `${_brf(r.invoiceNumber || r.billNumber || "")}|${r.ref}|${_opn(r.at)}`
+        : `__${r.ref}__${r.at}`;
     const prev = finalByBill.get(key);
     if (!prev) {
       finalByBill.set(key, r);
@@ -4990,6 +5020,13 @@ export async function recordWalletBillPrint(
      *  so the paper can carry the HOD/FY/NNNNN serial even when this record
      *  txn is slow on venue wifi. A doc that already has a serial keeps it. */
     preAllocatedInvoice?: string;
+    /** 🆕 2026-07-16 (owner: CASH & CARRY v2) — this print is a PER-ROUND bill:
+     *  its own invoice serial (NEVER reuses cover.invoiceNumber), never flagged
+     *  duplicate, log entry marked roundBill:true so reports SUM these. */
+    roundBill?: boolean;
+    /** 🆕 2026-07-16 — paper-jam reprint of the LAST round bill: no new serial,
+     *  always recorded isDuplicate:true so no report ever counts it. */
+    forceDuplicate?: boolean;
   }
 ): Promise<{ count: number; isDuplicate: boolean; billNumber: string; invoiceNumber: string }> {
   const ref = doc(db, COVERS_COL, coverId);
@@ -5001,12 +5038,14 @@ export async function recordWalletBillPrint(
   let allocated = "";
   if (entry.preAllocatedInvoice) {
     allocated = entry.preAllocatedInvoice;
-  } else try {
+  } else if (!entry.forceDuplicate) try {
     const pre = await getDoc(ref);
     const existingPre = (pre.exists() ? (pre.data().invoiceNumber as string) : "") || "";
     // Only allocate when the bill doc EXISTS but has no serial yet — a missing doc
     // would be rejected by the main txn anyway, so never burn a serial on it.
-    if (pre.exists() && !existingPre) allocated = await allocateInvoiceNumber();
+    // 🆕 2026-07-16 — a roundBill ALWAYS gets its own fresh serial (per-round
+    // invoice), even when the cover already carries one from an earlier round.
+    if (pre.exists() && (!existingPre || entry.roundBill)) allocated = await allocateInvoiceNumber();
   } catch { allocated = ""; }
   return await withTxnTimeout(runTransaction(db, async (txn) => {
     const snap = await txn.get(ref);
@@ -5022,7 +5061,14 @@ export async function recordWalletBillPrint(
     // amended-bill reprint (with new items) is operationally meaningful to
     // surface.  Owner / NC settlement auto-prints are always pure reprints
     // (no new round), so they will never be flagged duplicate under this rule.
-    const isDuplicate = prev > 0 && !!entry.hasNewRoundSinceLastBill;
+    // 🆕 2026-07-16 (owner: CASH & CARRY v2) — explicit flags win over the
+    // legacy inference: a roundBill is NEVER a duplicate (it is its own fresh
+    // per-round invoice); a forceDuplicate (paper-jam reprint) ALWAYS is.
+    const isDuplicate = entry.roundBill
+      ? false
+      : entry.forceDuplicate
+        ? true
+        : prev > 0 && !!entry.hasNewRoundSinceLastBill;
     const billNumber = `${entry.billNumberBase}-${next}`;
     const now = new Date().toISOString();
     const log = Array.isArray(data.walletBillPrintLog) ? [...data.walletBillPrintLog] : [];
@@ -5043,13 +5089,35 @@ export async function recordWalletBillPrint(
     }
     // Reuse the stored serial if present (reprint), else stamp the freshly
     // allocated one; if allocation failed, fall back to the legacy ref number.
+    // 🆕 2026-07-16 — roundBill: each round bill carries its OWN serial (the
+    // freshly allocated one) and never reuses cover.invoiceNumber; the cover
+    // field still stores the FIRST serial for legacy display. forceDuplicate
+    // reprints the LAST bill's serial (no new allocation happened above).
     const existing = (data.invoiceNumber as string) || "";
-    const invoiceNumber = existing || allocated || billNumber;
+    const lastEntryInv = (() => {
+      for (let i = log.length - 1; i >= 0; i--) {
+        const inv = (log[i] as { invoiceNumber?: string }).invoiceNumber;
+        if (inv) return inv;
+      }
+      return "";
+    })();
+    const invoiceNumber = entry.roundBill
+      ? (allocated || billNumber)
+      : entry.forceDuplicate
+        ? (lastEntryInv || existing || billNumber)
+        : (existing || allocated || billNumber);
     if (!existing && allocated) upd.invoiceNumber = allocated;
+    // 🆕 2026-07-16 — a forceDuplicate reprint INHERITS the roundBill identity
+    // of the bill it duplicates (the last logged entry) so GST dedup collapses
+    // the pair onto one key regardless of which side lands last.
+    const lastLogEntry = log.length > 0 ? (log[log.length - 1] as { roundBill?: boolean }) : undefined;
+    const entryRoundBill = entry.roundBill || (entry.forceDuplicate && !!lastLogEntry?.roundBill);
     log.push({ at: now, by: entry.by, total: entry.total,
       itemCount: entry.itemCount, isDuplicate, billNumber,
       subtotal: entry.subtotal ?? 0, discount: entry.discount ?? 0,
-      serviceCharge: entry.serviceCharge ?? 0, tax: entry.tax ?? 0 });
+      serviceCharge: entry.serviceCharge ?? 0, tax: entry.tax ?? 0,
+      ...(entryRoundBill ? { roundBill: true } : {}),
+      ...(invoiceNumber ? { invoiceNumber } : {}) });
     if (prev === 0) upd.walletBillFirstPrintedAt = now;
     txn.update(ref, upd);
     return { count: next, isDuplicate, billNumber, invoiceNumber };
@@ -7357,6 +7425,11 @@ export async function printBill(data: {
    *  (print-server formatBill) as "Approved by:" + "Notes:". Optional. */
   approvedBy?: string;
   notes?: string;
+  /** 🆕 2026-07-16 (owner: CASH & CARRY v2) — TRUE per-round bar bill: this
+   *  posKOTs bill doc covers ONE round only, with its own invoice serial.
+   *  The GST engine must NEVER reprint-collapse round bills that share a
+   *  legacy fallback baseRef (ref-1/ref-2) — each is a real invoice. */
+  roundBill?: boolean;
 }): Promise<boolean> {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
@@ -7387,6 +7460,7 @@ export async function printBill(data: {
       tenders: Array.isArray(data.tenders) && data.tenders.length > 0 ? data.tenders : null,
       billNumber: data.billNumber || null,
       isDuplicate: !!data.isDuplicate,
+      roundBill: !!data.roundBill,
       gstin: "29AARFH2309E1ZC",
       time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
       tabletFloor: tabletFloor || null,

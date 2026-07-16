@@ -1203,106 +1203,55 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     setRcBusy(false);
   };
 
+  // 🆕 2026-07-16 (owner: CASH & CARRY v2) — the standalone CUMULATIVE
+  // "PRINT BILL" is GONE. Every bill is a per-round invoice printed by the
+  // combined KOT+BILL path. This handler is now ONLY the paper-jam reprint:
+  // it re-prints the LAST round's bill as a DUPLICATE (same serial, same
+  // items, same money — never a new invoice, never counted by any report).
   const handleThermalBill = async () => {
     if (billBusy) return;
-    // B7 — block bill if a KOT is still "preparing" (customer pre-order not yet
-    // activated by bartender). Otherwise the bill would undercharge the guest.
-    const preparing = (cv.tabRounds || []).filter((r) => r && r.status === "preparing");
-    if (preparing.length > 0) {
-      showToast("⏳ A KOT is still preparing — activate it first, then print bill.");
-      return;
-    }
-    // Aggregate all activated/served items from the wallet's tab rounds.
-    const allItems: HodOrderItem[] = ((cv.tabRounds || [])
-      .filter((rd) => rd && (rd.status === "activated" || rd.status === "served"))
-      .flatMap((rd) => rd.items || []) as HodOrderItem[])
-      .filter((it) => it && it.qty > 0);
-    if (allItems.length === 0) { showToast("No activated items yet — print a KOT first."); return; }
-    // B1/B6 — debounce/confirm rapid reprints (anti double-print).
-    // 2026-05-15 (Khushi UX) — CASH & CARRY. If a new round was activated
-    // AFTER the last bill print, this is a fresh round bill (not a duplicate).
-    // Skip the duplicate-confirm dialog so bartender flow stays one-tap.
     const prevCount = cv.walletBillPrintCount || 0;
-    const lastAt = cv.lastWalletBillPrintedAt ? new Date(cv.lastWalletBillPrintedAt).getTime() : 0;
-    const billableForCheck = (cv.tabRounds || []).filter((r) => r && (r.status === "activated" || r.status === "served"));
-    const latestActivatedAt = billableForCheck.reduce((max, r) => {
-      const t = r.activatedAt ? new Date(r.activatedAt).getTime() : 0;
-      return t > max ? t : max;
-    }, 0);
-    const hasNewRoundSinceLastBill = prevCount > 0 && lastAt > 0 && latestActivatedAt > lastAt;
-    if (prevCount > 0 && Date.now() - lastAt < WALLET_BILL_DEBOUNCE_MS && !hasNewRoundSinceLastBill) {
-      const ago = Math.ceil((Date.now() - lastAt) / 1000);
-      if (!window.confirm(`⚠ A bill was just printed for this wallet ${ago}s ago.\n\nPrint AGAIN? (Guest will get a DUPLICATE chit.)`)) return;
-    } else if (prevCount > 0 && !hasNewRoundSinceLastBill) {
-      // True reprint of same items — guest already has paper. Confirm.
-      if (!window.confirm(`This wallet already has ${prevCount} printed bill${prevCount > 1 ? "s" : ""} for the SAME items.\n\nPrint another DUPLICATE chit?`)) return;
-    }
-    // Floor: prefer cv.tableId (proxy-aware helper); fall back to bartender's saved tablet floor.
-    const floor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
-    // 🆕 2026-06-30 (Khushi) — standalone PRINT BILL reprint = CUMULATIVE whole
-    // tab (per-round scOn/discountPct honored so a mixed-SC tab totals right).
-    // No paperItems → the chit renders the full tab (not a per-round bill).
+    if (prevCount === 0) { showToast("No bill printed yet — nothing to reprint."); return; }
     const billableRounds = (cv.tabRounds || []).filter((rd) => rd && (rd.status === "activated" || rd.status === "served"));
-    const amts = computeCumulativeBreakdownFromRounds(billableRounds as any, barDiscPct, scOn);
+    if (billableRounds.length === 0) { showToast("No activated rounds — nothing to reprint."); return; }
+    // Reprint carries the LAST bill's serial — never allocates a new one.
+    const log = (cv.walletBillPrintLog || []) as Array<{ invoiceNumber?: string; billNumber?: string; at?: string; roundBill?: boolean }>;
+    const lastLog = log.length ? log[log.length - 1] : undefined;
+    // 🆕 2026-07-16 (architect) — reprint the LAST BILLED round, not merely the
+    // latest activated one: a KOT-only round activated AFTER the last bill must
+    // never ride out under the previous bill's serial. Billed round = latest
+    // round activated ON/BEFORE the last bill's timestamp (+2 min clock slack:
+    // KOT+BILL prints the bill seconds after activation). Fallback: latest round.
+    const lastBillMs = lastLog?.at ? new Date(lastLog.at).getTime() : 0;
+    const roundMs = (rd: { activatedAt?: string }) => rd.activatedAt ? new Date(rd.activatedAt).getTime() : 0;
+    const billedCandidates = lastBillMs > 0
+      ? billableRounds.filter((rd) => roundMs(rd) <= lastBillMs + 120_000)
+      : billableRounds;
+    const pool = billedCandidates.length > 0 ? billedCandidates : billableRounds;
+    const lastRound = pool.reduce((a, b) => (roundMs(b) >= roundMs(a) ? b : a));
+    const allItems: HodOrderItem[] = ((lastRound.items || []) as HodOrderItem[]).filter((it) => it && it.qty > 0);
+    if (allItems.length === 0) { showToast("Last round has no items — nothing to reprint."); return; }
+    if (!window.confirm("Reprint the LAST bill as a DUPLICATE chit? (Paper jam / torn chit only.)")) return;
+    // Per-round scOn/discountPct stamps honored so the duplicate totals exactly
+    // match the original round bill (mixed-SC nights stay correct).
+    const amts = computeCumulativeBreakdownFromRounds([lastRound] as any, barDiscPct, scOn);
     const finalAmount = amts.total;
+    const floor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
     const tokenForPrint = getNextToken();
     setLastToken(tokenForPrint);
     setBillBusy(true);
-    // ⚡ 2026-06-25 — print the chit INSTANTLY. The bill number + audit log are
-    // pure bookkeeping (no money), so derive the number from live cover state
-    // and persist the canonical record in the BACKGROUND. Previously this
-    // awaited recordWalletBillPrint — a Firestore transaction needing a live
-    // server round-trip that crawls to its 15s timeout on slow venue wifi,
-    // delaying the print. Fail-open: a failed bg write loses one audit row.
     const billBase = (cv.ref || cv.id.slice(-6)).toUpperCase();
-    const optBillNumber = `${billBase}-${prevCount + 1}`;
-    const optIsDuplicate = prevCount > 0 && !hasNewRoundSinceLastBill;
-    // 🆕 v3.224 — CASH & CARRY: a new round since the last bill makes this a
-    // FRESH cumulative bill, not a duplicate (hasNewRoundSinceLastBill); else
-    // LIVE REPORTS (latest NON-duplicate bill per wallet) would undercount it.
-    const recordArgs = {
+    const printNumber = lastLog?.invoiceNumber || (cv as any).invoiceNumber || lastLog?.billNumber || `${billBase}-${prevCount}`;
+    // Audit row recorded as an explicit DUPLICATE (forceDuplicate) so no report
+    // ever sums it; bookkeeping in background — the paper prints instantly.
+    runBillBookkeepingBg(() => recordWalletBillPrint(cover.id, {
       by: staffName, total: finalAmount, itemCount: allItems.length,
       billNumberBase: billBase,
-      hasNewRoundSinceLastBill,
+      hasNewRoundSinceLastBill: false,
+      forceDuplicate: true,
       subtotal: amts.subtotal, discount: amts.discount,
       serviceCharge: amts.serviceCharge, tax: amts.cgst + amts.sgst,
-    };
-    // 🆕 2026-06-28 — SEQUENTIAL GST INVOICE NUMBER. A reprint already carries
-    // `invoiceNumber` on the live cover → print it INSTANTLY + record in the
-    // background (reuse, no realloc). The FIRST bill must AWAIT the atomic
-    // counter allocation to get its number; fail-OPEN to the legacy ref-N if
-    // the counter write is slow (6s) or denied so a bill NEVER fails to print.
-    let printNumber: string = (cv as any).invoiceNumber || "";
-    let printDup = optIsDuplicate;
-    if (printNumber) {
-      runBillBookkeepingBg(() => recordWalletBillPrint(cover.id, recordArgs));
-    } else {
-      // 🆕 2026-07-03 (Khushi — ONE bill series). Allocate the serial FIRST in
-      // its own fast single-doc txn, then record with it pre-supplied. Even if
-      // the record txn is slow (venue wifi), the paper still carries the
-      // sequential HODfyNNN number (e.g. HOD2627001) instead of falling back to the legacy
-      // ref series (HODENT-N / WALKIN-…-N) — the in-flight txn stamps the SAME
-      // serial on the cover when it lands, so paper === doc.
-      let allocated = "";
-      try {
-        allocated = await Promise.race([
-          allocateInvoiceNumber(), // never rejects — returns "" on any failure
-          new Promise<string>((res) => setTimeout(() => res(""), 5000)),
-        ]);
-      } catch { allocated = ""; }
-      const rec = recordWalletBillPrint(cover.id, allocated ? { ...recordArgs, preAllocatedInvoice: allocated } : recordArgs);
-      rec.catch(() => {}); // no unhandled rejection if it fails after the race
-      try {
-        const res = await Promise.race([
-          rec,
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 6000)),
-        ]);
-        printNumber = res.invoiceNumber || res.billNumber;
-        printDup = res.isDuplicate;
-      } catch {
-        printNumber = allocated || optBillNumber; // fail-open: bg txn (if slow) still stores the real number for the reprint
-      }
-    }
+    }));
     try {
       const ok = await printBill({
         tableId: cv.tableId || cv.ref || "WALLET",
@@ -1312,13 +1261,16 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         items: allItems.map((i) => ({ n: i.n, p: i.p, qty: i.qty, t: i.t, alc: i.alc })),
         amounts: { subtotal: amts.subtotal, serviceCharge: amts.serviceCharge, cgst: amts.cgst, sgst: amts.sgst, discount: amts.discount, roundOff: amts.roundOff, total: finalAmount, discountPct: barDiscPct },
         billNumber: printNumber,
-        isDuplicate: printDup,
+        isDuplicate: true,
+        // 🆕 2026-07-16 — the duplicate INHERITS the roundBill identity of the
+        // bill it re-prints so GST dedup lands both on the SAME key.
+        roundBill: !!lastLog?.roundBill,
         tabletFloor: floor,
         token: tokenForPrint,
       });
       if (ok) {
         // B2/B9 — full-screen success overlay so bartender CANNOT miss it.
-        setBillDone({ billNumber: printNumber, total: finalAmount, itemCount: allItems.length, isDuplicate: printDup });
+        setBillDone({ billNumber: printNumber, total: finalAmount, itemCount: allItems.length, isDuplicate: true });
       } else {
         showToast("❌ Bill print failed — check Firestore.");
       }
@@ -1491,22 +1443,21 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       }
 
       // 2026-05-14 — COMBINED "PRINT KOT + BILL" path. Used by ground-floor
-      // cash-and-carry where bartender wants both prints in one tap. Bills
-      // ALL activated rounds (the just-activated one + any prior ones) so
-      // the customer chit reflects the running tab. Falls back to actDone
-      // (KOT-only success screen) if billing fails — KOT is already printed
-      // and wallet already debited so we never lose audit.
+      // cash-and-carry where bartender wants both prints in one tap.
+      // 🆕 2026-07-16 — bills ONLY the round just activated (true cash & carry;
+      // see roundBill block below). Falls back to actDone (KOT-only success
+      // screen) if billing fails — KOT is already printed and wallet already
+      // debited so we never lose audit.
       if (alsoBill) {
         try {
-          const updated = (result.updatedRounds || []).filter((r: any) => r && (r.status === "activated" || r.status === "served"));
-          const billItems = updated.flatMap((r: any) => r.items || []);
-          // 🆕 2026-06-30 (Khushi) — CASH & CARRY. The RECORD (walletBillPrintLog)
-          // + the posKOTs bill doc the GST report reads stay CUMULATIVE (whole tab,
-          // per-round scOn/discountPct honored) so reports + reprint never break;
-          // the PHYSICAL chit (paperAmts) shows ONLY the round we just served.
-          const amtsB = computeCumulativeBreakdownFromRounds(updated as any, barDiscPct, scOn);
-          const finalB = amtsB.total;
+          // 🆕 2026-07-16 (owner: CASH & CARRY v2) — TRUE ROUND-ONLY BILLS. Each
+          // KOT+BILL round is its OWN complete invoice: the RECORD, the posKOTs
+          // bill doc AND the paper chit all cover ONLY the round just served,
+          // with a FRESH sequential invoice serial every time (roundBill:true).
+          // No cumulative bill exists anywhere anymore — reports SUM the marked
+          // round bills per wallet (legacy nights keep the latest-non-dup rule).
           const paperAmts = computePrintAmounts(allItems);
+          const finalB = paperAmts.total;
           const floorB: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
           // 2026-05-15 (Khushi UX) — CASH & CARRY. Combined PRINT KOT+BILL
           // ALWAYS includes the round we just activated → by definition a
@@ -1524,22 +1475,21 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             ? tendersOverride[0].method
             : tendersOverride && tendersOverride.length > 1 ? "split" : undefined;
           const recordArgsB = {
-            by: staffName, total: finalB, itemCount: billItems.length,
+            by: staffName, total: finalB, itemCount: allItems.length,
             billNumberBase: billBaseB,
             hasNewRoundSinceLastBill: true,
-            subtotal: amtsB.subtotal, discount: amtsB.discount,
-            serviceCharge: amtsB.serviceCharge, tax: amtsB.cgst + amtsB.sgst,
+            roundBill: true,
+            subtotal: paperAmts.subtotal, discount: paperAmts.discount,
+            serviceCharge: paperAmts.serviceCharge, tax: paperAmts.cgst + paperAmts.sgst,
             paymentMode: _pmMode,
             tenders: tendersOverride && tendersOverride.length > 0 ? tendersOverride : undefined,
           };
-          // 🆕 2026-06-28 — sequential GST invoice number (see PRINT BILL path).
-          // Reuse the cover's existing number instantly; allocate on first bill.
-          let printNumberB: string = (cv as any).invoiceNumber || "";
-          if (printNumberB) {
-            runBillBookkeepingBg(() => recordWalletBillPrint(cover.id, recordArgsB));
-          } else {
-            // 🆕 2026-07-03 (Khushi — ONE bill series) — allocate serial first,
-            // record with it pre-supplied; see PRINT BILL path above.
+          // 🆕 2026-07-16 — EVERY round bill allocates a FRESH sequential serial
+          // (never reuses cv.invoiceNumber — that's only round 1's number).
+          // Allocate first in its own fast txn, record with it pre-supplied;
+          // fail-open to the legacy ref-N so a bill never fails to print.
+          let printNumberB = "";
+          {
             let allocatedB = "";
             try {
               allocatedB = await Promise.race([
@@ -1556,7 +1506,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
               ]);
               printNumberB = resB.invoiceNumber || resB.billNumber;
             } catch {
-              printNumberB = allocatedB || optBillNumberB; // fail-open
+              printNumberB = allocatedB || optBillNumberB; // fail-open: bg txn (if slow) still stores the real serial
             }
           }
           // 🆕 2026-07-04 (Khushi) — WALK-IN payment method on the paper bill.
@@ -1577,13 +1527,13 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             floorLabel: cv.floorLabel || "Wallet",
             customerName: cv.name,
             staff: staffName,
-            items: billItems.map((i: any) => ({ n: i.n, p: i.p, qty: i.qty, t: i.t, alc: i.alc })),
-            amounts: { subtotal: amtsB.subtotal, serviceCharge: amtsB.serviceCharge, cgst: amtsB.cgst, sgst: amtsB.sgst, discount: amtsB.discount, roundOff: amtsB.roundOff, total: finalB, discountPct: barDiscPct },
-            // 🆕 2026-06-30 — PHYSICAL chit = only the round just served (cash & carry).
-            paperItems: allItems.map((i) => ({ n: i.n, p: i.p, qty: i.qty, t: i.t, alc: i.alc })),
-            paperAmounts: { subtotal: paperAmts.subtotal, serviceCharge: paperAmts.serviceCharge, cgst: paperAmts.cgst, sgst: paperAmts.sgst, discount: paperAmts.discount, roundOff: paperAmts.roundOff, total: paperAmts.total, discountPct: barDiscPct },
+            // 🆕 2026-07-16 — ROUND-ONLY: doc items/amounts = this round only
+            // (no more cumulative/paper duality — the doc IS the chit).
+            items: allItems.map((i) => ({ n: i.n, p: i.p, qty: i.qty, t: i.t, alc: i.alc })),
+            amounts: { subtotal: paperAmts.subtotal, serviceCharge: paperAmts.serviceCharge, cgst: paperAmts.cgst, sgst: paperAmts.sgst, discount: paperAmts.discount, roundOff: paperAmts.roundOff, total: paperAmts.total, discountPct: barDiscPct },
             billNumber: printNumberB,
             isDuplicate: false,
+            roundBill: true,
             tabletFloor: floorB,
             token: tokenForActivate,
             tenders: walkInTenders,
@@ -4592,25 +4542,30 @@ export function BarReportsModal({ onClose, embedded }: { onClose: () => void; em
   const baseSales = drinkSales + foodSales + otherSales;
 
   // ── BILLS + DISCOUNT / SC / TAX from walletBillPrintLog ────────────
-  // ⚠️ CRITICAL (architect): both bill paths (handleThermalBill + combined
-  // KOT+BILL) re-print the FULL running tab every round, logging a NEW
-  // non-duplicate entry each time (CASH & CARRY). So per wallet the LATEST
-  // non-duplicate entry IS the final cumulative bill — summing every entry
-  // would double/triple-count discount/SC/tax and inflate NET/GROSS. We
-  // therefore take ONE final bill per wallet (the newest non-dup log row).
+  // 🆕 2026-07-16 (owner: CASH & CARRY v2) — roundBill entries are TRUE
+  // per-round invoices: SUM every one. Legacy (unmarked) entries keep the
+  // latest-non-duplicate = final-cumulative-bill rule (pre-v2 both paths
+  // re-printed the FULL running tab each round, so summing those would
+  // double-count). Hybrid covers count both — round bills only start AFTER
+  // the last cumulative print, so nothing overlaps.
   let billCount = 0, billTotal = 0, discountCount = 0, discountTotal = 0, scTotal = 0, taxTotal = 0;
   const atMs = (b: any) => { const t = new Date(b?.at || 0).getTime(); return isNaN(t) ? 0 : t; };
   for (const c of bar) {
     const log = (c.walletBillPrintLog || []).filter((b) => !b.isDuplicate);
     if (log.length === 0) continue;
-    const last = log.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a));
-    billCount++; // one final bill per wallet
-    billTotal += last.total || 0;
-    const d = last.discount || 0;
-    if (d > 0) discountCount++;
-    discountTotal += d;
-    scTotal += last.serviceCharge || 0;
-    taxTotal += last.tax || 0;
+    const rb = log.filter((b) => (b as any).roundBill);
+    const legacy = log.filter((b) => !(b as any).roundBill);
+    const tally = (e: any) => {
+      billCount++;
+      billTotal += e.total || 0;
+      const d = e.discount || 0;
+      if (d > 0) discountCount++;
+      discountTotal += d;
+      scTotal += e.serviceCharge || 0;
+      taxTotal += e.tax || 0;
+    };
+    rb.forEach(tally);
+    if (legacy.length > 0) tally(legacy.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a)));
   }
   // 🆕 2026-06-28 (Khushi / accountant rule) — the CHARGEABLE (>₹1000) part of NC
   // tabs is billed like a normal bar bill, so its SC + GST MERGE into the bar's

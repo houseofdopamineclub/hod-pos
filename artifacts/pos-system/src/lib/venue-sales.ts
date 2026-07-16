@@ -634,18 +634,32 @@ export function aggregateNight(
   }
   const baseSales = drinkSales + foodSales + otherSales;
 
-  // bar SC / tax / discount + bill count from walletBillPrintLog (latest
-  // non-duplicate entry per wallet = the final cumulative bill).
+  // bar SC / tax / discount + bill count from walletBillPrintLog.
+  // 🆕 2026-07-16 (owner: CASH & CARRY v2) — roundBill entries are TRUE
+  // per-round invoices: SUM every one of them. Legacy (unmarked) entries keep
+  // the latest-non-duplicate = final-cumulative-bill rule. A hybrid cover
+  // (legacy bills, then round bills after deploy) counts both — round bills
+  // start only AFTER the last cumulative print, so nothing double-counts.
   let billCount = 0, discountTotal = 0, scTotal = 0, taxTotal = 0;
   const atMs = (b: { at?: string }) => { const t = new Date(b?.at || 0).getTime(); return isNaN(t) ? 0 : t; };
   for (const c of bar) {
     const log = (c.walletBillPrintLog || []).filter((b) => !b.isDuplicate);
     if (log.length === 0) continue;
-    const last = log.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a));
-    billCount += 1;
-    discountTotal += num((last as { discount?: number }).discount);
-    scTotal += num((last as { serviceCharge?: number }).serviceCharge);
-    taxTotal += num((last as { tax?: number }).tax);
+    const rb = log.filter((b) => (b as { roundBill?: boolean }).roundBill);
+    const legacy = log.filter((b) => !(b as { roundBill?: boolean }).roundBill);
+    for (const e of rb) {
+      billCount += 1;
+      discountTotal += num((e as { discount?: number }).discount);
+      scTotal += num((e as { serviceCharge?: number }).serviceCharge);
+      taxTotal += num((e as { tax?: number }).tax);
+    }
+    if (legacy.length > 0) {
+      const last = legacy.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a));
+      billCount += 1;
+      discountTotal += num((last as { discount?: number }).discount);
+      scTotal += num((last as { serviceCharge?: number }).serviceCharge);
+      taxTotal += num((last as { tax?: number }).tax);
+    }
   }
   scTotal += ncChargeSC;
   taxTotal += ncChargeTax;
@@ -1227,17 +1241,29 @@ export function buildSalesTickets(raw: VenueRaw): SalesTicketRow[] {
     let total: number, sc: number, tax: number, disc: number, subtotal: number;
     let billNo: string, closeIso: string;
     if (log.length > 0) {
-      const last = log.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a)); // final cumulative bill
-      total = Math.round(num(last.total));
-      sc = num(last.serviceCharge);
-      tax = num(last.tax);
-      disc = num(last.discount);
-      subtotal = num(last.subtotal) || Math.max(0, total - sc - tax + disc);
+      // 🆕 2026-07-16 (owner: CASH & CARRY v2) — SUM the per-round bills
+      // (roundBill entries) plus the legacy final cumulative bill if one
+      // exists (hybrid covers: legacy bills pre-deploy, round bills after —
+      // rounds only start after the last cumulative print, so no overlap).
+      // The ticket stays ONE row per cover so tender-allocation math is
+      // untouched; billNo stays the cover-level invoice number.
+      const rbEntries = log.filter((b) => (b as { roundBill?: boolean }).roundBill);
+      const legacy = log.filter((b) => !(b as { roundBill?: boolean }).roundBill);
+      const legacyLast = legacy.length > 0 ? legacy.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a)) : undefined;
+      const sumOf = (k: "total" | "serviceCharge" | "tax" | "discount" | "subtotal") =>
+        rbEntries.reduce((s, e) => s + num((e as Record<string, unknown>)[k] as number), 0) +
+        (legacyLast ? num((legacyLast as Record<string, unknown>)[k] as number) : 0);
+      total = Math.round(sumOf("total"));
+      sc = sumOf("serviceCharge");
+      tax = sumOf("tax");
+      disc = sumOf("discount");
+      subtotal = sumOf("subtotal") || Math.max(0, total - sc - tax + disc);
+      const lastAny = log.reduce((a, b) => (atMs(b) >= atMs(a) ? b : a));
       // Prefer the HOD GST invoice number stored on the cover doc (set at
       // print time via resolveBarCoverInvoiceNumber) so the Sales Report
       // Ticket No matches the invoice number shown in the Audit CSV.
-      billNo = String((c as { invoiceNumber?: string }).invoiceNumber || last.billNumber || coverRef || c.tableId || "");
-      closeIso = String(last.at || "");
+      billNo = String((c as { invoiceNumber?: string }).invoiceNumber || lastAny.billNumber || coverRef || c.tableId || "");
+      closeIso = String(lastAny.at || "");
     } else {
       // 🆕 2026-07-07 (Khushi) — NO BILL EVER PRINTED (KOT-only cash-and-carry).
       // Bar Mode debits the wallet round by round at activation, so the money
@@ -1607,7 +1633,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 14; // 14 = 🆕 status:"voided" tables skipped like cancelled — no more phantom RUNNING orders (2026-07-16); 13 = aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
+export const SUMMARY_SCHEMA = 15; // 15 = 🆕 CASH & CARRY v2 — roundBill wallet entries SUMMED per wallet (legacy latest-non-dup kept) (2026-07-16); 14 = 🆕 status:"voided" tables skipped like cancelled — no more phantom RUNNING orders (2026-07-16); 13 = aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
 /** Inclusive list of YYYY-MM-DD nights from `start` to `end` (calendar days). */
