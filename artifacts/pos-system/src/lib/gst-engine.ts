@@ -175,6 +175,104 @@ export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: Pr
   return coverPayByRef;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 🆕 2026-07-16 (CA: "Unknown (check records)" rows) — SETTLED-PAY FALLBACK.
+// A captain can PRINT BILL before the guest pays; if no payment receipt is
+// reprinted after settling, the print log entry (which feeds this register)
+// carries NO paymentMethod and NO tenders → the Payment column said
+// "Unknown (check records)" even though the settle DID record the mode on the
+// tableReservations/tableHistory doc. This map lets the register fall back to
+// that settled record. FAIL-OPEN: any fetch error → empty map → old labels.
+// Mode-column split only — invoice totals / GST / taxable are untouched.
+// ─────────────────────────────────────────────────────────────────────────────
+export type SettledPayInfo = {
+  paymentMode: string;
+  splits?: Array<{ method?: string; amount?: number }>;
+};
+
+/** Fetch the range's SETTLED table records (live + released archive) and key
+ *  them by GST invoice number (primary) and table|night (secondary, only when
+ *  unambiguous — two settles on the same table+night drop the secondary key
+ *  rather than risk labelling a bill with the wrong guest's mode). */
+export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promise<Map<string, SettledPayInfo>> {
+  const map = new Map<string, SettledPayInfo>();
+  const ambiguous = new Set<string>();
+  // Deterministic conflict handling for invoice keys: the two collections are
+  // fetched in parallel, so if the SAME invoice number shows up twice with a
+  // DIFFERENT recorded mode (archive drift / manual correction edge case) we
+  // must not let last-write-wins pick one at random — the key is poisoned and
+  // that invoice stays "Unknown (check records)" (the honest answer).
+  const sameInfo = (a: SettledPayInfo, b: SettledPayInfo) =>
+    a.paymentMode.toLowerCase() === b.paymentMode.toLowerCase() &&
+    JSON.stringify(a.splits || []) === JSON.stringify(b.splits || []);
+  const setInv = (key: string, info: SettledPayInfo) => {
+    if (ambiguous.has(key)) return;
+    const ex = map.get(key);
+    if (ex && !sameInfo(ex, info)) { map.delete(key); ambiguous.add(key); return; }
+    map.set(key, info);
+  };
+  const nights = ymdList(fromYmd, toYmd);
+  await Promise.all(nights.flatMap((night) =>
+    (["tableReservations", "tableHistory"] as const).map(async (col) => {
+      try {
+        // Server read — same offline-cache caution as buildCoverPayMap.
+        const snap = await getDocsFromServer(query(collection(db, col), where("date", "==", night)));
+        snap.forEach((d) => {
+          const r = d.data() as Record<string, unknown>;
+          if (String(r.paymentStatus || "").toLowerCase() !== "paid") return;
+          if (r.complimentary || r.movedToBillDue || r.ownerTab) return;
+          const mode = String(r.paymentMode || "").trim();
+          if (!mode) return;
+          const info: SettledPayInfo = {
+            paymentMode: mode,
+            ...(Array.isArray(r.paymentSplits) && r.paymentSplits.length
+              ? { splits: r.paymentSplits as Array<{ method?: string; amount?: number }> } : {}),
+          };
+          const inv = String(r.invoiceNumber || r.billNumber || "").trim();
+          if (inv) {
+            setInv(`inv|${inv}`, info);
+            setInv(`inv|${baseRef(inv)}`, info);
+          }
+          const tKey = `tbl|${String(r.tableId || "").toUpperCase()}|${night}`;
+          if (ambiguous.has(tKey)) return;
+          if (map.has(tKey)) { map.delete(tKey); ambiguous.add(tKey); return; }
+          map.set(tKey, info);
+        });
+      } catch { /* fail-open — this collection/night just contributes nothing */ }
+    })
+  ));
+  return map;
+}
+
+/** Enrich final invoices that have NO recorded payment info with the settled
+ *  table record's mode (splits become tenders so the mode COLUMNS bucket
+ *  correctly, not just the label). Runs AFTER buildGstInvoices on purpose —
+ *  the NC cross-reference (which is gated on "no recorded tender") must see
+ *  the raw print data, not the enriched rows. Returns how many rows healed. */
+export function applySettledPayFallback(invoices: RangeBillRow[], settled: Map<string, SettledPayInfo>): number {
+  if (settled.size === 0) return 0;
+  let healed = 0;
+  for (let i = 0; i < invoices.length; i++) {
+    const b = invoices[i];
+    if (b.paymentMethod || (b.tenders && b.tenders.length > 0)) continue;
+    const inv = b.billNumber || "";
+    const hit =
+      (inv && (settled.get(`inv|${inv}`) || settled.get(`inv|${baseRef(inv)}`))) ||
+      settled.get(`tbl|${(b.tableId || "").toUpperCase()}|${opNight(b.at)}`);
+    if (!hit) continue;
+    const tenders = (hit.splits || [])
+      .map((s) => ({ method: String(s.method || ""), amount: Number(s.amount) || 0 }))
+      .filter((t) => t.method && t.amount > 0);
+    invoices[i] = {
+      ...b,
+      paymentMethod: hit.paymentMode,
+      ...(tenders.length ? { tenders } : {}),
+    };
+    healed++;
+  }
+  return healed;
+}
+
 /** The reprint-dedup + NC-exclusion pipeline (Steps 1–3), extracted verbatim.
  *  Returns the FINAL invoices (sorted by time) plus the exclusion counters the
  *  GST report footnotes use. */
@@ -483,7 +581,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 9; // 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 10; // 10 = settled-pay fallback: printed-only bills inherit the settled table record's payment mode/splits ("Unknown (check records)" only when genuinely no record anywhere, 2026-07-16); 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {
@@ -654,12 +752,14 @@ export async function fetchGstRange(fromYmd: string, toYmd: string): Promise<Gst
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     throw new Error("Invalid date range");
   }
-  const [{ bills, kots }, ncRows, coverPayByRef] = await Promise.all([
+  const [{ bills, kots }, ncRows, coverPayByRef, settledPay] = await Promise.all([
     getBillKotPrintsByRange(start, end),
     fetchNcForRange(fromYmd, toYmd).catch(() => [] as BillDueDoc[]),
     buildCoverPayMap(fromYmd, toYmd),
+    buildSettledPayMap(fromYmd, toYmd).catch(() => new Map<string, SettledPayInfo>()),
   ]);
   const { invoices, reprintCount, ncCrossRefCount } = buildGstInvoices(bills, ncRows);
+  applySettledPayFallback(invoices, settledPay);
   const fillModeAmts = makeFillModeAmts(coverPayByRef);
   const sum = summarizeGstInvoices(invoices, fillModeAmts);
   return { invoices, kots, ncRows, sum, reprintCount, ncCrossRefCount, fillModeAmts };

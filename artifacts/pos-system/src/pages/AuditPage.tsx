@@ -14,6 +14,7 @@ import {
   prettyPayMode, BILL_MODE_COLS, gstNightStartMsOf, gstBreakup,
   buildCoverPayMap, buildGstInvoices, makeFillModeAmts, summarizeGstInvoices,
   newPrepaidCapDiag, GST_NIGHT_SCHEMA,
+  buildSettledPayMap, applySettledPayFallback, type SettledPayInfo,
 } from "@/lib/gst-engine";
 import { closeOnBackdrop } from "@/lib/centered-ui";
 
@@ -378,7 +379,12 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // fail-open into uncapped Prepaid with NO trace. The diag object makes
       // the cap's inputs/outcome visible in the CSV (display-only).
       const capDiag = newPrepaidCapDiag();
-      const coverPayByRef = await buildCoverPayMap(dlFrom, dlTo, capDiag);
+      // 🆕 2026-07-16 — settled-pay fallback map fetched in parallel with the
+      // cover map (both fail-open; see gst-engine).
+      const [coverPayByRef, settledPay] = await Promise.all([
+        buildCoverPayMap(dlFrom, dlTo, capDiag),
+        buildSettledPayMap(dlFrom, dlTo).catch(() => new Map<string, SettledPayInfo>()),
+      ]);
       const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
       const row = (cells: unknown[]) => cells.map(esc).join(",");
       const r2 = (n: number) => Math.round(n * 100) / 100; // 2-decimal rupees
@@ -392,6 +398,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
       // Reprint-dedup + NC-exclusion pipeline (Steps 1-3) — @/lib/gst-engine.
       const { invoices, reprintCount, ncCrossRefCount } = buildGstInvoices(bills, ncRows);
+      // 🆕 2026-07-16 (CA) — bills printed BEFORE payment (no receipt reprint
+      // after settle) inherit the settled table record's payment mode/splits,
+      // so "Unknown (check records)" only remains when there is genuinely no
+      // payment record anywhere. Mode-column split only; totals untouched.
+      const healedPayRows = applySettledPayFallback(invoices, settledPay);
 
       const L: string[] = [];
       L.push("HOUSE OF DOPAMINE — GST REPORT (Bills + KOTs)");
@@ -437,7 +448,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         `schema v${GST_NIGHT_SCHEMA}`,
         capDiag.fetchError
           ? `COVER FETCH FAILED (Prepaid NOT capped): ${capDiag.fetchError}`
-          : `HODENT covers loaded: ${capDiag.coversLoaded} (server${capDiag.fromCache ? " CACHE!" : ""}); wallet bills capped: ${capDiag.cappedBills}; over-stamped Prepaid dropped: ${r2(capDiag.droppedTotal)}`,
+          : `HODENT covers loaded: ${capDiag.coversLoaded} (server${capDiag.fromCache ? " CACHE!" : ""}); wallet bills capped: ${capDiag.cappedBills}; over-stamped Prepaid dropped: ${r2(capDiag.droppedTotal)}; pay modes healed from settle records: ${healedPayRows}`,
       ]));
       L.push("");
 
