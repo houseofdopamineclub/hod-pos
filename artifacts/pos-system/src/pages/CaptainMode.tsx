@@ -2371,6 +2371,19 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         tabTotal, reason: reason.trim() || "(no reason given)",
       });
     }
+    // 🆕 2026-07-17 (owner) — WALLET OVERCHARGE GUARD. A wallet redemption
+    // locks its amount at scan time; if the bill SHRINKS afterwards (SC
+    // waived/reduced, item removed, discount applied), the wallet money taken
+    // can exceed the final bill — the ₹347-vs-₹315 Jul-16 case. Block the
+    // settle until the captain UNDOes the redemption and re-scans at the
+    // correct (smaller) bill. ₹1 tolerance for whole-rupee rounding.
+    if (walletPaidSoFar > finalAmount + 1) {
+      setError(
+        `Wallet charged ₹${Math.round(walletPaidSoFar)} but the bill is only ₹${Math.round(finalAmount)}. ` +
+        `The bill changed after the wallet was scanned — UNDO the wallet redemption and re-scan before settling.`
+      );
+      return;
+    }
     setSaving(true);
     try {
       const splits = splitMode && payable > 0
@@ -2662,6 +2675,17 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
 
           {walletErr && (
             <div style={{ marginTop: 6, padding: 6, borderRadius: 4, background: "#FFF0EC", color: "#FF5733", fontSize: 12, fontWeight: 600 }}>⚠ {walletErr}</div>
+          )}
+
+          {/* 🆕 2026-07-17 (owner) — live overcharge warning: the bill shrank
+              BELOW the wallet money already taken (SC waived / item removed /
+              discount added after the scan). Settle is blocked by the commit
+              guard; this banner tells the captain WHY before they hit confirm. */}
+          {walletPaidSoFar > finalAmount + 1 && (
+            <div style={{ marginTop: 8, padding: "10px 12px", borderRadius: 8, background: "#FFF0EC", border: "2px solid #FF5733", fontSize: 13, fontWeight: 700, color: "#FF5733" }}>
+              ⚠ WALLET OVERCHARGED — wallet took {formatINR(walletPaidSoFar)} but the bill is now {formatINR(finalAmount)}.
+              UNDO the wallet redemption and re-scan at the new bill amount before settling.
+            </div>
           )}
 
           {walletPaidSoFar > 0 && (
