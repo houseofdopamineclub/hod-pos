@@ -3018,8 +3018,14 @@ export function clearSettleRequest(docId: string): void {
 // status="served". Mirrors to covers/{bookingRef} so the customer wallet
 // (which subscribes to covers for in-house HOD- bookings) sees it live.
 export async function markRoundActivated(
-  docId: string, roundIndex: number, staffName: string, bookingRef?: string
-): Promise<void> {
+  docId: string, roundIndex: number, staffName: string, bookingRef?: string,
+  /** 🆕 2026-07-17 (owner: DOUBLE-KOT fix) — when true, the flip only happens
+   *  if the round is still "preparing". If another tablet already activated it
+   *  (KOT already printed), the txn is a NO-OP and the return says who won —
+   *  the caller must NOT print a second chit. Default false so every legacy
+   *  caller (undo-served, wallet flows) keeps the old unconditional behavior. */
+  onlyIfPreparing = false
+): Promise<{ alreadyActivated: boolean; activatedBy?: string; activatedAt?: string }> {
   // 🔴 2026-07-09 (Khushi — race-condition fix) — was a plain getDoc+updateDoc.
   // Two captains on the same table writing tabRounds concurrently caused last-
   // write-wins: one captain's round update silently erased another's newly added
@@ -3029,15 +3035,29 @@ export async function markRoundActivated(
   const ref = doc(db, TABLE_RES_COL, docId);
   let linkedCoverDocId: string | undefined;
   let finalRounds: HodTabRound[] = [];
+  let lost: { alreadyActivated: boolean; activatedBy?: string; activatedAt?: string } = { alreadyActivated: false };
   await runTransaction(db, async (txn) => {
+    lost = { alreadyActivated: false }; // txn may retry — reset per attempt
     const snap = await txn.get(ref);
     if (!snap.exists()) throw new Error("Reservation not found");
     const data = snap.data();
     linkedCoverDocId = (data as { linkedCoverDocId?: string }).linkedCoverDocId;
     const rounds: HodTabRound[] = [...(data.tabRounds || [])];
-    if (rounds[roundIndex]) {
+    const cur = rounds[roundIndex];
+    if (onlyIfPreparing && cur && cur.status === "activated") {
+      // Another tablet's txn landed first — KOT already printed. Do NOT
+      // rewrite (would stomp their activatedBy stamp) and tell the caller.
+      lost = {
+        alreadyActivated: true,
+        activatedBy: (cur as { activatedBy?: string }).activatedBy,
+        activatedAt: (cur as { activatedAt?: string }).activatedAt,
+      };
+      finalRounds = rounds;
+      return;
+    }
+    if (cur) {
       rounds[roundIndex] = {
-        ...rounds[roundIndex],
+        ...cur,
         status: "activated",
         activatedBy: staffName,
         activatedAt: now,
@@ -3046,10 +3066,13 @@ export async function markRoundActivated(
     finalRounds = rounds;
     txn.update(ref, { tabRounds: rounds });
   });
-  // 🆕 2026-06-08 — dual mirror (covers/{bookingRef} AND covers/{linkedCoverDocId})
-  // so the "Ready to Serve" status reaches the customer wallet on COVER+TABLE
-  // bookings too. See _mirrorRoundsToCovers comment above.
-  await _mirrorRoundsToCovers(finalRounds, bookingRef, linkedCoverDocId);
+  if (!lost.alreadyActivated) {
+    // 🆕 2026-06-08 — dual mirror (covers/{bookingRef} AND covers/{linkedCoverDocId})
+    // so the "Ready to Serve" status reaches the customer wallet on COVER+TABLE
+    // bookings too. See _mirrorRoundsToCovers comment above.
+    await _mirrorRoundsToCovers(finalRounds, bookingRef, linkedCoverDocId);
+  }
+  return lost;
 }
 
 /**
@@ -5137,8 +5160,18 @@ export async function recordBillPrint(
   docId: string,
   entry: { by: string; total: number; discountPct: number; aggregator: string; billNumberBase: string;
     /** 🆕 2026-07-03 (Khushi — ONE bill series) — see recordWalletBillPrint. */
-    preAllocatedInvoice?: string }
-): Promise<{ count: number; isDuplicate: boolean; billNumber: string; invoiceNumber: string }> {
+    preAllocatedInvoice?: string;
+    /** 🆕 2026-07-17 (owner: false-DUPLICATE fix) — WHY this print is happening.
+     *  "preview" = the standalone PRINT BILL button; "settle" = the automatic
+     *  settle receipt after CONFIRM PAYMENT. Classification inside the txn:
+     *    • first print ever → original (not duplicate)
+     *    • FIRST settle receipt → NOT duplicate (normal flow: preview → pay →
+     *      receipt), stamps settleReceiptPrinted so a SECOND settle print IS one
+     *    • reprint after items changed (billStale) → REVISED (amber), not dup
+     *    • same-content reprint → DUPLICATE (red)
+     *  Omitted → legacy behavior (prev>0 = duplicate) for NC/owner/reprint paths. */
+    printKind?: "preview" | "settle" }
+): Promise<{ count: number; isDuplicate: boolean; revised: boolean; billNumber: string; invoiceNumber: string }> {
   const ref = doc(db, TABLE_RES_COL, docId);
   // 🆕 Sequential GST invoice serial — assign ONCE, reuse on every reprint. The
   // counter is bumped in its OWN single-doc txn (allocateInvoiceNumber) so the
@@ -5161,7 +5194,25 @@ export async function recordBillPrint(
     const data = snap.data();
     const prev = (data.billPrintCount as number) || 0;
     const next = prev + 1;
-    const isDuplicate = prev > 0;
+    // 🆕 2026-07-17 (owner: false-DUPLICATE fix) — 3-kind classification.
+    // Read billStale BEFORE it's cleared below: stale = items changed since the
+    // last print, so this print is a REVISED bill, not a duplicate.
+    const wasStale = !!data.billStale;
+    const settleAlreadyPrinted = !!data.settleReceiptPrinted;
+    let isDuplicate: boolean;
+    let revised = false;
+    if (prev === 0) {
+      isDuplicate = false;
+    } else if (entry.printKind === "settle" && !settleAlreadyPrinted) {
+      // Normal flow: PRINT BILL → guest pays → auto settle receipt. The FIRST
+      // settle receipt is the final tax invoice copy, NOT a duplicate.
+      isDuplicate = false;
+    } else if (wasStale) {
+      isDuplicate = false;
+      revised = true;
+    } else {
+      isDuplicate = true;
+    }
     const billNumber = `${entry.billNumberBase}-${next}`;
     const now = new Date().toISOString();
     const log = Array.isArray(data.billPrintLog) ? [...data.billPrintLog] : [];
@@ -5171,6 +5222,7 @@ export async function recordBillPrint(
       billPrintLog: log,
       billStale: false,
     };
+    if (entry.printKind === "settle" && !settleAlreadyPrinted) upd.settleReceiptPrinted = true;
     // Reuse the stored serial if present (reprint), else stamp the freshly
     // allocated one; if allocation failed, fall back to the legacy ref number.
     const existing = (data.invoiceNumber as string) || "";
@@ -5179,6 +5231,8 @@ export async function recordBillPrint(
     log.push({
       at: now, by: entry.by, total: entry.total, discountPct: entry.discountPct,
       aggregator: entry.aggregator, isDuplicate, billNumber,
+      ...(entry.printKind ? { printKind: entry.printKind } : {}),
+      ...(revised ? { revised: true } : {}),
     });
     if (prev === 0) {
       upd.billFirstPrintedAt = now;
@@ -5186,7 +5240,7 @@ export async function recordBillPrint(
       upd.billLockedDiscount = entry.discountPct;
     }
     txn.update(ref, upd);
-    return { count: next, isDuplicate, billNumber, invoiceNumber };
+    return { count: next, isDuplicate, revised, billNumber, invoiceNumber };
   });
 }
 
@@ -7416,6 +7470,10 @@ export async function printBill(data: {
   tenders?: Array<{ method: string; amount: number }>;
   billNumber?: string;
   isDuplicate?: boolean;
+  /** 🆕 2026-07-17 (owner: false-DUPLICATE fix) — items changed since the last
+   *  print, so this bill supersedes the earlier paper. Live Monitor shows an
+   *  amber REVISED BILL event (leakage-relevant: old paper shows the old total). */
+  revised?: boolean;
   tabletFloor?: TabletFloor | null;
   /** Optional pairing token — printed alongside the bill so cashier can
    *  match it to the KOT chit(s) carrying the same token. */
@@ -7460,6 +7518,7 @@ export async function printBill(data: {
       tenders: Array.isArray(data.tenders) && data.tenders.length > 0 ? data.tenders : null,
       billNumber: data.billNumber || null,
       isDuplicate: !!data.isDuplicate,
+      revisedBill: !!data.revised,
       roundBill: !!data.roundBill,
       gstin: "29AARFH2309E1ZC",
       time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),

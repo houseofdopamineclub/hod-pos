@@ -286,6 +286,26 @@ export default function MenuEditor({ currentStaff }: Props) {
     ))) return;
     setSaving(true);
     setMessage("");
+    // 🆕 2026-07-17 (owner: MENU LOG) — per-item DIFF vs the live server copy so
+    // the audit row says WHAT changed, not just counts. Keyed by "category|name";
+    // a rename shows as DEL + ADD (indistinguishable from delete+add by design).
+    // Capped at 60 entries so one giant restore can't blow the 1MB doc limit.
+    const changes: string[] = [];
+    try {
+      const base = new Map<string, number>();
+      for (const c of (remote?.categories || [])) for (const it of c.items) base.set(`${c.cat}|${it.n}`, it.p);
+      const seen = new Set<string>();
+      for (const c of draft) for (const it of c.items) {
+        const k = `${c.cat}|${it.n}`;
+        seen.add(k);
+        if (!base.has(k)) changes.push(`ADD ${it.n} ₹${it.p} (${c.cat})`);
+        else if (base.get(k) !== it.p) changes.push(`PRICE ${it.n}: ₹${base.get(k)} → ₹${it.p} (${c.cat})`);
+      }
+      for (const [k, p] of base) if (!seen.has(k)) {
+        const [cat, n] = [k.slice(0, k.indexOf("|")), k.slice(k.indexOf("|") + 1)];
+        changes.push(`DEL ${n} ₹${p} (${cat})`);
+      }
+    } catch { /* diff is best-effort — publish must never fail because of it */ }
     try {
       await saveVenueMenuTab(tabId, draft, currentStaff?.name || "admin");
       if (currentStaff) {
@@ -294,7 +314,12 @@ export default function MenuEditor({ currentStaff }: Props) {
           staffId: currentStaff.id || "",
           staffName: currentStaff.name,
           staffRole: currentStaff.role,
-          details: { tabId, categoryCount: draft.length, itemCount },
+          details: {
+            tabId, categoryCount: draft.length, itemCount,
+            changeCount: changes.length,
+            changes: changes.slice(0, 60),
+            ...(changes.length > 60 ? { changesTruncated: true } : {}),
+          },
         });
       }
       setMessage(`✅ Published ${itemCount} items to ${VENUE_MENU_TAB_LABELS[tabId]} — live on hodclub.in.`);

@@ -128,13 +128,29 @@ async function resolveTableInvoiceNumber(
   existing: string | undefined | null,
   fallback: string,
   fallbackDup: boolean,
-  entry: { by: string; total: number; discountPct: number; aggregator: string; billNumberBase: string },
-): Promise<{ billNumber: string; isDuplicate: boolean }> {
-  // Reprint — a number was already assigned on a PRIOR print, so this is by
-  // definition a DUPLICATE. Persist the record in the background, return instantly.
+  entry: { by: string; total: number; discountPct: number; aggregator: string; billNumberBase: string;
+    printKind?: "preview" | "settle" },
+  // 🆕 2026-07-17 (owner: false-DUPLICATE fix) — hints from the LIVE reservation
+  // so the instant fast-path (existing invoice) can classify without awaiting
+  // the txn: billStale = items changed since last print (→ REVISED), and
+  // settleReceiptPrinted = a settle receipt was already printed (→ a second
+  // settle print IS a duplicate). The background txn is still authoritative
+  // for the persisted log row.
+  hints?: { billStale?: boolean; settleReceiptPrinted?: boolean },
+): Promise<{ billNumber: string; isDuplicate: boolean; revised: boolean }> {
+  // Reprint — a number was already assigned on a PRIOR print. Persist the
+  // record in the background, classify from hints, return instantly.
   if (existing) {
     runBillBookkeepingBg(() => recordBillPrint(docId, entry));
-    return { billNumber: existing, isDuplicate: true };
+    if (entry.printKind === "settle" && !hints?.settleReceiptPrinted) {
+      // FIRST settle receipt (normal preview→pay→receipt flow) — not a duplicate.
+      return { billNumber: existing, isDuplicate: false, revised: false };
+    }
+    if (hints?.billStale) {
+      // Items changed since the last print — REVISED bill, not a duplicate.
+      return { billNumber: existing, isDuplicate: false, revised: true };
+    }
+    return { billNumber: existing, isDuplicate: true, revised: false };
   }
   // 🆕 2026-07-03 (Khushi — ONE bill series). First print: allocate the serial
   // FIRST in its own fast single-doc txn (posCounters only), THEN run the bill-
@@ -162,11 +178,12 @@ async function resolveTableInvoiceNumber(
       new Promise<Awaited<ReturnType<typeof recordBillPrint>>>((_, rej) =>
         setTimeout(() => rej(new Error("slow")), 6000)),
     ]);
-    return { billNumber: res.invoiceNumber || res.billNumber, isDuplicate: res.isDuplicate };
+    return { billNumber: res.invoiceNumber || res.billNumber, isDuplicate: res.isDuplicate, revised: res.revised };
   } catch {
     // Fail-open — record txn slow/denied. Print with the pre-allocated serial if
     // we got one (the in-flight txn will stamp the same number), else legacy ref-N.
-    return { billNumber: allocated || fallback, isDuplicate: fallbackDup };
+    const fbRevised = fallbackDup && !!hints?.billStale;
+    return { billNumber: allocated || fallback, isDuplicate: fallbackDup && !fbRevised, revised: fbRevised };
   }
 }
 // L6 — minimum gap between two thermal-bill prints for the same table; below
@@ -2463,11 +2480,15 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           const sPrevCount = reservation.billPrintCount || 0;
           // 🆕 2026-06-28 — sequential GST invoice number (assign-once/reuse);
           // DUPLICATE flag is the authoritative txn result, fail-open to local.
-          const { billNumber: sBillNumber, isDuplicate: sIsDuplicate } =
+          // 🆕 2026-07-17 — printKind "settle": the FIRST settle receipt is the
+          // final tax-invoice copy, NOT a duplicate (preview → pay → receipt is
+          // the normal flow). Only a SECOND settle print flags DUPLICATE.
+          const { billNumber: sBillNumber, isDuplicate: sIsDuplicate, revised: sRevised } =
             await resolveTableInvoiceNumber(
               reservation._docId, (reservation as any).invoiceNumber,
               `${sBillBase}-${sPrevCount + 1}`, sPrevCount > 0,
-              { by: captainName, total: finalAmount, discountPct, aggregator: effAggName, billNumberBase: sBillBase },
+              { by: captainName, total: finalAmount, discountPct, aggregator: effAggName, billNumberBase: sBillBase, printKind: "settle" },
+              { billStale: !!(reservation as any).billStale, settleReceiptPrinted: !!(reservation as any).settleReceiptPrinted },
             );
           // 🆕 2026-07-01 (Khushi) — the SETTLE receipt must ALWAYS print the discount
           // the captain applied at settle, with its % AND value, for BOTH in-house and
@@ -2533,7 +2554,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             },
             paymentMethod: methodLabel,
             tenders: printTenders.length > 0 ? printTenders : undefined,
-            billNumber: sBillNumber, isDuplicate: sIsDuplicate, tabletFloor: floor,
+            billNumber: sBillNumber, isDuplicate: sIsDuplicate, revised: sRevised, tabletFloor: floor,
           }).catch((e) => console.warn("[settle auto-print] bill print failed", e));
         }
       } catch { /* best-effort — settlement is already saved, printer is secondary */ }
@@ -4542,9 +4563,38 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     const dests: string[] = [];
     if (hasFood) dests.push("2F KITCHEN");
     if (hasDrink) dests.push(barLabel);
-    // Fire the status flip in the background (display-only; durably queued).
-    markRoundActivated(r._docId, roundIdx, captainName, r.bookingRef)
-      .catch((e) => console.warn("[serve] markRoundActivated failed", e));
+    // 🔴 2026-07-17 (owner: DOUBLE-KOT fix) — the status flip used to be fully
+    // fire-and-forget with NO idempotency: two tablets both seeing the round
+    // un-sent both printed a chit (Jul-16 FD2 round 7, two captains, 1 min
+    // apart). Now, when THIS tablet believes the round is still "preparing",
+    // we AWAIT the guarded flip (onlyIfPreparing) — if another tablet already
+    // activated it we show WHO sent it and print NOTHING. Fail-open on
+    // timeout/error (~6s): paper priority beats a second chit risk. A round the
+    // tablet already SEES as activated keeps the legacy path (deliberate reprint).
+    if (round.status === "preparing") {
+      let won = true; let by = ""; let at = "";
+      try {
+        const res = await Promise.race([
+          markRoundActivated(r._docId, roundIdx, captainName, r.bookingRef, true),
+          new Promise<Awaited<ReturnType<typeof markRoundActivated>>>((_, rej) =>
+            setTimeout(() => rej(new Error("slow")), 6000)),
+        ]);
+        if (res.alreadyActivated) { won = false; by = res.activatedBy || "another captain"; at = res.activatedAt || ""; }
+      } catch (e) { console.warn("[serve] guarded markRoundActivated slow/failed — printing anyway", e); }
+      if (!won) {
+        const when = at ? new Date(at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }) : "";
+        setKotNotice({ kind: "warn", title: "⚠ KOT ALREADY SENT", lines: [
+          `Round ${round.roundNum} was already sent by ${by}${when ? ` at ${when}` : ""}.`,
+          "No second chit was printed.",
+        ] });
+        window.setTimeout(() => setBusy(""), 1500);
+        return;
+      }
+    } else {
+      // Already activated on this tablet → deliberate re-print; legacy flip.
+      markRoundActivated(r._docId, roundIdx, captainName, r.bookingRef)
+        .catch((e) => console.warn("[serve] markRoundActivated failed", e));
+    }
     // Fire the chit in the background; only a genuine async failure pops a notice.
     printKOT({
       tableId: r.tableId, floorLabel: r.floorLabel, customerName: r.customerName,
@@ -4604,14 +4654,36 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // they're called. A genuine async print failure pops a per-round notice.
     let anyFood = false, anyDrink = false;
     let sentCount = 0;
-    for (const idx of pendingIdxs) {
+    let skippedCount = 0; let skippedBy = "";
+    // 🔴 2026-07-17 (owner: DOUBLE-KOT fix) — SEND ALL used to re-flip AND
+    // re-print rounds already in "activated" (KOT already printed, possibly
+    // by ANOTHER captain's tablet) — the second source of duplicate chits.
+    // Now every round goes through the guarded flip: only the tablet that
+    // WINS the preparing→activated transition prints. Already-activated
+    // rounds are skipped and counted in the notice. Fail-open on timeout.
+    // All guarded flips run IN PARALLEL (one shared 6s deadline, not 6s per
+    // round) so a slow network can't serialize SEND ALL into a long stall.
+    const guardResults = await Promise.all(pendingIdxs.map(async (idx) => {
+      try {
+        const res = await Promise.race([
+          markRoundActivated(r._docId, idx, captainName, r.bookingRef, true),
+          new Promise<Awaited<ReturnType<typeof markRoundActivated>>>((_, rej) =>
+            setTimeout(() => rej(new Error("slow")), 6000)),
+        ]);
+        return { idx, won: !res.alreadyActivated, by: res.activatedBy || "" };
+      } catch (e) {
+        console.warn("[serveAll] guarded markRoundActivated slow/failed — printing anyway", e);
+        return { idx, won: true, by: "" };
+      }
+    }));
+    for (const g of guardResults) {
+      const idx = g.idx;
       const round = (r.tabRounds || [])[idx];
       if (!round) continue;
+      if (!g.won) { skippedCount++; skippedBy = g.by || skippedBy; continue; }
       sentCount++;
       if ((round.items || []).some((it) => it.t === "food")) anyFood = true;
       if ((round.items || []).some((it) => it.t !== "food")) anyDrink = true;
-      markRoundActivated(r._docId, idx, captainName, r.bookingRef)
-        .catch((e) => console.warn("[serveAll] markRoundActivated failed", e));
       printKOT({
         tableId: r.tableId, floorLabel: r.floorLabel, customerName: r.customerName,
         customerPhone: (r as any).customerPhone || (r as any).phone,
@@ -4651,7 +4723,17 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     const dests: string[] = [];
     if (anyFood) dests.push("2F KITCHEN");
     if (anyDrink) dests.push(barLabel);
-    setKotNotice({ kind: "ok", title: `🖨 ${sentCount} KOT${sentCount > 1 ? "s" : ""} Sent`, lines: [`Sent to: ${dests.join(" + ")}`, `Table floor: ${floorName}`, `Table ${r.tableId}`] });
+    if (sentCount === 0 && skippedCount > 0) {
+      setKotNotice({ kind: "warn", title: "⚠ KOTs ALREADY SENT", lines: [
+        `All ${skippedCount} round${skippedCount > 1 ? "s were" : " was"} already sent${skippedBy ? ` (by ${skippedBy})` : ""}.`,
+        "No chits were printed.",
+      ] });
+    } else {
+      setKotNotice({ kind: "ok", title: `🖨 ${sentCount} KOT${sentCount > 1 ? "s" : ""} Sent`, lines: [
+        `Sent to: ${dests.join(" + ")}`, `Table floor: ${floorName}`, `Table ${r.tableId}`,
+        ...(skippedCount > 0 ? [`⚠ ${skippedCount} round${skippedCount > 1 ? "s" : ""} skipped — already sent${skippedBy ? ` by ${skippedBy}` : ""}.`] : []),
+      ] });
+    }
     // Cooldown clear: keep the button locked briefly so an impatient double-tap
     // can't enqueue duplicate chits, but re-enable for a deliberate retry.
     window.setTimeout(() => setBusy(""), 4000);
@@ -4819,11 +4901,14 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       const prevCountC = r.billPrintCount || 0;
       // 🆕 2026-06-28 — sequential GST invoice number (assign-once/reuse);
       // DUPLICATE flag is the authoritative txn result, fail-open to local.
-      const { billNumber: optBillNumberC, isDuplicate: optIsDuplicateC } =
+      // 🆕 2026-07-17 — printKind "preview" + billStale hint: a re-print AFTER
+      // items changed is a REVISED bill (amber in Live Monitor), not a DUPLICATE.
+      const { billNumber: optBillNumberC, isDuplicate: optIsDuplicateC, revised: optRevisedC } =
         await resolveTableInvoiceNumber(
           r._docId, (r as any).invoiceNumber,
           `${billBaseC}-${prevCountC + 1}`, prevCountC > 0,
-          { by: captainName, total: snap.finalAmount, discountPct: snap.discountPct, aggregator: snap.aggName, billNumberBase: billBaseC },
+          { by: captainName, total: snap.finalAmount, discountPct: snap.discountPct, aggregator: snap.aggName, billNumberBase: billBaseC, printKind: "preview" },
+          { billStale: snap.stale || !!(r as any).billStale, settleReceiptPrinted: !!(r as any).settleReceiptPrinted },
         );
       // ⚡ 2026-06-25 — FIRE-AND-FORGET the print job. printBill is a plain addDoc
       // whose Promise only resolves on SERVER ack; awaiting it stalled the chit
@@ -4839,7 +4924,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         amounts: { subtotal: snap.subtotal, serviceCharge: snap.scAmt, cgst: snap.cgst, sgst: snap.sgst,
           discount: snap.discountAmt, roundOff: 0, total: snap.finalAmount, discountPct: snap.discountPct },
         paymentMethod: (r as any).paymentMethod || (snap.aggName !== "inhouse" ? snap.aggName : undefined),
-        billNumber: optBillNumberC, isDuplicate: optIsDuplicateC, tabletFloor: snap.floor,
+        billNumber: optBillNumberC, isDuplicate: optIsDuplicateC, revised: optRevisedC, tabletFloor: snap.floor,
       }).then((ok) => {
         if (!ok) setKotNotice({ kind: "warn", title: "⚠ Bill may not have printed", lines: ["Check the printer or tap 🖨 PRINT BILL again."] });
       }).catch(() => {
@@ -4853,6 +4938,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       setKotNotice({ kind: "ok", title: `🖨 Bill #${optBillNumberC} sent`, lines: [
         `To: ${floorName} BILL PRINTER`,
         ...(optIsDuplicateC ? ["⚠ DUPLICATE REPRINT"] : []),
+        ...(optRevisedC ? ["🔁 REVISED BILL (items changed since last print)"] : []),
         `Floor derived from table ${r.tableId}`,
       ] });
     } catch (e: any) { setKotNotice({ kind: "warn", title: "❌ Bill print failed", lines: [e?.message || String(e)] }); }

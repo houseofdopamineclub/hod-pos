@@ -32,6 +32,7 @@ import SalesTab from "./SalesTab";
 import DetailedSalesTab from "./DetailedSalesTab";
 import KnowledgeBaseAdmin from "./KnowledgeBaseAdmin";
 import DigitorySync from "./DigitorySync";
+import MenuLogTab from "./MenuLogTab";
 import AuditPage from "./AuditPage";
 import DoorCoversPage from "./DoorCoversPage";
 
@@ -464,7 +465,7 @@ const SHADOW_SM = "2px 2px 0px #000";
 export default function AdminPage() {
   const { currentStaff, allStaff, hasRole, logout } = useStaff();
   const [, navigate] = useLocation();
-  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "door-covers" | "menu" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
+  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "door-covers" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
   const [doorPricing, setDoorPricing] = useState<DoorPricingSettings>({ priceOverrideEnabled: false });
   const [doorPricingSaving, setDoorPricingSaving] = useState(false);
   const [tablePricing, setTablePricing] = useState<TablePricingSettings>({
@@ -837,6 +838,7 @@ export default function AdminPage() {
               // 🆕 2026-07-12 — 🎟 Events tab MOVED to its own EVENTS mode
               // (home-screen tile, per-staff eventsAccess). See EventsMode.tsx.
               { id: "menu",         label: "OOS / Discount" },
+              { id: "menu-log",     label: "📖 Menu Log" },
               { id: "bot-knowledge",label: "🧠 Bot Knowledge" },
             ],
             [
@@ -885,6 +887,7 @@ export default function AdminPage() {
         {tab === "locks"        && <CaptainLocksTab adminName={currentStaff?.name || "admin"} />}
         {tab === "bot-knowledge"&& <KnowledgeBaseAdmin />}
         {tab === "digitory-sync"&& <DigitorySync currentStaff={currentStaff} />}
+        {tab === "menu-log"     && <MenuLogTab />}
 
         {tab === "menu" && (
           <div>

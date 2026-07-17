@@ -105,6 +105,18 @@ export function LiveMonitor() {
             amount: Number(x.total || 0),
           });
         }
+        // 🆕 2026-07-17 (owner: false-DUPLICATE fix) — REVISED bill: items
+        // changed after a bill was already printed, so a new paper superseded
+        // the old one. Amber, not red — legitimate flow, but the OLD paper is
+        // still on the floor with the OLD total (leakage-relevant to watch).
+        if (isBill && x.revisedBill && !x.isDuplicate) {
+          evts.push({
+            id: d.id, at, staff: x.staff || "?", table: x.tableId || "?",
+            kind: "revised-bill", severity: "amber",
+            details: `Revised bill #${x.billNumber || "?"} — items changed after earlier print (old paper is outdated)`,
+            amount: Number(x.total || 0),
+          });
+        }
         // Capture every doc raw — the leakage tally needs full item lists.
         // The lib filters out bill prints + void slips internally (isRealKot).
         allKots.push({
