@@ -2014,8 +2014,11 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         // 🆕 2026-06-03 v3.214 (Khushi): PENDING ORDER card was loud PINK → now
         // EXACT Captain-style beige #FBF3D6 round card with a white bordered
         // Qty/Item/Amount table (mirrors CaptainMode round table).
+        // 🆕 2026-07-20 — same scroll guard as the CUSTOMER PRE-ORDER card:
+        // a long staff-built PENDING ORDER could equally strand the action
+        // box off-screen. Card scrolls internally past 40% of the screen.
         return (
-          <div style={{ padding: "0 12px 4px", background: "#fff", flexShrink: 0, fontFamily: "'Space Grotesk',sans-serif" }}>
+          <div style={{ padding: "0 12px 4px", background: "#fff", flexShrink: 1, minHeight: 120, maxHeight: "40vh", overflowY: "auto", WebkitOverflowScrolling: "touch", fontFamily: "'Space Grotesk',sans-serif" }}>
             <div style={{ background: "#FBF3D6", border: "2px solid #000", borderRadius: 12, padding: 14, marginBottom: 0 }}>
               <div style={{ fontSize: 17, fontWeight: 900, color: "#000", letterSpacing: 0.6, textTransform: "uppercase", marginBottom: 8 }}>
                 ● PENDING ORDER
@@ -2107,7 +2110,14 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
           WALLET ACTIONS card. Bartender reads what was ordered FIRST, then
           taps PRINT KOT+BILL below — natural top-to-bottom flow. */}
       {preOrderItems.length > 0 && (
-        <div style={{ background: "rgba(255,200,0,.10)", borderBottom: "2px solid #000", padding: "14px 16px", fontFamily: "'Space Grotesk',sans-serif" }}>
+        // 🆕 2026-07-20 (bartender WhatsApp: huge customer self-order → "unable
+        // to scroll anything on the tab") — this card lives OUTSIDE the rounds
+        // scroll container (flexShrink default 1 but no overflow), so a long
+        // pre-order pushed the ACTION BOX + kitchen note off-screen with no way
+        // to scroll (same failure family as v3.37). Fix: the card scrolls its
+        // OWN contents — capped at 48% of the screen, min 140px so a short list
+        // is unchanged; ORDER TOTAL + SC toggle scroll within it.
+        <div style={{ background: "rgba(255,200,0,.10)", borderBottom: "2px solid #000", padding: "14px 16px", fontFamily: "'Space Grotesk',sans-serif", flexShrink: 1, minHeight: 140, maxHeight: "48vh", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
             <div style={{ fontSize: 15, fontWeight: 900, color: "#000", letterSpacing: 0.3, textTransform: "uppercase" }}>📋 CUSTOMER PRE-ORDER — TAP −/+ IF OUT OF STOCK</div>
             {editBusy && <div style={{ fontSize: 12, fontWeight: 800, color: "#000" }}>Saving…</div>}
