@@ -103,8 +103,8 @@ export type CoverPayInfo = { barWalletSpend: number; directByMethod: Record<stri
 /** 🆕 2026-07-16 — optional diagnostics collector so a silently-failed cover
  *  fetch (fail-open → uncapped Prepaid) becomes VISIBLE in the CSV instead of
  *  producing mystery numbers. Display-only; never changes any amount. */
-export type PrepaidCapDiag = { coversLoaded: number; fetchError: string; cappedBills: number; droppedTotal: number; fromCache: boolean };
-export const newPrepaidCapDiag = (): PrepaidCapDiag => ({ coversLoaded: 0, fetchError: "", cappedBills: 0, droppedTotal: 0, fromCache: false });
+export type PrepaidCapDiag = { coversLoaded: number; fetchError: string; cappedBills: number; droppedTotal: number; fromCache: boolean; overTenderBills: number; overTenderTrimmed: number };
+export const newPrepaidCapDiag = (): PrepaidCapDiag => ({ coversLoaded: 0, fetchError: "", cappedBills: 0, droppedTotal: 0, fromCache: false, overTenderBills: 0, overTenderTrimmed: 0 });
 
 export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: PrepaidCapDiag): Promise<Map<string, CoverPayInfo>> {
   const coverPayByRef = new Map<string, CoverPayInfo>();
@@ -188,6 +188,9 @@ export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: Pr
 export type SettledPayInfo = {
   paymentMode: string;
   splits?: Array<{ method?: string; amount?: number }>;
+  /** 🆕 2026-07-20 — amountPaid on the settle record, so broad (table-keyed)
+   *  heals can verify the settle actually belongs to THIS bill. */
+  amount?: number;
 };
 
 export type SettledPayLookup = { map: Map<string, SettledPayInfo>; voided: Set<string> };
@@ -214,7 +217,8 @@ export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promis
   // that invoice stays "Unknown (check records)" (the honest answer).
   const sameInfo = (a: SettledPayInfo, b: SettledPayInfo) =>
     a.paymentMode.toLowerCase() === b.paymentMode.toLowerCase() &&
-    JSON.stringify(a.splits || []) === JSON.stringify(b.splits || []);
+    JSON.stringify(a.splits || []) === JSON.stringify(b.splits || []) &&
+    (a.amount || 0) === (b.amount || 0);
   const setInv = (key: string, info: SettledPayInfo) => {
     if (ambiguous.has(key)) return;
     const ex = map.get(key);
@@ -252,6 +256,7 @@ export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promis
             paymentMode: mode,
             ...(Array.isArray(r.paymentSplits) && r.paymentSplits.length
               ? { splits: r.paymentSplits as Array<{ method?: string; amount?: number }> } : {}),
+            ...(Number(r.amountPaid) > 0 ? { amount: Math.round(Number(r.amountPaid)) } : {}),
           };
           const inv = String(r.invoiceNumber || r.billNumber || "").trim();
           if (inv) {
@@ -311,23 +316,48 @@ export function applySettledPayFallback(invoices: RangeBillRow[], settled: Map<s
   let healed = 0;
   for (let i = 0; i < invoices.length; i++) {
     const b = invoices[i];
-    if (b.paymentMethod || (b.tenders && b.tenders.length > 0)) continue;
+    if (b.tenders && b.tenders.length > 0) continue;
+    // 🆕 2026-07-20 (Jul-19 accountant bug, HOD26274330) — a row stamped with a
+    // MULTI-mode label ("Wallet (prepaid) + UPI") but NO per-method split used
+    // to be skipped here (it "had" a paymentMethod), yet singleModeCol can't
+    // bucket a composite label → every mode column stayed BLANK. Such rows are
+    // now healable too: the split comes from the settle record, but ONLY when
+    // that record's split sums to this bill's total (±₹2) — a whole-payment
+    // split from a multi-round session must never land on a small round bill.
+    const compositeLabelNoSplit = !!b.paymentMethod && singleModeCol(b.paymentMethod) === null;
+    if (b.paymentMethod && !compositeLabelNoSplit) continue;
     const inv = b.billNumber || "";
     const tbl = (b.tableId || "").toUpperCase();
     const night = opNight(b.at);
-    const hit =
+    let hit =
       (inv && (settled.get(`inv|${inv}`) || settled.get(`inv|${baseRef(inv)}`))) ||
-      settled.get(`amt|${tbl}|${night}|${Math.round(b.total || 0)}`) ||
-      settled.get(`tbl|${tbl}|${night}`);
+      settled.get(`amt|${tbl}|${night}|${Math.round(b.total || 0)}`);
+    if (!hit) {
+      // 🆕 2026-07-20 (Jul-19 accountant bug, HOD26274859 root cause) — the
+      // broad table|night key is only trusted when the settle's amountPaid
+      // matches THIS bill (±₹2). Proxy/round tables print several bills per
+      // night against ONE settle record; without this check the whole-session
+      // payment (Cash 1000 + UPI 59) was copied onto a ₹39 round print.
+      const t = settled.get(`tbl|${tbl}|${night}`);
+      if (t && t.amount !== undefined && Math.abs(t.amount - (b.total || 0)) <= 2) hit = t;
+    }
     if (!hit) continue;
     const tenders = (hit.splits || [])
       .map((s) => ({ method: String(s.method || ""), amount: Number(s.amount) || 0 }))
       .filter((t) => t.method && t.amount > 0);
-    invoices[i] = {
-      ...b,
-      paymentMethod: hit.paymentMode,
-      ...(tenders.length ? { tenders } : {}),
-    };
+    if (compositeLabelNoSplit) {
+      // Composite-label rows keep their own (truthful) stamped label; only the
+      // split is borrowed, and only when it matches this bill's total.
+      const splitSum = tenders.reduce((s, t) => s + t.amount, 0);
+      if (!tenders.length || Math.abs(splitSum - (b.total || 0)) > 2) continue;
+      invoices[i] = { ...b, tenders };
+    } else {
+      invoices[i] = {
+        ...b,
+        paymentMethod: hit.paymentMode,
+        ...(tenders.length ? { tenders } : {}),
+      };
+    }
     healed++;
   }
   return healed;
@@ -593,6 +623,31 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>, diag?
         }
       }
     }
+    // 🆕 2026-07-20 (Jul-19 accountant bug, HOD26274859) — OVER-TENDER CLAMP.
+    // Per-round bills sometimes carry the guest's WHOLE session payment as
+    // stamped splits (Cash 1000 + UPI 59 on a ₹39 round bill): the mode
+    // columns then claim far more than the invoice ever billed. If the columns
+    // sum to MORE than the invoice total (+₹1 rounding tolerance), scale every
+    // column proportionally so they sum to the total — the excess rupees are
+    // real money but belong to OTHER bills' columns, never this row's.
+    // (Grand totals always come from invoice amounts, never mode columns.)
+    // HODENT wallet-cover rows are EXCLUDED: their Prepaid is already capped by
+    // the running budget above, and rescaling here AFTER the budget was
+    // consumed would desync `rem` from the memoized output (later bills of the
+    // same cover would see a depleted budget for rupees this row no longer
+    // displays). Non-cover rows never touch the budget, so the clamp is safe.
+    if (!isWalletCover) {
+      const colsSum = BILL_MODE_COLS.reduce((s, c) => s + (modeAmts[c] || 0), 0);
+      if (colsSum > (b.total || 0) + 1 && colsSum > 0) {
+        const scale = (b.total || 0) / colsSum;
+        for (const c of BILL_MODE_COLS) if (modeAmts[c]) modeAmts[c] = r2(modeAmts[c] * scale);
+        walletAdded = Math.min(walletAdded, modeAmts["Prepaid"] || 0);
+        if (diag) {
+          diag.overTenderBills += 1;
+          diag.overTenderTrimmed = r2(diag.overTenderTrimmed + (colsSum - (b.total || 0)));
+        }
+      }
+    }
     memo.set(memoKey, { modeAmts: { ...modeAmts }, walletAdded });
     return { modeAmts, walletAdded };
   };
@@ -641,7 +696,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 12; // 12 = VOIDED bills dropped from the register (printed-then-voided prints with no payment info removed after healing pass, 2026-07-16); 11 = settled-pay fallback adds SAFE amount-keyed match (table+night+exact ₹ paid, poisoned on duplicates) for settles lacking an invoiceNumber (2026-07-16); 10 = settled-pay fallback: printed-only bills inherit the settled table record's payment mode/splits ("Unknown (check records)" only when genuinely no record anywhere, 2026-07-16); 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 14; // 14 = table-keyed settled-pay heals require amountPaid to match the bill ±₹2 + belt-and-braces split guard (2026-07-20 v2); 13 = Jul-19 accountant fixes: composite-label rows with no split healed from settle records (sum-matched ±₹2), over-tender clamp scales mode columns down to the invoice total, table-keyed heals require amountPaid to match the bill ±₹2 (multi-print proxy tables were inheriting the whole-session payment) (2026-07-20); 12 = VOIDED bills dropped from the register (printed-then-voided prints with no payment info removed after healing pass, 2026-07-16); 11 = settled-pay fallback adds SAFE amount-keyed match (table+night+exact ₹ paid, poisoned on duplicates) for settles lacking an invoiceNumber (2026-07-16); 10 = settled-pay fallback: printed-only bills inherit the settled table record's payment mode/splits ("Unknown (check records)" only when genuinely no record anywhere, 2026-07-16); 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {

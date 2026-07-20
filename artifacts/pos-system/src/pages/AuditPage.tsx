@@ -454,7 +454,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         `schema v${GST_NIGHT_SCHEMA}`,
         capDiag.fetchError
           ? `COVER FETCH FAILED (Prepaid NOT capped): ${capDiag.fetchError}`
-          : `HODENT covers loaded: ${capDiag.coversLoaded} (server${capDiag.fromCache ? " CACHE!" : ""}); wallet bills capped: ${capDiag.cappedBills}; over-stamped Prepaid dropped: ${r2(capDiag.droppedTotal)}; pay modes healed from settle records: ${healedPayRows}; voided bills dropped: ${droppedVoidRows}`,
+          : `HODENT covers loaded: ${capDiag.coversLoaded} (server${capDiag.fromCache ? " CACHE!" : ""}); wallet bills capped: ${capDiag.cappedBills}; over-stamped Prepaid dropped: ${r2(capDiag.droppedTotal)}; pay modes healed from settle records: ${healedPayRows}; voided bills dropped: ${droppedVoidRows}; over-tendered rows clamped: ${capDiag.overTenderBills} (₹${r2(capDiag.overTenderTrimmed)} trimmed)`,
       ]));
       L.push("");
 

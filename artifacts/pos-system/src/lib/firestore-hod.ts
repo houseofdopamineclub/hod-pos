@@ -3720,6 +3720,16 @@ export async function markTablePaid(
     upd.walletPaidAmount = payment.walletPaidAmount;
   }
   if (payment.splits && payment.splits.length > 0) {
+    // 🛡 2026-07-20 (Jul-19 GST report bug) — belt-and-braces: a split whose
+    // parts add up to MORE than what this bill actually owes (amount minus the
+    // wallet slice, ±₹1 rounding) must never be stamped — an over-stamped
+    // split shows phantom money in the report's payment-mode columns. All UI
+    // callers already validate equality; this guards any future caller.
+    const splitsSum = payment.splits.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+    const owed = payment.amount - (payment.walletPaidAmount || 0);
+    if (splitsSum > owed + 1) {
+      throw new Error(`Split payment ₹${splitsSum} exceeds amount owed ₹${owed} — not saved. Re-enter the split.`);
+    }
     upd.paymentSplits = payment.splits.map((s) => ({ method: s.method, amount: s.amount }));
   }
   if (payment.aggregator) upd.aggregator = payment.aggregator;
