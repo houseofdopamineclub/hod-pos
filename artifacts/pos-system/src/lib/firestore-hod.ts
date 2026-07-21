@@ -2611,6 +2611,27 @@ export async function fetchTableReservationsForNight(night: string): Promise<Hod
   }
 }
 
+// 🆕 2026-07-22 (owner: "no leakage at all") — STALE UNSETTLED TABLE SCAN.
+// releaseTable DELETES the live tableReservations doc (archiving to
+// tableHistory), so ANY doc whose `date` is before tonight is by definition a
+// table that was never released — the leftovers we must chase. ONE range query
+// returns them all regardless of how many nights back they go (docs missing
+// `date` can't match a range filter, but every live reservation is stamped
+// with its operational night at create time). Caller filters to "actually
+// transacted + not settled/voided/BILL DUE". Fail-open: error → [].
+export async function fetchStaleUnsettledTables(tonight: string): Promise<HodTableReservation[]> {
+  try {
+    if (!tonight) return [];
+    const snap = await getDocs(query(collection(db, TABLE_RES_COL), where("date", "<", tonight)));
+    const all: HodTableReservation[] = [];
+    snap.forEach((d) => all.push({ ...(d.data() as HodTableReservation), _docId: d.id }));
+    return all;
+  } catch (e) {
+    console.error("[fetchStaleUnsettledTables] failed", e);
+    return [];
+  }
+}
+
 // 🆕 2026-05-26 v3.10 — Scoped reservations listener (Fix #1: Listener Scoping).
 // Wraps subscribeToHodReservations and ADDITIONALLY filters client-side to
 // reservations whose tableId belongs to one of `allowedFloors`. Used by Captain

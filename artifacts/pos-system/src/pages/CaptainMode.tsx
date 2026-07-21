@@ -8,7 +8,7 @@ import {
 } from "@/lib/bill-due";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
-  sha256, subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, fetchTableReservationsForNight, subscribeActiveWaiterCalls, markGuestArrived, markRoundServed, markRoundActivated,
+  sha256, subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, fetchTableReservationsForNight, fetchStaleUnsettledTables, subscribeActiveWaiterCalls, markGuestArrived, markRoundServed, markRoundActivated,
   ensureCoverForAggregatorArrival,
   markTablePaid, releaseTable, setReservationAggregator, updateRoundItems,
   setSettleRequest, clearSettleRequest,
@@ -4511,6 +4511,12 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     (s, rd) => s + (rd.items || []).reduce((ss, it) => ss + (it.p || 0) * (it.qty || 0), 0),
     0
   );
+  // 🆕 2026-07-22 (owner: "no leakage at all") — STALE UNSETTLED table: this
+  // table's own operational night is over but money is still open. Freeze
+  // everything except the settlement exits (Settle Bill / BILL DUE / NC with
+  // manager) — no Send Menu, no Edit Order, no Reassign. Release was already
+  // hard-blocked for unpaid tabs (2026-07-02) with NO manager-PIN escape.
+  const staleUnsettled = !billSettled && !voided && tabTotal > 0 && !!r.date && r.date < getOperationalNightStr();
   // 🔴 2026-05-20 (Khushi Bug 3+4) — DISPLAY-ONLY tax-inclusive total for the
   // table card. The raw `tabTotal` above stays untouched (used by anti-fraud
   // caps, discount math, reports). `tabTotalInclusive` is shown on the card
@@ -5720,7 +5726,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                       <span style={{ fontSize: 14, fontWeight: 800, color: coverOnly ? "#23A094" : isPending ? "#000" : isActivated ? "#60A5FA" : "#23A094", letterSpacing: .3 }}>
                         {coverOnly ? "✅ REDEEMED" : isPending ? "🔴 PREPARING" : isActivated ? "🔵 READY TO SERVE" : "✅ SERVED"}
                       </span>
-                      {needsAction && (
+                      {needsAction && !staleUnsettled && (
                         // 🔴 2026-05-13 — Khushi: pencil icon was too cryptic;
                         // captains kept missing it. Replaced with explicit
                         // "Edit Order" text button. Edit writes via
@@ -5892,11 +5898,23 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             actions (Void Bill, Release Table) use the same solid-red
             #FF5733 + white-text treatment as the aggregator badge so the
             captain reads "red box = serious action". */}
+        {/* 🆕 2026-07-22 (owner) — STALE UNSETTLED strip. This table's night is
+            over with money still open: only the settlement exits work, and the
+            table can NEVER be released (no manager override) until one of them
+            records the money. */}
+        {staleUnsettled && (
+          <div style={{ margin: "0 16px 8px", padding: "10px 14px", background: "#FF5733", border: "2px solid #000", borderRadius: 10, color: "#fff", fontSize: 13, fontWeight: 900, letterSpacing: 0.4, textTransform: "uppercase" }}>
+            ⚠ From {(() => { try { return new Date((r.date || "") + "T00:00:00+05:30").toLocaleDateString("en-IN", { day: "numeric", month: "short" }); } catch { return r.date; } })()} — settle now.
+            <div style={{ fontSize: 12, fontWeight: 700, textTransform: "none", marginTop: 3, color: "#FFE5E0" }}>
+              Ordering is frozen. Collect via Settle Bill (cash / card / UPI / wallet), or move to BILL DUE / NC with manager approval. This table cannot be released until the money is recorded — no exceptions.
+            </div>
+          </div>
+        )}
         <div style={{ padding: "6px 16px 14px", display: "flex", gap: 8, flexWrap: "wrap", fontFamily: "'Manrope','Space Grotesk',sans-serif" }}>
           {/* 🔴 2026-05-13 — Guest Arrived button removed from modal; it now lives
               inline on the BookingRow itself (one-tap arrival without opening the
               full booking detail). Modal kept clean for ordering / billing actions. */}
-          {!billSettled && (
+          {!billSettled && !staleUnsettled && (
             <button onClick={() => {
               if (isPastDate) { alert("⏪ Can't add an order on a past night. Switch the date to tonight first."); return; }
               // 🆕 2026-05-27 v3.68 (Khushi LIVE-NIGHT) — table-assigned gate.
@@ -5926,7 +5944,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
               ADD ORDER (gated above), couldn't print KOTs, had to walk to
               door girl. Reuses the existing ReassignTableModal which lists
               available tables across all 3 floors with time-aware occupancy. */}
-          {!billSettled && (
+          {!billSettled && !staleUnsettled && (
             <button onClick={() => setShowReassign(true)}
               style={{ flex: 1, minWidth: 120, padding: "9px 12px", borderRadius: 9,
                 background: !String(r.tableId || "").trim() ? "#23A094" : "#60A5FA",
@@ -5942,10 +5960,12 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
               this booking-action row to the modal header (next to ✕ CLOSE), so it
               reads as a separate "new booking for this table" action, not a
               booking-management button. See BookingDetailModal header. */}
-          <button onClick={sendWhatsApp}
-            style={{ flex: 1, minWidth: 120, padding: "9px 12px", borderRadius: 9, background: "#F2C744", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 800, cursor: "pointer", letterSpacing: ".5px", fontFamily: "inherit", textTransform: "uppercase" }}>
-            📲 Send Menu
-          </button>
+          {!staleUnsettled && (
+            <button onClick={sendWhatsApp}
+              style={{ flex: 1, minWidth: 120, padding: "9px 12px", borderRadius: 9, background: "#F2C744", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 800, cursor: "pointer", letterSpacing: ".5px", fontFamily: "inherit", textTransform: "uppercase" }}>
+              📲 Send Menu
+            </button>
+          )}
           {(tabTotal > 0 || (r.tabRounds || []).length > 0) && (() => {
             const printedCount = r.billPrintCount || 0;
             const stale = !!r.billStale;
@@ -6418,7 +6438,12 @@ function BookingRow({ r, captainName, existingTables, allReservations, onClick }
   const billSettled = isTableBillSettled(r);
   const voided = (r as any).status === "voided";
   const arrived = !!r.actualArrivalTime;
-  const canReassign = !billSettled && !voided;
+  // 🆕 2026-07-22 (owner: "no leakage at all") — stale unsettled rows (own night
+  // over, money still open) can't be SWAPped either: reassigning would move the
+  // open tab around instead of forcing settlement.
+  const _rowTab = (r.tabRounds || []).reduce((s, rd) => s + (rd.items || []).reduce((ss, it) => ss + (it.p || 0) * (it.qty || 0), 0), 0);
+  const rowStaleUnsettled = !billSettled && !voided && _rowTab > 0 && !!r.date && r.date < getOperationalNightStr();
+  const canReassign = !billSettled && !voided && !rowStaleUnsettled;
   // 🔴 2026-05-20 (Khushi) — customer-calling outranks bill_due AND pending
   // for visual priority. Captain must see this from the LIST, not just after
   // opening the card.
@@ -6854,6 +6879,16 @@ function FloorPlanView({
       // Waiter-call header taps mirror to customerCallRequest but can fail
       // silently (no linkedTableRef / prod rules) — so we also flip the table
       // to RED if there's an active unmatched waiterCall keyed to this table.
+      // 🆕 2026-07-22 (owner: "no leakage at all") — STALE UNSETTLED override:
+      // a table whose own night is over with money still open renders RED and
+      // blinking, ahead of every other state, so it can't hide as a calm
+      // green/orange tile when the captain views that past night.
+      const _rst = ((r as any).status || "").toLowerCase();
+      const _rTab = (r.tabRounds || []).reduce((s, rd) => s + (rd.items || []).reduce((ss, it) => ss + (it.p || 0) * (it.qty || 0), 0), 0);
+      if (!!r.date && r.date < getOperationalNightStr() && !isTableBillSettled(r) && _rst !== "voided" && _rTab > 0) {
+        m.set(t.id, { state: "red", r, ts: new Date(r.date + "T19:00:00+05:30").getTime() || 0 });
+        return;
+      }
       const calling = !!r.customerCallRequest || activeWaiterCallTableIds.has(t.id.toLowerCase());
       const billDue = r.paymentStatus === "bill_requested";
       if (calling || billDue) {
@@ -7401,19 +7436,17 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   // transacted (≥1 round) but was never settled/released/voided/cancelled and
   // not moved to BILL DUE. DISPLAY-ONLY: a red banner + tap → jump the date
   // picker to that night. No writes, no report/billing changes.
+  // 🆕 2026-07-22 v2 (owner: "no leakage at all") — upgraded from prev-night-only
+  // to ALL past nights via fetchStaleUnsettledTables (single date<tonight range
+  // query — released tables are deleted from the live collection, so leftovers
+  // are the only docs that can match). Banner lists every stale night.
   const [leftoverTables, setLeftoverTables] = useState<HodTableReservation[]>([]);
-  const leftoverPrevNight = (() => {
-    const base = getOperationalNightStr();
-    const [y, m, d] = base.split("-").map(Number);
-    const dt = new Date(y, m - 1, d - 1);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
-  })();
+  const leftoverTonight = getOperationalNightStr();
   useEffect(() => {
     let alive = true;
     const check = async () => {
       try {
-        const prev = await fetchTableReservationsForNight(leftoverPrevNight);
+        const prev = await fetchStaleUnsettledTables(leftoverTonight);
         if (!alive) return;
         const stale = prev.filter((r) => {
           const rr = r as HodTableReservation & { isGroupHold?: boolean; movedToBillDue?: boolean; status?: string; voided?: boolean };
@@ -7432,7 +7465,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
     void check();
     const iv = setInterval(check, 5 * 60 * 1000);
     return () => { alive = false; clearInterval(iv); };
-  }, [leftoverPrevNight]);
+  }, [leftoverTonight]);
   // 🆕 2026-05-26 v3.10 (Khushi — Fix #1 Listener Scoping).
   // FOCUS MODE = "this tablet shows ONLY its assigned floor's reservations".
   // Default OFF (zero behavior change) so the deployed code is dormant until
@@ -8430,20 +8463,34 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
           picker to that night so the captain lands on the stale table's floor.
           Hidden while already viewing that past night (the tables are on screen).
           Display-only — settling/BILL DUE stays the normal human flow. */}
-      {leftoverTables.length > 0 && date !== leftoverPrevNight && (
-        <button
-          onClick={() => { setDate(leftoverPrevNight); }}
-          style={{ display: "block", width: "100%", textAlign: "left", background: "#FF5733", border: "none", borderBottom: "2px solid #000", padding: "12px 16px", cursor: "pointer" }}>
-          <div style={{ fontSize: 14, fontWeight: 900, color: "#fff", letterSpacing: 0.4, fontFamily: "'Space Grotesk',sans-serif" }}>
-            ⚠ {leftoverTables.length} TABLE{leftoverTables.length === 1 ? "" : "S"} STILL OPEN FROM LAST NIGHT ({leftoverPrevNight})
-          </div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: "#FFE5E0", marginTop: 3 }}>
-            {leftoverTables.slice(0, 6).map((r) => `${r.tableId}${r.customerName ? ` (${r.customerName})` : ""}`).join(" · ")}
-            {leftoverTables.length > 6 ? ` · +${leftoverTables.length - 6} more` : ""}
-            {" — tap to open that night and settle or move to BILL DUE."}
-          </div>
-        </button>
-      )}
+      {leftoverTables.length > 0 && (() => {
+        // 🆕 2026-07-22 v2 — multi-night banner. Total ₹ outstanding = clean
+        // items subtotal per table (display-only, matches the table card
+        // header convention). Tap = jump to the OLDEST stale night; once that
+        // night is cleared the banner re-targets the next one. Hidden only
+        // when the picker is ALREADY on a stale night (its tables are on
+        // screen, red-pulsing below).
+        const nights = Array.from(new Set(leftoverTables.map((r) => r.date || ""))).filter(Boolean).sort();
+        if (nights.includes(date)) return null;
+        const jumpNight = nights[0] || leftoverTonight;
+        const totalOut = leftoverTables.reduce((s, r) =>
+          s + (r.tabRounds || []).reduce((ss, rd) => ss + (rd.items || []).reduce((sss, it) => sss + (it.p || 0) * (it.qty || 0), 0), 0), 0);
+        const fmtN = (n: string) => { try { return new Date(n + "T00:00:00+05:30").toLocaleDateString("en-IN", { day: "numeric", month: "short" }); } catch { return n; } };
+        return (
+          <button
+            onClick={() => { setDate(jumpNight); }}
+            style={{ display: "block", width: "100%", textAlign: "left", background: "#FF5733", border: "none", borderBottom: "2px solid #000", padding: "12px 16px", cursor: "pointer" }}>
+            <div style={{ fontSize: 14, fontWeight: 900, color: "#fff", letterSpacing: 0.4, fontFamily: "'Space Grotesk',sans-serif" }}>
+              ⚠ {leftoverTables.length} TABLE{leftoverTables.length === 1 ? "" : "S"} FROM PREVIOUS NIGHT{nights.length === 1 ? ` (${fmtN(nights[0])})` : "S"} NOT SETTLED — ₹{Math.round(totalOut).toLocaleString("en-IN")} OUTSTANDING
+            </div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: "#FFE5E0", marginTop: 3 }}>
+              {leftoverTables.slice(0, 6).map((r) => `${r.tableId}${nights.length > 1 && r.date ? ` ${fmtN(r.date)}` : ""}${r.customerName ? ` (${r.customerName})` : ""}`).join(" · ")}
+              {leftoverTables.length > 6 ? ` · +${leftoverTables.length - 6} more` : ""}
+              {" — tap to open and settle (pay / BILL DUE / NC with manager). Tables cannot be released until settled."}
+            </div>
+          </button>
+        );
+      })()}
 
       {/* 🆕 2026-07-12 (Khushi) — Manager-PIN-gated LIVE REPORTS (Captain
           Reports). LiveReports is the embedded Boss-Mode component (no modal
