@@ -829,7 +829,9 @@ export default function AdminPage() {
               { id: "monitor",      label: "🔴 Live Monitor" },
               { id: "reports",      label: "📋 Reports" },
               { id: "sales",        label: "💰 Sales" },
-              { id: "detailed-sales", label: "📊 Detailed Sales" },
+              // 🙈 2026-07-22 (owner) — Detailed Sales tab HIDDEN ("not required
+              // as of now"). Re-add the line below to bring it back.
+              // { id: "detailed-sales", label: "📊 Detailed Sales" },
               { id: "agents",       label: "👥 Agents" },
               { id: "audit",        label: "🛡 Audit" },
               { id: "door-covers",  label: "🚪 Door Covers" },

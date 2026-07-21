@@ -199,6 +199,13 @@ export interface VenueSales {
   settledDiscount: number; // Σ discount    (in-house pre-tax + aggregator post-tax)
   settledNet: number;      // Σ netSales    (base − discount)
   settledTotal: number;    // Σ total       (money collected incl SC+GST)
+  // 🛟 2026-07-22 — settled-basis SC/Tax/Food/Drink from the SAME ticket rows,
+  // so the SalesTab settle-records fallback (nights whose bill prints are gone)
+  // never mixes accrual figures into a settled-basis night. Display-only.
+  settledSC: number;       // Σ serviceCharge on settled tickets
+  settledTax: number;      // Σ tax on settled tickets
+  settledFood: number;     // Σ food item value on settled tickets (pre-discount)
+  settledDrink: number;    // Σ drink item value on settled tickets (pre-discount)
 
   serviceCharge: number;
   tax: number;
@@ -277,6 +284,7 @@ const zeroSales = (night: string): VenueSales => ({
   openNet: 0, openGross: 0, openOrders: 0,
   compNet: 0, compGross: 0, ncBillDueNet: 0,
   settledOrders: 0, settledBase: 0, settledDiscount: 0, settledNet: 0, settledTotal: 0,
+  settledSC: 0, settledTax: 0, settledFood: 0, settledDrink: 0,
   serviceCharge: 0, tax: 0,
   discount: 0, inhouseDiscount: 0, aggregatorDiscount: 0,
   foodSales: 0, drinkSales: 0,
@@ -902,6 +910,16 @@ export function aggregateVenueSales(raw: VenueRaw, foodNames?: Set<string>): Ven
     p.settledDiscount += tk.discount;
     p.settledNet += tk.netSales;
     p.settledTotal += tk.total;
+    // 🛟 2026-07-22 — settled-basis SC/Tax/Food/Drink (see interface note)
+    p.settledSC += tk.serviceCharge;
+    p.settledTax += tk.tax;
+    for (const it of tk.items || []) {
+      const nm = String(it.n || "");
+      const cat = String(it.cat || "");
+      if (SMOKE_RE.test(cat) || SMOKE_RE.test(nm)) continue; // smoke = neither food nor drink
+      const isFood = it.t === "food" || /^food/i.test(cat);
+      if (isFood) p.settledFood += it.line; else p.settledDrink += it.line;
+    }
     prepaidByNight.set(tk.night!, (prepaidByNight.get(tk.night!) || 0) + tk.prepaid);
     if (tk.barCover) {
       const rt = tk.cash + tk.card + tk.upi - num(tk.directPaid);

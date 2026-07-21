@@ -1,7 +1,7 @@
 import {
   collection, doc, getDoc, getDocs, setDoc, updateDoc, addDoc, deleteDoc,
   onSnapshot, query, where, orderBy, limit, increment, arrayUnion,
-  serverTimestamp, runTransaction, Timestamp, deleteField, type Unsubscribe,
+  serverTimestamp, runTransaction, Timestamp, deleteField, writeBatch, type Unsubscribe,
 } from "firebase/firestore";
 import { db, authReady, storage } from "./firebase";
 import { ref as _storageRef, uploadString as _uploadString, getDownloadURL as _getDownloadURL } from "firebase/storage";
@@ -2648,153 +2648,14 @@ export function subscribeToHodReservationsScoped(
   });
 }
 
-// ── 🧨 RESET TONIGHT (Boss-mode "zero out tonight") ──────────────────────────
-//  2026-06-30 (Khushi) — one-tap wipe of EVERYTHING that feeds tonight's sales
-//  dashboard AND the Boss Live Monitor, so a test/false night reads 0. Targets:
-//    • the five money collections venue-sales.ts reads — covers /
-//      tableReservations / tableHistory / bookings by `date`, billDue by
-//      `operationalNight` (+ the cross-day roundNights/paymentNights path) — AND
-//    • posKOTs + posAuditLog, which feed the Live Monitor's DUPLICATE BILLS tile
-//      and audit feed. These have no date-string field, so they're scoped by
-//      their timestamp the SAME way LiveMonitor reads them (posKOTs.createdAt /
-//      posAuditLog.timestamp) within the night's 7AM operational window.
-//  DESTRUCTIVE + irreversible (deleting a cover deletes a real wallet balance).
-//  The Boss-mode UI gates this behind a typed "RESET" + Manager PIN.
-//  Fail-open per-doc: a delete blocked by rules/network is counted in `failed`,
-//  never thrown, so a partial wipe still reports what got through.
-//  ⚠️ NEEDS a TEMPORARY Firestore RULES v9 publish — delete must be allowed on
-//  covers / tableHistory / bookings / billDue / posKOTs / posAuditLog. Under
-//  live v8 those deletes are `if false`, so a reset reports everything
-//  "blocked". RESET is a ONE-TIME pre-launch cleanup, so the owner publishes v9
-//  ONLY to run the reset, then re-publishes v8 to lock deletes back down (rules
-//  cannot enforce the in-app PIN, so v9 must NOT stay live).
-//  See hodclub-patched/HOD-FIRESTORE-RULES-v9-2026-06-30.txt.
-export interface ResetTonightStat {
-  found: number;     // docs matched for tonight
-  deleted: number;   // successfully deleted
-  failed: number;    // delete attempted but blocked (rules/network)
-  skipped: number;   // matched but DELIBERATELY left alone (multi-night NC tab)
-  queryFailed: boolean; // a whole-collection query failed — possible silent no-op
-}
-export interface ResetTonightReport {
-  night: string;
-  perCollection: Record<string, ResetTonightStat>;
-  totalFound: number;
-  totalDeleted: number;
-  totalFailed: number;
-  totalSkipped: number;
-  anyQueryFailed: boolean;
-}
-export async function resetTonightData(night: string): Promise<ResetTonightReport> {
-  const mkStat = (): ResetTonightStat => ({ found: 0, deleted: 0, failed: 0, skipped: 0, queryFailed: false });
-  const report: ResetTonightReport = {
-    night, perCollection: {}, totalFound: 0, totalDeleted: 0, totalFailed: 0, totalSkipped: 0, anyQueryFailed: false,
-  };
-  const del = async (col: string, id: string, stat: ResetTonightStat) => {
-    try { await deleteDoc(doc(db, col, id)); stat.deleted++; }
-    catch { stat.failed++; }
-  };
-
-  // ── Simple `date == night` collections (1:1 with what the dashboard reads) ──
-  const simple: Array<{ col: string; field: string }> = [
-    { col: COVERS_COL, field: "date" },        // wallets
-    { col: TABLE_RES_COL, field: "date" },     // live tables
-    { col: TABLE_HISTORY_COL, field: "date" }, // closed / released tables
-    { col: BOOKINGS_COL, field: "date" },      // door / entry / guestlist
-  ];
-  for (const t of simple) {
-    const stat = mkStat();
-    try {
-      const snap = await getDocs(query(collection(db, t.col), where(t.field, "==", night)));
-      stat.found = snap.size;
-      for (const d of snap.docs) await del(t.col, d.id, stat);
-    } catch {
-      stat.queryFailed = true; // fail-open, but make the no-op VISIBLE in the report
-    }
-    report.perCollection[t.col] = stat;
-  }
-
-  // ── NC tabs (billDue) — mirrors venue-sales' two read paths exactly ──
-  //  Created-tonight tabs (operationalNight == night) → delete fully.
-  //  Cross-day tabs (a round/payment stamped tonight via roundNights /
-  //  paymentNights but CREATED on another night) → delete ONLY if ALL their
-  //  activity is tonight (a single-night tab mis-created earlier). A genuine
-  //  multi-night running tab is SKIPPED — deleting the whole doc would erase
-  //  other nights' history (money-safety). Skipped tabs are reported so the
-  //  owner knows tonight isn't 100% zero if such a tab exists.
-  {
-    const stat = mkStat();
-    const candidates = new Map<string, { createdTonight: boolean; data: Record<string, unknown> }>();
-    try {
-      const s1 = await getDocs(query(collection(db, "billDue"), where("operationalNight", "==", night)));
-      s1.docs.forEach((d) => candidates.set(d.id, { createdTonight: true, data: d.data() as Record<string, unknown> }));
-    } catch { stat.queryFailed = true; }
-    for (const field of ["roundNights", "paymentNights"] as const) {
-      try {
-        const s = await getDocs(query(collection(db, "billDue"), where(field, "array-contains", night)));
-        s.docs.forEach((d) => { if (!candidates.has(d.id)) candidates.set(d.id, { createdTonight: false, data: d.data() as Record<string, unknown> }); });
-      } catch { stat.queryFailed = true; }
-    }
-    stat.found = candidates.size;
-    for (const [id, c] of candidates) {
-      let deletable = c.createdTonight;
-      if (!deletable) {
-        const rn = Array.isArray(c.data.roundNights) ? (c.data.roundNights as unknown[]) : [];
-        const pn = Array.isArray(c.data.paymentNights) ? (c.data.paymentNights as unknown[]) : [];
-        const all = [...rn, ...pn];
-        deletable = all.length > 0 && all.every((n) => n === night); // single-night tab
-      }
-      if (deletable) await del("billDue", id, stat);
-      else stat.skipped++;
-    }
-    report.perCollection["billDue"] = stat;
-  }
-
-  // ── posKOTs + posAuditLog — Live Monitor's DUPLICATE BILLS tile + audit feed ──
-  //  No date-string field; scoped by timestamp EXACTLY like LiveMonitor reads
-  //  them. Bound to the night's [07:00, +24h) operational window so only
-  //  tonight's records go (matches getOperationalNightStr's 7AM cutoff). On a
-  //  venue tablet (IST) `${night}T07:00:00` parses as local IST. Legacy docs
-  //  storing the field as a plain number won't match a Timestamp range — but
-  //  neither does the dashboard, so the report stays consistent.
-  {
-    const startMs = new Date(`${night}T07:00:00`).getTime();
-    const endMs = startMs + 24 * 60 * 60 * 1000;
-    const tsCols: Array<{ col: string; field: string }> = [
-      { col: "posKOTs", field: "createdAt" },     // DUPLICATE BILLS tile + KOT/bill log
-      { col: "posAuditLog", field: "timestamp" }, // admin-action audit feed
-    ];
-    for (const t of tsCols) {
-      const stat = mkStat();
-      if (Number.isFinite(startMs)) {
-        try {
-          const snap = await getDocs(query(
-            collection(db, t.col),
-            where(t.field, ">=", Timestamp.fromMillis(startMs)),
-            where(t.field, "<", Timestamp.fromMillis(endMs)),
-          ));
-          stat.found = snap.size;
-          for (const d of snap.docs) await del(t.col, d.id, stat);
-        } catch {
-          stat.queryFailed = true; // fail-open, but make the no-op VISIBLE
-        }
-      } else {
-        stat.queryFailed = true; // unparseable night string — never silently no-op
-      }
-      report.perCollection[t.col] = stat;
-    }
-  }
-
-  for (const k of Object.keys(report.perCollection)) {
-    const s = report.perCollection[k];
-    report.totalFound += s.found;
-    report.totalDeleted += s.deleted;
-    report.totalFailed += s.failed;
-    report.totalSkipped += s.skipped;
-    if (s.queryFailed) report.anyQueryFailed = true;
-  }
-  return report;
-}
+// ── 🧨 RESET TONIGHT — REMOVED ENTIRELY (owner order 2026-07-22) ─────────────
+//  The "zero out tonight" wipe (resetTonightData + its Boss-mode UI in
+//  SalesTab) permanently deleted the July test-week bills/KOTs (pre-Jul-13
+//  posKOTs docs are gone for good — the GST invoice register for those nights
+//  cannot be reconstructed). The owner has ruled that bills, KOTs and audit
+//  records must be kept for YEARS, so no in-app code path may ever delete
+//  them again. If a genuine test night must be cleared, do it deliberately
+//  from the Firebase console with a fresh backup taken first.
 
 // 2026-05-16 one-shot diagnostic — fetches ALL tableReservations and groups by
 // `date` field so we can see if customer-site bookings are landing under a
@@ -5261,7 +5122,14 @@ export async function createWalkInTable(
   // 🆕 2026-05-20 (Khushi) — optional email + arrival time captured by the
   // simplified floor-plan walk-in modal. Empty/blank values fall through to
   // the existing auto-now arrivalTime so legacy callers are unaffected.
-  email = "", arrivalTimeOverride = ""
+  email = "", arrivalTimeOverride = "",
+  // 🆕 2026-07-20 — CAPTAIN CORPORATE: extra tables held under ONE booking.
+  // Mirrors Door's createCorporateTableBooking master+hold pattern: the master
+  // walk-in doc (this table) carries the bill/pax/cover; each extra table gets
+  // a lightweight HOLD doc (partySize 0, empty tabRounds) linked via groupRef
+  // so the whole group acts as ONE table — orders/billing live only on the
+  // master. Empty array = normal single-table walk-in (all legacy callers).
+  corporateExtraTables: string[] = []
 ): Promise<{ ref: string; walletSecret: string }> {
   const now = new Date();
   // 🆕 2026-06-08 (Khushi MIDNIGHT BUG) — operational night (rolls 7AM IST), NOT
@@ -5287,22 +5155,31 @@ export async function createWalkInTable(
   };
   const _LEAD = 30; const _SLOT = 120;
   const newMin = _parseMin(arrTime);
-  const q2 = query(collection(db, TABLE_RES_COL), where("tableId", "==", tableId), where("date", "==", date));
-  const existing = await getDocs(q2);
-  for (const snap of existing.docs) {
-    const d2 = snap.data();
-    if (isTableBillSettled(d2)) continue;
-    if (d2.isGroupHold) continue;
-    const exMin = _parseMin(d2.arrivalTime as string | undefined);
-    if (exMin === null || newMin === null) {
-      throw new Error(`Table ${tableId} is already occupied today`);
+  // 🆕 2026-07-20 — corporate groups conflict-check EVERY table FIRST (master +
+  // extras, deduped) so we never half-create a group. Same slot rules as before.
+  const extraTables = Array.from(new Set(
+    (corporateExtraTables || []).map(t => (t || "").trim()).filter(t => t && t !== tableId)
+  ));
+  const _checkSlot = async (tId: string) => {
+    const q2 = query(collection(db, TABLE_RES_COL), where("tableId", "==", tId), where("date", "==", date));
+    const existing = await getDocs(q2);
+    for (const snap of existing.docs) {
+      const d2 = snap.data();
+      if (isTableBillSettled(d2)) continue;
+      if (d2.isGroupHold) continue;
+      const exMin = _parseMin(d2.arrivalTime as string | undefined);
+      if (exMin === null || newMin === null) {
+        throw new Error(`Table ${tId} is already occupied today`);
+      }
+      const exWinStart = exMin - _LEAD; const exWinEnd = exMin + _SLOT;
+      const nwWinStart = newMin - _LEAD; const nwWinEnd = newMin + _SLOT;
+      if (nwWinStart < exWinEnd && exWinStart < nwWinEnd) {
+        throw new Error(`Table ${tId} is already booked at ${d2.arrivalTime} — time slot overlaps`);
+      }
     }
-    const exWinStart = exMin - _LEAD; const exWinEnd = exMin + _SLOT;
-    const nwWinStart = newMin - _LEAD; const nwWinEnd = newMin + _SLOT;
-    if (nwWinStart < exWinEnd && exWinStart < nwWinEnd) {
-      throw new Error(`Table ${tableId} is already booked at ${d2.arrivalTime} — time slot overlaps`);
-    }
-  }
+  };
+  await _checkSlot(tableId);
+  for (const tId of extraTables) await _checkSlot(tId);
 
   // Write covers doc FIRST so if rules/network reject it, the tableReservations
   // write below never runs and the captain sees the failure instead of getting
@@ -5324,15 +5201,49 @@ export async function createWalkInTable(
     walletSecret,
   }, { merge: true });
 
-  const d = doc(db, TABLE_RES_COL, ref);
-  await setDoc(d, {
+  // 🆕 2026-07-20 — master + hold docs commit in ONE writeBatch so a corporate
+  // group can never be half-created (either every table is held or none are;
+  // the cover write above already gates the whole thing fail-first).
+  const batch = writeBatch(db);
+  batch.set(doc(db, TABLE_RES_COL, ref), {
     tableId, floor, floorLabel, date, customerName, phone: phone || "",
     ...(email.trim() ? { email: email.trim() } : {}),
     partySize: partySize || 2, arrivalTime: arrTime, actualArrivalTime: arrTime,
     bookingRef: ref, bookedAt: now.toISOString(), source: aggregator,
     aggregator, aggregatorDiscount, tabRounds: [], tabTotal: 0,
     status: "confirmed", createdBy: captainName, isWalkIn: true,
+    // 🆕 2026-07-20 — corporate group stamps (master only). tableIds lists the
+    // FULL held set; groupRef self-links like Door's corporate master so any
+    // future grouping logic treats Door + Captain corporate docs identically.
+    ...(extraTables.length > 0 ? {
+      isCorporateBooking: true,
+      bookMode: "group",
+      groupRef: ref,
+      tableIds: [tableId, ...extraTables],
+    } : {}),
   });
+
+  // 🆕 2026-07-20 — HOLD docs, one per EXTRA table (mirrors Door's corporate
+  // holds): partySize 0, empty tabRounds, no cover/wallet — they exist purely
+  // so every held table shows occupied on the floor maps. All orders/billing
+  // happen on the master; counters/reports never double-count (holds carry no
+  // pax and no bill fields). Linked back via groupRef = master ref.
+  for (const tId of extraTables) {
+    const holdRef = `${ref}-T-${tId.replace(/[^A-Za-z0-9]/g, "")}`;
+    batch.set(doc(db, TABLE_RES_COL, holdRef), {
+      tableId: tId, floor, floorLabel, date,
+      customerName, phone: phone || "",
+      partySize: 0, arrivalTime: arrTime, actualArrivalTime: arrTime,
+      bookingRef: holdRef, bookedAt: now.toISOString(), source: aggregator,
+      aggregator, aggregatorDiscount: 0, tabRounds: [], tabTotal: 0,
+      status: "confirmed", createdBy: captainName, isWalkIn: true,
+      isCorporateBooking: true,
+      isGroupHold: true,
+      bookMode: "group",
+      groupRef: ref,
+    });
+  }
+  await batch.commit();
   return { ref, walletSecret };
 }
 
@@ -6612,6 +6523,30 @@ export async function releaseTable(
   }
   await deleteDoc(doc(db, TABLE_RES_COL, docId));
   if (reservation.bookingRef) await deleteDoc(doc(db, COVERS_COL, reservation.bookingRef)).catch(() => {});
+
+  // 🆕 2026-07-20 — CORPORATE GROUP CLEANUP: releasing the MASTER of a
+  // corporate multi-table booking must also free every extra table it held,
+  // otherwise the group-hold docs (isGroupHold:true) linger forever and those
+  // tables stay locked on all floor maps. Holds carry no bill/pax so they are
+  // simply deleted (the master's archive above is the group's history record).
+  // Applies to BOTH Captain walk-in corporate and Door corporate bookings.
+  // Best-effort: a cleanup failure must not undo the release that already
+  // happened — surviving holds can still be released individually.
+  const groupKey = (reservation as any).groupRef || (!( reservation as any).isGroupHold && (reservation as any).isCorporateBooking ? reservation.bookingRef : "");
+  if (groupKey && !(reservation as any).isGroupHold) {
+    try {
+      const holds = await getDocs(query(
+        collection(db, TABLE_RES_COL),
+        where("groupRef", "==", groupKey),
+        where("isGroupHold", "==", true),
+      ));
+      for (const h of holds.docs) {
+        await deleteDoc(doc(db, TABLE_RES_COL, h.id)).catch(() => {});
+      }
+    } catch (e) {
+      console.warn("[releaseTable] corporate hold cleanup failed", e);
+    }
+  }
 }
 
 // 🩹 v3.4 belt-and-suspenders — when a Zomato Dining Partner payment email

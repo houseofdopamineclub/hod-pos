@@ -19,7 +19,7 @@ import {
   buildRunningTickets, buildAccountSummary,
   type VenueSalesResult, type VenueSales, type PaymentMix,
 } from "@/lib/venue-sales";
-import { resetTonightData, sha256, isHodItemTobacco, getBillKotPrintsByRange, type ResetTonightReport } from "@/lib/firestore-hod";
+import { isHodItemTobacco, getBillKotPrintsByRange } from "@/lib/firestore-hod";
 import { checkManagerPin } from "@/lib/manager-pin";
 import {
   subscribeOpenNc, fetchNcForRange, fetchNcBillDueRoundsForNight, type BillDueDoc,
@@ -40,19 +40,12 @@ const C = { ink: "#000", grey: "#6B6B6B", bg: "#F4F4F0", card: "#fff", accent: "
 const NUM_FONT = "'Space Grotesk', sans-serif";
 const SHADOW_SM = "2px 2px 0px #000";
 
-// 🙈 Hide the Danger Zone / RESET TONIGHT card (owner request 2026-07-03 —
-// test nights are done; flip to true to bring it back, machinery untouched).
-const SHOW_RESET_TONIGHT = false;
-
-// ── 🧨 RESET TONIGHT guard ──
-// Manager PIN hash = sha256("8888") — the SAME manager PIN used by Bar/Captain
-// modes — ROTATING, owner-settable (default 8888 — lib/manager-pin.ts).
-// A typed "RESET" + this PIN gates the destructive wipe.
-const RESET_LABELS: Record<string, string> = {
-  covers: "Wallets", tableReservations: "Live tables", tableHistory: "Closed tables",
-  bookings: "Door entries", billDue: "NC tabs",
-  posKOTs: "Bills / KOTs", posAuditLog: "Audit log",
-};
+// 🧨 RESET TONIGHT — REMOVED ENTIRELY (owner order 2026-07-22): the July test-
+// week reset is what permanently deleted the pre-Jul-13 bills/KOTs. The owner
+// declared bills/KOTs/audit records must be kept for YEARS, so the wipe
+// machinery (UI + resetTonightData in firestore-hod.ts) is gone for good.
+// If a test night ever needs clearing again, do it deliberately from the
+// Firebase console — never from a button inside the POS.
 
 const inr = (n: number) => `₹${Math.round(n || 0).toLocaleString("en-IN")}`;
 // 🆕 2026-07-01 (Khushi) — human duration for the NC bill-due LIFETIME column
@@ -184,41 +177,6 @@ export default function SalesTab() {
   const autoLoaded = useRef(false);
   const [subTab, setSubTab] = useState<"venue" | "nc" | "door" | "bar" | "captain">("venue");
 
-  // ── 🧨 RESET TONIGHT — destructive Boss-mode wipe of tonight's data ──
-  const [resetOpen, setResetOpen] = useState(false);
-  const [resetWord, setResetWord] = useState("");
-  const [resetPin, setResetPin] = useState("");
-  const [resetBusy, setResetBusy] = useState(false);
-  const [resetErr, setResetErr] = useState("");
-  const [resetReport, setResetReport] = useState<ResetTonightReport | null>(null);
-  const closeReset = () => {
-    if (resetBusy) return;
-    setResetOpen(false); setResetWord(""); setResetPin(""); setResetErr(""); setResetReport(null);
-  };
-  const openReset = () => {
-    setResetReport(null); setResetErr(""); setResetWord(""); setResetPin(""); setResetOpen(true);
-  };
-  const runReset = async () => {
-    if (resetBusy) return;
-    if (resetWord.trim().toUpperCase() !== "RESET") { setResetErr("Type the word RESET to confirm."); return; }
-    let ok = false;
-    try { ok = await checkManagerPin(resetPin); } catch { ok = false; }
-    if (!ok) { setResetErr("WRONG MANAGER PIN"); setResetPin(""); return; }
-    setResetErr(""); setResetBusy(true);
-    try {
-      // recompute the operational night at CLICK time (the Boss tab may have been
-      // open across the 7AM rollover, which would make the mount-time `today` stale)
-      const night = getOperationalNightStr();
-      const rep = await resetTonightData(night);
-      setResetReport(rep);
-      await load(); // refresh the dashboard so the owner sees 0 immediately
-    } catch {
-      setResetErr("Reset failed. Please try again.");
-    } finally {
-      setResetBusy(false);
-    }
-  };
-
   const applyPreset = (p: Preset) => {
     setPreset(p);
     if (p !== "custom") { const r = rangeForPreset(p, today); setStart(r.start); setEnd(r.end); }
@@ -322,14 +280,15 @@ export default function SalesTab() {
     // 🆕 2026-07-16 — money columns per night = GST engine (same as the tiles
     // + Daily Breakdown table). Blank when the GST numbers haven't loaded —
     // never a silently-different accrual figure.
-    L.push("DAILY BREAKDOWN (Net/Gross/Orders/SC/Tax/Discount = GST report engine)");
-    L.push(["Night", "Net", "Gross", "Orders", "Guests", "Service Charge", "Tax", "Discount", "Recharges", "Redeemed", "Not Redeemed"].join(","));
+    L.push("DAILY BREAKDOWN (Net/Gross/Orders/SC/Tax/Discount = GST report engine; Source=Settle Records when bill prints are missing for that night)");
+    L.push(["Night", "Net", "Gross", "Orders", "Guests", "Service Charge", "Tax", "Discount", "Recharges", "Redeemed", "Not Redeemed", "Source"].join(","));
     for (const n of result.perNight) {
-      const gn = recon?.perNight[n.night];
+      const en = eff?.perNight[n.night];
       L.push([n.night,
-        gn ? Math.round(gn.subtotal - gn.discount) : "", gn ? Math.round(gn.total) : "", gn ? gn.invoiceCount : "", n.guests,
-        gn ? Math.round(gn.sc) : "", gn ? Math.round(gn.cgst + gn.sgst) : "", gn ? Math.round(gn.discount) : "",
-        Math.round(n.recharges), Math.round(n.redeemed), Math.round(n.notRedeemed)].map(esc).join(","));
+        en ? Math.round(en.net) : "", en ? Math.round(en.gross) : "", en ? en.orders : "", n.guests,
+        en ? Math.round(en.sc) : "", en ? Math.round(en.tax) : "", en ? Math.round(en.discount) : "",
+        Math.round(n.recharges), Math.round(n.redeemed), Math.round(n.notRedeemed),
+        en ? (en.fallback ? "Settle Records" : "GST Invoices") : ""].map(esc).join(","));
     }
     const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -788,16 +747,67 @@ export default function SalesTab() {
     if (Math.abs(other) >= 1) rows.push({ name: "Other / unallocated", value: other, color: MODE_COLORS["Other / unallocated"] });
     return rows;
   }, [recon]);
+  // 🛟 2026-07-22 (owner: "values say 0 — this should never happen") —
+  // SETTLE-RECORDS FALLBACK. Older nights can have NO posKOTs bill prints left
+  // (prints for nights before ~2026-07-13 are gone from the collection), which
+  // made the GST engine honestly return ₹0 for them — but the settle records
+  // (covers/reservations — the SAME data the sacred Sales Report reads) still
+  // hold every rupee. For any CLOSED night where the GST engine finds ZERO
+  // invoices but the venue engine shows settled sales, the dashboard now shows
+  // the settled-bill numbers for that night, clearly marked. GST-report CSV
+  // (AuditPage) is untouched — it can only report invoices that exist.
+  const eff = useMemo(() => {
+    if (!result || !recon) return null;
+    type EffNight = {
+      base: number; net: number; gross: number; orders: number;
+      sc: number; tax: number; discount: number; food: number; drink: number;
+      fallback: boolean;
+    };
+    const perNight: Record<string, EffNight> = {};
+    let fallbackNights = 0;
+    const venueByNight = new Map(result.perNight.map((n) => [n.night, n]));
+    const nights = new Set<string>([...Object.keys(recon.perNight), ...venueByNight.keys()]);
+    for (const night of nights) {
+      const gn = recon.perNight[night];
+      const vn = venueByNight.get(night);
+      if (gn && gn.invoiceCount > 0) {
+        perNight[night] = {
+          base: gn.subtotal, net: gn.subtotal - gn.discount, gross: gn.total,
+          orders: gn.invoiceCount, sc: gn.sc, tax: gn.cgst + gn.sgst,
+          discount: gn.discount, food: gn.food, drink: gn.drink, fallback: false,
+        };
+      } else if (vn && (vn.settledTotal > 0 || vn.settledNet > 0)) {
+        fallbackNights += 1;
+        perNight[night] = {
+          base: vn.settledBase, net: vn.settledNet, gross: vn.settledTotal,
+          orders: vn.settledOrders, sc: vn.settledSC, tax: vn.settledTax,
+          discount: vn.settledDiscount, food: vn.settledFood, drink: vn.settledDrink,
+          fallback: true,
+        };
+      } else {
+        perNight[night] = { base: 0, net: 0, gross: 0, orders: 0, sc: 0, tax: 0, discount: 0, food: 0, drink: 0, fallback: false };
+      }
+    }
+    const total = Object.values(perNight).reduce((a, b) => ({
+      base: a.base + b.base, net: a.net + b.net, gross: a.gross + b.gross,
+      orders: a.orders + b.orders, sc: a.sc + b.sc, tax: a.tax + b.tax,
+      discount: a.discount + b.discount, food: a.food + b.food, drink: a.drink + b.drink,
+      fallback: false,
+    }), { base: 0, net: 0, gross: 0, orders: 0, sc: 0, tax: 0, discount: 0, food: 0, drink: 0, fallback: false });
+    return { perNight, total, fallbackNights };
+  }, [result, recon]);
+
   // 🆕 2026-07-16 — trend chart prefers the per-night GST numbers (same as the
-  // tiles + Daily Breakdown); accrual fallback only while GST is still loading.
+  // tiles + Daily Breakdown, now with the settle-records fallback baked in);
+  // accrual fallback only while GST is still loading.
   const trendData = useMemo(
     () => !result ? [] : result.perNight.map((n) => {
-      const gn = recon?.perNight[n.night];
-      return gn
-        ? { night: n.night.slice(5), Net: Math.round(gn.subtotal - gn.discount), Gross: Math.round(gn.total) }
+      const en = eff?.perNight[n.night];
+      return en
+        ? { night: n.night.slice(5), Net: Math.round(en.net), Gross: Math.round(en.gross) }
         : { night: n.night.slice(5), Net: Math.round(n.netSales - n.compNet), Gross: Math.round(n.grossSales - n.compGross) };
     }),
-    [result, recon],
+    [result, eff],
   );
 
   // (grossTallyRows memo removed 2026-07-16 — Gross Sales Tally card retired.)
@@ -885,6 +895,15 @@ export default function SalesTab() {
 
       {t && result ? (
         <>
+          {/* 🛟 2026-07-22 — settle-records fallback notice: the owner must
+              always know when some nights' money figures come from settle
+              records instead of GST bill prints (prints missing for old
+              nights). Amber, not red — the numbers ARE real collected money. */}
+          {eff && eff.fallbackNights > 0 ? (
+            <div style={{ padding: "10px 14px", borderRadius: 8, background: "#FFF8E1", border: "2px solid #B45309", color: "#78350F", fontWeight: 800, fontSize: 13, marginBottom: 16 }}>
+              🛟 {eff.fallbackNights} night{eff.fallbackNights === 1 ? "" : "s"} in this range no longer ha{eff.fallbackNights === 1 ? "s" : "ve"} bill-print records, so those nights show the settled-bill numbers instead (same records as the Sales Report). They're marked 🛟 in the Daily Breakdown.
+            </div>
+          ) : null}
           {/* TILES */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12, marginBottom: 20 }}>
             {/* 🆕 2026-07-16 (owner) — ALL money tiles now show the GST-REPORT
@@ -897,19 +916,19 @@ export default function SalesTab() {
                 full menu-price item value billed (food + liquor + NAB) BEFORE
                 any discount = GST report "Item Value" column total. Same
                 engine, display-only: Base Price − Discount = Net Sales. */}
-            <Tile label="Base Price" value={recon ? inr(Math.round(recon.sum.subtotal)) : "…"}
-              sub={recon ? "all items billed at menu price · before discount" : "computing from the GST-report engine…"} />
-            <Tile label="Net Sales" value={recon ? inr(Math.round(recon.sum.subtotal - recon.sum.discount)) : "…"} accent={C.accent}
-              sub={recon ? "matches GST report · item value − discount" : "computing from the GST-report engine…"} />
+            <Tile label="Base Price" value={eff ? inr(Math.round(eff.total.base)) : "…"}
+              sub={eff ? "all items billed at menu price · before discount" : "computing from the GST-report engine…"} />
+            <Tile label="Net Sales" value={eff ? inr(Math.round(eff.total.net)) : "…"} accent={C.accent}
+              sub={eff ? (eff.fallbackNights > 0 ? "item value − discount · incl. settle-record nights" : "matches GST report · item value − discount") : "computing from the GST-report engine…"} />
             {/* 🆕 2026-07-16 (owner) — Running Orders lives HERE as a tile next
                 to Net Sales (was a full-width banner below the grid). Display-
                 only: open tables are NOT in the GST-engine money tiles until
                 settled — never feeds GST report or Sales Report. */}
             <Tile label="⏳ Running Orders" value={inr(t.openGross)} accent="#B45309"
               sub={`${t.openOrders} table${t.openOrders === 1 ? "" : "s"} still running — billed value incl. SC + GST, NOT in the money tiles until settled`} />
-            <Tile label="Gross Sales" value={recon ? inr(Math.round(recon.sum.total)) : "…"}
-              sub={recon ? "incl. SC + GST · matches GST report GRAND TOTAL" : "computing from the GST-report engine…"} />
-            <Tile label="Total Orders" value={recon ? String(recon.invoiceCount) : "…"} sub="GST invoices (final bill prints)" />
+            <Tile label="Gross Sales" value={eff ? inr(Math.round(eff.total.gross)) : "…"}
+              sub={eff ? (eff.fallbackNights > 0 ? "incl. SC + GST · incl. settle-record nights" : "incl. SC + GST · matches GST report GRAND TOTAL") : "computing from the GST-report engine…"} />
+            <Tile label="Total Orders" value={eff ? String(eff.total.orders) : "…"} sub="GST invoices (final bill prints)" />
             <Tile label="Total Guests" value={String(t.guests)} />
             <Tile label="Cover Charges at Door" value={inr(t.coverChargesAtDoor)} />
             <Tile label="Recharges Made" value={inr(t.recharges)} />
@@ -931,12 +950,12 @@ export default function SalesTab() {
                 <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 3 }}>entry passes collected at door</div>
               </div>
             </div>
-            <Tile label="Service Charge" value={recon ? inr(Math.round(recon.sum.sc)) : "…"} sub="matches GST report" />
-            <Tile label="Total Discount Given" value={recon ? inr(Math.round(recon.sum.discount)) : "…"} accent="#B45309" sub="as stamped on GST invoices" />
+            <Tile label="Service Charge" value={eff ? inr(Math.round(eff.total.sc)) : "…"} sub={eff && eff.fallbackNights > 0 ? "incl. settle-record nights" : "matches GST report"} />
+            <Tile label="Total Discount Given" value={eff ? inr(Math.round(eff.total.discount)) : "…"} accent="#B45309" sub="as stamped on GST invoices" />
             <Tile label="NC Comp Given" value={inr(t.ncComp + t.ncDiscount + t.ncWaived)} accent="#B45309" sub={`Comp ${inr(t.ncComp)} · Waived ${inr(t.ncWaived)} · Disc ${inr(t.ncDiscount)}`} />
             <Tile label="NC Due" value={inr(t.ncDue)} sub="chargeable above ₹1000" />
-            <Tile label="Taxes (GST)" value={recon ? inr(Math.round(recon.sum.cgst + recon.sum.sgst)) : "…"} sub="CGST + SGST · matches GST report" />
-            <Tile label="Food / Drink" value={recon ? `${inr(Math.round(recon.food))} / ${inr(Math.round(recon.drink))}` : "…"} sub="item value on GST invoices" />
+            <Tile label="Taxes (GST)" value={eff ? inr(Math.round(eff.total.tax)) : "…"} sub={eff && eff.fallbackNights > 0 ? "CGST + SGST · incl. settle-record nights" : "CGST + SGST · matches GST report"} />
+            <Tile label="Food / Drink" value={eff ? `${inr(Math.round(eff.total.food))} / ${inr(Math.round(eff.total.drink))}` : "…"} sub="item value on GST invoices" />
             {/* 🆕 2026-07-16 (owner) — TOTAL EARNINGS block: Net Sales (GST
                 engine) + Paid Entry + Not Redeemed. Owner's-view figure,
                 display-only — never feeds GST report / Sales Report / CSVs.
@@ -944,7 +963,7 @@ export default function SalesTab() {
             <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, minWidth: 0 }}>
               <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey }}>Total Earnings</div>
               {(() => {
-                const netS = recon ? Math.round(recon.sum.subtotal - recon.sum.discount) : null;
+                const netS = eff ? Math.round(eff.total.net) : null;
                 const rows: Array<[string, string]> = [
                   ["Net Sales", netS !== null ? inr(netS) : "…"],
                   ["Paid Entry (profit)", inr(t.entryCollected)],
@@ -1008,7 +1027,7 @@ export default function SalesTab() {
                       </tr>
                     ))}
                     <tr style={{ borderTop: `2px solid ${C.ink}` }}>
-                      <td style={{ padding: "9px 4px", fontWeight: 900, textTransform: "uppercase", letterSpacing: 0.4 }}>Total = Gross Sales</td>
+                      <td style={{ padding: "9px 4px", fontWeight: 900, textTransform: "uppercase", letterSpacing: 0.4 }}>{eff && eff.fallbackNights > 0 ? "Total (GST-invoice nights only)" : "Total = Gross Sales"}</td>
                       <td style={{ padding: "9px 4px", textAlign: "right", fontWeight: 900, fontFamily: NUM_FONT, color: C.accent }}>{inr(recon.sum.total)}</td>
                     </tr>
                   </tbody>
@@ -1112,18 +1131,18 @@ export default function SalesTab() {
                       engine (door money, not bill money). Fail-closed: until
                       the GST numbers land, money cells show "…". */}
                   {result.perNight.map((n: VenueSales) => {
-                    const gn = recon?.perNight[n.night];
+                    const en = eff?.perNight[n.night];
                     const cell = (v: number | null) => (v === null ? "…" : inr(v));
                     return (
-                    <tr key={n.night} style={{ borderTop: "1px solid #E5E5E5" }}>
-                      <td style={{ padding: "8px 10px", fontWeight: 800 }}>{n.night}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, fontWeight: 800 }}>{cell(gn ? Math.round(gn.subtotal - gn.discount) : null)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(gn ? Math.round(gn.total) : null)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{gn ? gn.invoiceCount : "…"}</td>
+                    <tr key={n.night} style={{ borderTop: "1px solid #E5E5E5", background: en?.fallback ? "#FFF8E1" : undefined }}>
+                      <td style={{ padding: "8px 10px", fontWeight: 800 }}>{n.night}{en?.fallback ? " 🛟" : ""}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, fontWeight: 800 }}>{cell(en ? Math.round(en.net) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(en ? Math.round(en.gross) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{en ? en.orders : "…"}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{n.guests}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(gn ? Math.round(gn.sc) : null)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(gn ? Math.round(gn.cgst + gn.sgst) : null)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(gn ? Math.round(gn.discount) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(en ? Math.round(en.sc) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(en ? Math.round(en.tax) : null)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(en ? Math.round(en.discount) : null)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.recharges)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.notRedeemed)}</td>
                     </tr>
@@ -1167,87 +1186,9 @@ export default function SalesTab() {
         </>
       ) : null}
 
-      {/* 🧨 RESET TONIGHT — DANGER ZONE (Khushi 2026-06-30). One-tap zero-out of
-          everything that feeds tonight's sales: wallets, tables, door entries, NC.
-          Gated by a typed "RESET" + Manager PIN, then deletes tonight's docs.
-          🙈 HIDDEN per owner request (2026-07-03) — was only needed to clear test
-          nights pre-launch. Flip SHOW_RESET_TONIGHT to true to bring it back
-          (all reset machinery below is kept intact). */}
-      {SHOW_RESET_TONIGHT && (
-      <div style={{ marginTop: 30, padding: 18, borderRadius: 14, border: "2px dashed #B91C1C", background: "#FEF2F2" }}>
-        <div style={{ fontSize: 13, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: "#7F1D1D" }}>⚠️ Danger Zone</div>
-        <div style={{ fontSize: 12.5, fontWeight: 700, color: "#7F1D1D", marginTop: 5, marginBottom: 13, lineHeight: 1.5 }}>
-          Permanently deletes ALL of tonight's wallets, tables, door entries, NC tabs, bills &amp; audit records (<b>{today}</b>) so Sales <i>and</i> Live Monitor reset to zero. Wallet money is gone for good. This cannot be undone — use it only to clear a test night.
-        </div>
-        <button onClick={openReset}
-          style={{ padding: "12px 24px", borderRadius: 10, background: "#B91C1C", border: "2px solid #000", color: "#fff", fontSize: 14, fontWeight: 900, letterSpacing: 0.6, cursor: "pointer", boxShadow: SHADOW_SM }}>
-          🧨 RESET TONIGHT
-        </button>
-      </div>
-      )}
+      {/* 🧨 RESET TONIGHT — REMOVED ENTIRELY (owner order 2026-07-22). See the
+          note at the top of this file. */}
       </>)}
-
-      {resetOpen && createPortal(
-        <div onClick={closeReset} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 99999, padding: 16 }}>
-          <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", border: "3px solid #000", borderRadius: 16, padding: 24, maxWidth: 440, width: "100%", boxShadow: "6px 6px 0 #000", fontFamily: "Inter, sans-serif", color: C.ink }}>
-            {!resetReport ? (<>
-              <div style={{ fontSize: 21, fontWeight: 900, color: "#7F1D1D" }}>🧨 Reset Tonight?</div>
-              <div style={{ fontSize: 13, fontWeight: 700, marginTop: 8, lineHeight: 1.5 }}>
-                This permanently deletes <b>everything from tonight ({today})</b>:
-                <ul style={{ margin: "8px 0 0 18px", padding: 0 }}>
-                  <li>All wallets (loaded money is gone)</li>
-                  <li>All tables (live &amp; closed)</li>
-                  <li>All door entries &amp; guestlist</li>
-                  <li>All NC tabs</li>
-                  <li>All bills, KOTs &amp; audit records</li>
-                </ul>
-                <div style={{ marginTop: 9, color: "#7F1D1D", fontWeight: 900 }}>This cannot be undone.</div>
-              </div>
-              <label style={{ display: "block", fontSize: 12, fontWeight: 800, color: C.grey, marginTop: 16 }}>Type RESET to confirm</label>
-              <input value={resetWord} onChange={(e) => setResetWord(e.target.value)} autoCapitalize="characters" placeholder="RESET"
-                style={{ width: "100%", padding: "10px 12px", borderRadius: 8, border: `2px solid ${C.ink}`, fontSize: 15, fontWeight: 800, marginTop: 4, boxSizing: "border-box" }} />
-              <label style={{ display: "block", fontSize: 12, fontWeight: 800, color: C.grey, marginTop: 12 }}>Manager PIN</label>
-              <input value={resetPin} onChange={(e) => setResetPin(e.target.value)} type="password" inputMode="numeric" placeholder="••••"
-                style={{ width: "100%", padding: "10px 12px", borderRadius: 8, border: `2px solid ${C.ink}`, fontSize: 15, fontWeight: 800, marginTop: 4, boxSizing: "border-box" }} />
-              {resetErr ? <div style={{ marginTop: 10, color: "#B91C1C", fontWeight: 800, fontSize: 13 }}>{resetErr}</div> : null}
-              <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
-                <button onClick={closeReset} disabled={resetBusy}
-                  style={{ flex: 1, padding: 12, borderRadius: 10, background: "#fff", border: `2px solid ${C.ink}`, color: C.ink, fontSize: 14, fontWeight: 900, cursor: resetBusy ? "default" : "pointer" }}>CANCEL</button>
-                <button onClick={runReset} disabled={resetBusy}
-                  style={{ flex: 1, padding: 12, borderRadius: 10, background: resetBusy ? C.grey : "#B91C1C", border: "2px solid #000", color: "#fff", fontSize: 14, fontWeight: 900, cursor: resetBusy ? "wait" : "pointer", boxShadow: SHADOW_SM }}>
-                  {resetBusy ? "WIPING…" : "DELETE TONIGHT"}
-                </button>
-              </div>
-            </>) : (<>
-              <div style={{ fontSize: 21, fontWeight: 900, color: (resetReport.totalFailed || resetReport.anyQueryFailed || resetReport.totalSkipped) ? "#B45309" : C.accent }}>
-                {(resetReport.totalFailed || resetReport.anyQueryFailed) ? "⚠️ Partly done" : "✅ Tonight reset"}
-              </div>
-              <div style={{ fontSize: 13, fontWeight: 700, marginTop: 10, lineHeight: 1.6 }}>
-                Deleted <b>{resetReport.totalDeleted}</b> of {resetReport.totalFound} record{resetReport.totalFound === 1 ? "" : "s"} for {resetReport.night}.
-                <div style={{ marginTop: 10, borderTop: `1px dashed ${C.grey}`, paddingTop: 10 }}>
-                  {Object.entries(resetReport.perCollection).map(([col, s]) => {
-                    const notes = [
-                      s.failed ? `${s.failed} blocked` : "",
-                      s.skipped ? `${s.skipped} kept` : "",
-                      s.queryFailed ? "couldn't read" : "",
-                    ].filter(Boolean).join(" · ");
-                    return (
-                      <div key={col} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, fontWeight: 800, padding: "2px 0" }}>
-                        <span>{RESET_LABELS[col] || col}</span>
-                        <span style={{ color: (s.failed || s.queryFailed || s.skipped) ? "#B45309" : C.grey }}>{s.deleted}/{s.found}{notes ? ` · ${notes}` : ""}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-                {resetReport.totalFailed ? <div style={{ marginTop: 12, color: "#B45309", fontWeight: 800 }}>{resetReport.totalFailed} record(s) couldn't be deleted (permissions). Tell your developer.</div> : null}
-                {resetReport.anyQueryFailed ? <div style={{ marginTop: 8, color: "#B45309", fontWeight: 800 }}>Some data couldn't be read — tonight may not be fully cleared. Try again, or tell your developer.</div> : null}
-                {resetReport.totalSkipped ? <div style={{ marginTop: 8, color: "#B45309", fontWeight: 800 }}>{resetReport.totalSkipped} NC running tab(s) kept (they span other nights too, so deleting them would erase that history).</div> : null}
-              </div>
-              <button onClick={closeReset}
-                style={{ marginTop: 18, width: "100%", padding: 12, borderRadius: 10, background: C.ink, border: `2px solid ${C.ink}`, color: "#fff", fontSize: 14, fontWeight: 900, cursor: "pointer" }}>DONE</button>
-            </>)}
-          </div>
-        </div>, document.body)}
     </div>
   );
 }

@@ -3375,6 +3375,13 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
   const [error, setError] = useState("");
   const [isProxy, setIsProxy] = useState(false);
   const [proxyFloor, setProxyFloor] = useState("dining");
+  // 🆕 2026-07-20 — CORPORATE walk-in (mirrors Door's corporate multi-table
+  // option): checkbox → confirm popup → captain can assign MULTIPLE tables to
+  // ONE booking. selectedTable = MASTER (carries bill/orders/wallet); extras
+  // become group-hold docs so they show occupied everywhere but the whole
+  // group bills as ONE table.
+  const [isCorporate, setIsCorporate] = useState(false);
+  const [corpExtraTables, setCorpExtraTables] = useState<string[]>([]);
 
   const discountPct = customDiscount;
   // 🆕 2026-06-26 (Khushi) — proxy auto-number = the LOWEST FREE slot 1..PROXY_MAX on
@@ -3446,9 +3453,18 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
     if (fullPhone.length > 15) { setError("Phone number too long — check the country code & number"); return; }
     if (isProxy && proxyFull) { setError(`All ${PROXY_MAX} proxy / extra tables on this floor are in use. Release one before adding another.`); return; }
     if (!isProxy && !selectedTable) { setError("Select a table"); return; }
+    // 🆕 2026-07-20 — corporate needs at least 2 tables (master + 1 extra);
+    // a single-table "corporate" is just a normal walk-in, so block it early.
+    if (!isProxy && isCorporate && corpExtraTables.length < 1) { setError("🏢 Corporate booking — select at least 2 tables (tap more tables in the picker)."); return; }
     const _bookingMin = parseClockToMinutes(arrivalTime) ?? nowMinutesIST();
     const _clash = tableOccupantAt(selectedTable, _bookingMin, allReservations);
     if (!isProxy && _clash) { setError(`Table ${selectedTable} is already booked at ${_clash.arrivalTime || "that time"} — pick a different time or table`); return; }
+    if (!isProxy && isCorporate) {
+      for (const t of corpExtraTables) {
+        const c2 = tableOccupantAt(t, _bookingMin, allReservations);
+        if (c2) { setError(`Table ${t} is already booked at ${c2.arrivalTime || "that time"} — remove it or pick another table`); return; }
+      }
+    }
     // D3 + ZERO TOLERANCE (Khushi 2026-06-24) — ANY captain-added discount
     // beyond the source's platform-implied discount requires a Manager PIN,
     // even 1%. In-house implied = 0 so every non-zero walk-in discount is
@@ -3483,7 +3499,10 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
         const _r = await createWalkInTable(
           selectedTable, opt?.floor || "", opt?.label || "",
           customerName.trim(), fullPhone, partySizeNum, captainName,
-          aggValue, discountPct, email.trim(), arrivalTime.trim()
+          aggValue, discountPct, email.trim(), arrivalTime.trim(),
+          // 🆕 2026-07-20 — corporate extras become group-hold docs under this
+          // one booking (one bill, one wallet, many tables held).
+          isCorporate ? corpExtraTables : []
         );
         createdRef = _r.ref; createdWalletSecret = _r.walletSecret;
       }
@@ -3504,7 +3523,10 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
         // 🔒 2026-07-09 — include walletSecret so the QR the guest scans carries
         // the encryption token, matching the live wallet.js security check.
         const walletUrl = `https://hodclub.in/?wallet=${encodeURIComponent(createdRef)}${createdWalletSecret ? `&s=${encodeURIComponent(createdWalletSecret)}` : ""}`;
-        const tableLabel = isProxy ? proxyName : (selectedTable || "Your table");
+        const tableLabel = isProxy ? proxyName
+          : (isCorporate && corpExtraTables.length > 0)
+            ? [selectedTable, ...corpExtraTables].filter(Boolean).join(" + ")
+            : (selectedTable || "Your table");
         const floorLabel = isProxy
           ? (TABLE_OPTIONS.find(g => g.floor === proxyFloor)?.label || proxyFloor || "")
           : (TABLE_OPTIONS.find(o => o.tables.includes(selectedTable))?.label || "");
@@ -3620,7 +3642,7 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
               color: !isProxy ? "#000" : "#6B6B6B" }}>
             🪑 Regular Table
           </button>
-          <button onClick={() => setIsProxy(true)}
+          <button onClick={() => { setIsProxy(true); setIsCorporate(false); setCorpExtraTables([]); }}
             style={{ flex: 1, padding: "8px 12px", borderRadius: 10, fontSize: 14, fontWeight: 700, cursor: "pointer",
               background: isProxy ? "#FFF0EC" : "#fff",
               border: `1px solid ${isProxy ? "#FF5733" : "#000"}`,
@@ -3708,6 +3730,36 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
           </div>
         </div>
 
+        {/* 🆕 2026-07-20 — CORPORATE checkbox (Regular tab only). Ticking asks
+            for confirmation; on YES the table picker switches to MULTI-SELECT
+            so the captain can hold several tables under ONE booking that bills
+            like a single table (mirror of Door mode's corporate option). */}
+        {!isProxy && (
+          <label style={{ display: "flex", alignItems: "center", gap: 10, background: isCorporate ? "#FBF3D6" : "#fff", border: "2px solid #000", borderRadius: 12, padding: "11px 14px", marginBottom: 12, cursor: "pointer" }}>
+            <input type="checkbox" checked={isCorporate}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  const ok = window.confirm(
+                    "🏢 CORPORATE BOOKING?\n\nThis lets you assign MULTIPLE tables to ONE booking. All the tables act as ONE table — one order tab, one bill, one wallet link.\n\nConfirm this is a corporate group?"
+                  );
+                  if (!ok) return;
+                  setIsCorporate(true); setError("");
+                } else {
+                  setIsCorporate(false); setCorpExtraTables([]); setError("");
+                }
+              }}
+              style={{ width: 20, height: 20, accentColor: "#FF90E8", cursor: "pointer" }} />
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 900, color: "#000" }}>🏢 Corporate</div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "#6B6B6B" }}>
+                {isCorporate
+                  ? `Multi-table ON — tap tables to add/remove. First table = main table (orders & bill). ${1 + corpExtraTables.length} selected.`
+                  : "Tick to assign multiple tables to one booking (one bill)."}
+              </div>
+            </div>
+          </label>
+        )}
+
         {isProxy ? (
           <>
             {proxyFull ? (
@@ -3734,9 +3786,9 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
               ))}
             </div>
           </>
-        ) : tablePrefilled ? null : (
+        ) : (tablePrefilled && !isCorporate) ? null : (
           <>
-            <div style={fieldLabel}>Select Table * <span style={{ color: "#000", fontWeight: 600 }}>(by party size)</span></div>
+            <div style={fieldLabel}>{isCorporate ? "Select Tables *" : "Select Table *"} <span style={{ color: "#000", fontWeight: 600 }}>{isCorporate ? "(tap multiple — ★ = main table)" : "(by party size)"}</span></div>
             <div style={{ marginBottom: 12 }}>
               {paxGroups.map((group) => (
                 <div key={group.seats} style={{ marginBottom: 12, border: "2px solid #000", borderRadius: 12, padding: 10, background: "#fff" }}>
@@ -3749,17 +3801,40 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
                       const _pickerMin = parseClockToMinutes(arrivalTime) ?? nowMinutesIST();
                       const occupant = tableOccupantAt(t, _pickerMin, allReservations);
                       const occupied = !!occupant;
-                      const isSelected = selectedTable === t;
+                      const isMaster = selectedTable === t;
+                      const isExtra = isCorporate && corpExtraTables.includes(t);
+                      const isSelected = isMaster || isExtra;
                       const bg = isSelected ? "#FF90E8"
                         : occupied ? "#FF5733" : "#1B7A70";
                       const color = isSelected ? "#000" : "#fff";
+                      // 🆕 2026-07-20 — corporate = MULTI-SELECT toggle. First tap
+                      // sets the MASTER (★ — carries orders/bill/wallet); further
+                      // taps toggle extra held tables. Tapping the master again
+                      // deselects it and promotes the first extra to master so the
+                      // group never silently loses its bill-carrying table.
+                      const handleTap = () => {
+                        if (occupied) return;
+                        setError("");
+                        if (!isCorporate) { setSelectedTable(t); return; }
+                        if (isMaster) {
+                          const [next, ...rest] = corpExtraTables;
+                          setSelectedTable(next || "");
+                          setCorpExtraTables(next ? rest : []);
+                        } else if (isExtra) {
+                          setCorpExtraTables(corpExtraTables.filter(x => x !== t));
+                        } else if (!selectedTable) {
+                          setSelectedTable(t);
+                        } else {
+                          setCorpExtraTables([...corpExtraTables, t]);
+                        }
+                      };
                       return (
-                        <button key={t} onClick={() => { if (!occupied) { setSelectedTable(t); setError(""); } }} disabled={occupied}
+                        <button key={t} onClick={handleTap} disabled={occupied}
                           title={occupant ? `Taken — ${occupant.customerName || ""} ${occupant.arrivalTime || ""}`.trim() : "Available now"}
                           style={{ padding: "7px 12px", borderRadius: 8, fontSize: 13, fontWeight: 800, cursor: occupied ? "not-allowed" : "pointer",
                             background: bg, border: "2px solid #000", color,
                             opacity: occupied ? 0.9 : 1 }}>
-                          {t}{occupied ? " 🔒" : ""}
+                          {isCorporate && isMaster ? "★ " : ""}{t}{occupied ? " 🔒" : ""}
                         </button>
                       );
                     })}
@@ -3783,7 +3858,7 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
           return (
         <button onClick={create} disabled={disabled}
           style={{ width: "100%", padding: 14, borderRadius: 12, background: (isPastTime || blockProxyFull) ? "#E5E5E5" : "#FF90E8", border: "2px solid #000", color: (isPastTime || blockProxyFull) ? "#888" : "#000", fontSize: 18, fontWeight: 900, cursor: disabled ? "not-allowed" : "pointer", marginBottom: 10, opacity: (isPastTime || blockProxyFull) ? 0.7 : 1 }}>
-          {saving ? "Creating..." : blockProxyFull ? `📦 All ${PROXY_MAX} proxies in use` : isPastTime ? "⏰ Past time — pick now or later" : isProxy ? `📦 Create ${proxyName}` : "🪑 Create Table"}
+          {saving ? "Creating..." : blockProxyFull ? `📦 All ${PROXY_MAX} proxies in use` : isPastTime ? "⏰ Past time — pick now or later" : isProxy ? `📦 Create ${proxyName}` : isCorporate ? `🏢 Create Corporate (${(selectedTable ? 1 : 0) + corpExtraTables.length} table${(selectedTable ? 1 : 0) + corpExtraTables.length === 1 ? "" : "s"})` : "🪑 Create Table"}
         </button>
           );
         })()}
@@ -7318,6 +7393,46 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
   const [walkInPrefill, setWalkInPrefill] = useState<string | undefined>(undefined);
   const [allTableIds, setAllTableIds] = useState<string[]>([]);
   const [allReservations, setAllReservations] = useState<HodTableReservation[]>([]);
+  // 🆕 2026-07-22 (owner: FD6 lunchtime settle) — LEFTOVER-TABLE WATCH. The live
+  // feed is keyed on tonight's operational night, so a table left unsettled from
+  // the PREVIOUS night is INVISIBLE on tonight's dashboard — it sat open ~12h
+  // until someone stumbled on it. This one-shot fetch (refreshed every 5 min)
+  // pulls the previous night's docs and surfaces every table that actually
+  // transacted (≥1 round) but was never settled/released/voided/cancelled and
+  // not moved to BILL DUE. DISPLAY-ONLY: a red banner + tap → jump the date
+  // picker to that night. No writes, no report/billing changes.
+  const [leftoverTables, setLeftoverTables] = useState<HodTableReservation[]>([]);
+  const leftoverPrevNight = (() => {
+    const base = getOperationalNightStr();
+    const [y, m, d] = base.split("-").map(Number);
+    const dt = new Date(y, m - 1, d - 1);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  })();
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      try {
+        const prev = await fetchTableReservationsForNight(leftoverPrevNight);
+        if (!alive) return;
+        const stale = prev.filter((r) => {
+          const rr = r as HodTableReservation & { isGroupHold?: boolean; movedToBillDue?: boolean; status?: string; voided?: boolean };
+          if (!String(r.tableId || "").trim()) return false;          // orphan rows — unactionable here
+          if (rr.isGroupHold) return false;                            // corporate hold docs — master carries the bill
+          const st = (rr.status || "").toLowerCase();
+          const ps = (r.paymentStatus || "").toLowerCase();
+          if (st === "cancelled" || st === "voided" || st === "released" || ps === "cancelled" || ps === "voided" || rr.voided) return false;
+          if (ps === "paid") return false;                             // settled
+          if (rr.movedToBillDue) return false;                         // moved to staff/owner tab — handled there
+          return (r.tabRounds || []).length > 0;                       // only tables that actually ordered
+        });
+        setLeftoverTables(stale);
+      } catch { if (alive) setLeftoverTables([]); /* display-only — clear rather than show a stale banner */ }
+    };
+    void check();
+    const iv = setInterval(check, 5 * 60 * 1000);
+    return () => { alive = false; clearInterval(iv); };
+  }, [leftoverPrevNight]);
   // 🆕 2026-05-26 v3.10 (Khushi — Fix #1 Listener Scoping).
   // FOCUS MODE = "this tablet shows ONLY its assigned floor's reservations".
   // Default OFF (zero behavior change) so the deployed code is dormant until
@@ -8308,6 +8423,27 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
           </button>
         </div>
       </div>
+
+      {/* 🆕 2026-07-22 (owner: FD6 lunchtime settle) — LEFTOVER-TABLE BANNER.
+          Tables still unsettled from the PREVIOUS operational night are invisible
+          on tonight's date-keyed feed, so nag loudly here. Tap = jump the date
+          picker to that night so the captain lands on the stale table's floor.
+          Hidden while already viewing that past night (the tables are on screen).
+          Display-only — settling/BILL DUE stays the normal human flow. */}
+      {leftoverTables.length > 0 && date !== leftoverPrevNight && (
+        <button
+          onClick={() => { setDate(leftoverPrevNight); }}
+          style={{ display: "block", width: "100%", textAlign: "left", background: "#FF5733", border: "none", borderBottom: "2px solid #000", padding: "12px 16px", cursor: "pointer" }}>
+          <div style={{ fontSize: 14, fontWeight: 900, color: "#fff", letterSpacing: 0.4, fontFamily: "'Space Grotesk',sans-serif" }}>
+            ⚠ {leftoverTables.length} TABLE{leftoverTables.length === 1 ? "" : "S"} STILL OPEN FROM LAST NIGHT ({leftoverPrevNight})
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "#FFE5E0", marginTop: 3 }}>
+            {leftoverTables.slice(0, 6).map((r) => `${r.tableId}${r.customerName ? ` (${r.customerName})` : ""}`).join(" · ")}
+            {leftoverTables.length > 6 ? ` · +${leftoverTables.length - 6} more` : ""}
+            {" — tap to open that night and settle or move to BILL DUE."}
+          </div>
+        </button>
+      )}
 
       {/* 🆕 2026-07-12 (Khushi) — Manager-PIN-gated LIVE REPORTS (Captain
           Reports). LiveReports is the embedded Boss-Mode component (no modal
@@ -9370,9 +9506,18 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
         // 🆕 2026-06-25 — fall back to allReservations so a SETTLE BILL tab tap on
         // an OFF-floor table (the floor-scoped `reservations` may not hold it)
         // still opens its card instead of silently closing.
-        const sel = reservations.find((x) => x._docId === selectedDocId)
+        let sel = reservations.find((x) => x._docId === selectedDocId)
           || allReservations.find((x) => x._docId === selectedDocId);
         if (!sel) { setSelectedDocId(null); return null; }
+        // 🆕 2026-07-20 — CORPORATE GROUP: tapping a HOLD table (extra table of
+        // a corporate booking) opens the MASTER booking instead. All orders and
+        // billing live on the master, so the whole group acts as ONE table no
+        // matter which of its tables the captain taps.
+        if ((sel as any).isGroupHold && (sel as any).groupRef) {
+          const master = allReservations.find((x) => x._docId === (sel as any).groupRef)
+            || reservations.find((x) => x._docId === (sel as any).groupRef);
+          if (master) sel = master;
+        }
         return (
           <BookingDetailModal
             r={sel}
