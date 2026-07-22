@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { ArrowLeft, RefreshCw, Download } from "lucide-react";
 import {
   getRecentBillPrints, getRecentKotPrints, getBillKotPrintsByRange,
-  isHodItemGstExempt, isHodItemTobacco,
+  isHodItemGstExempt, isHodItemTobacco, tableFloorForIdOrNull,
   type BillAuditRow, type HodOrderItem,
 } from "@/lib/firestore-hod";
 import { getOperationalNightStr } from "@/lib/utils-pos";
@@ -42,16 +42,24 @@ function operationalNightStartMs(): number {
 }
 
 type AuditEvent =
-  | { kind: "bill"; at: string; row: BillAuditRow; tenders?: Array<{ method: string; amount: number }> }
+  | { kind: "bill"; at: string; row: BillAuditRow; tenders?: Array<{ method: string; amount: number }>;
+      /** 🆕 2026-07-22 — floor label from the posKOTs bill doc (floor filter). */
+      floorLabel?: string }
   | { kind: "kot"; at: string; id: string; tableId: string; staff: string;
       roundNum: number; itemCount: number; roundTotal: number; destinations: string[];
-      isDuplicate: boolean; customerName?: string; items: HodOrderItem[]; punchedBy?: string }
+      isDuplicate: boolean; customerName?: string; items: HodOrderItem[]; punchedBy?: string;
+      /** 🆕 2026-07-22 — floor label from the posKOTs doc (floor filter). */
+      floorLabel?: string }
   | { kind: "void"; at: string; tableId: string; by: string; roundNum: number;
       voided: Array<{ n: string; qty: number; p: number }>; valueLost: number; reason?: string;
       voidKind?: "bill-void" | "items-void"; customerName?: string; customerPhone?: string;
       notes?: string; billPrintCount?: number }
   | { kind: "override"; at: string; tableId: string; by: string;
-      overrideKind: string; valueBefore: number; valueAfter: number; reason: string }
+      overrideKind: string; valueBefore: number; valueAfter: number; reason: string;
+      /** 🆕 2026-07-22 (owner: SC audit tab) — full context pulled from the
+       *  reservation doc so the row shows bill no / customer / captain / puncher. */
+      customerName?: string; billNumber?: string; tabTotal?: number;
+      captainName?: string; punchedBy?: string }
   | { kind: "silent-edit"; at: string; tableId: string; by: string; roundNum: number;
       removed: Array<{ n: string; qty: number; p: number }>; valueRemoved: number;
       customerName?: string };
@@ -59,7 +67,16 @@ type AuditEvent =
 // 🆕 2026-07-22 (owner): Audit tab bar simplified to exactly five views —
 // KOTs / Bills / Void Items / Void Bills / Duplicate Bills — each with its own
 // summary box (count + ₹) and a shared date+time range picker.
-type Filter = "kots" | "bills" | "void-items" | "void-bills" | "duplicates";
+type Filter = "kots" | "bills" | "void-items" | "void-bills" | "duplicates" | "sc" | "leakage";
+
+/** 🚨 One unbilled-KOT row on the Leakage tab. */
+interface LeakRow {
+  at: string; tableId: string; night: string; floor: string;
+  captain: string; punchedBy: string; customerName: string;
+  roundNum: number; billNumber: string; leakAmount: number;
+  /** Table doc still open & unpaid → amber "STILL RUNNING", not red leakage. */
+  running: boolean;
+}
 
 /** Everything about one audit row that should be searchable: ref, table,
  *  customer, phone, staff, AND item names (so "sex on the beach" finds the
@@ -73,7 +90,7 @@ function auditSearchText(ev: AuditEvent): string {
   } else if (ev.kind === "void") {
     parts.push(ev.tableId, ev.customerName, ev.customerPhone, ev.by, ...(ev.voided || []).map((v) => v.n));
   } else if (ev.kind === "override") {
-    parts.push(ev.tableId, ev.by, ev.overrideKind);
+    parts.push(ev.tableId, ev.by, ev.overrideKind, ev.customerName, ev.billNumber, ev.captainName, ev.punchedBy, ev.reason);
   } else if (ev.kind === "silent-edit") {
     parts.push(ev.tableId, ev.customerName, ev.by, ...(ev.removed || []).map((v) => v.n));
   }
@@ -104,6 +121,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   // 📊 Summary (all five tabs) — category pill (KOTs/Bills) + custom date+time
   // window (IST) with SEPARATE date and time inputs (owner: time range too).
   const [kotCat, setKotCat] = useState<"all" | "food" | "liquor" | "nab">("all");
+  // 🆕 2026-07-22 (owner) — floor filter (KOTs + Bills tabs) and bill-source
+  // filter (Bills tab: BAR cash & carry round bills vs table bills).
+  const [audFloor, setAudFloor] = useState<"all" | "ground" | "first" | "rooftop">("all");
+  const [billSrc, setBillSrc] = useState<"all" | "bar" | "tables">("all");
   const [rngFromDate, setRngFromDate] = useState("");
   const [rngFromTime, setRngFromTime] = useState("");
   const [rngToDate, setRngToDate] = useState("");
@@ -111,6 +132,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   const [rangeEvents, setRangeEvents] = useState<AuditEvent[] | null>(null); // null = live tonight
   const [rangeLabel, setRangeLabel] = useState("");
   const [rangeLoading, setRangeLoading] = useState(false);
+  // 🚨 Leakage tab — table docs still open & unpaid ("STILL RUNNING", amber)
+  // vs released-with-no-bill (RED = real leakage). Key = `${tableId}|${night}`.
+  const [openTableKeys, setOpenTableKeys] = useState<Set<string>>(new Set());
 
   const load = async () => {
     setLoading(true); setError("");
@@ -152,7 +176,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           paymentMethod: b.paymentMethod || kb?.paymentMethod || "",
           tenders: enrichedTenders,
         };
-        out.push({ kind: "bill", at: b.at, row: enrichedRow, tenders: enrichedTenders });
+        out.push({ kind: "bill", at: b.at, row: enrichedRow, tenders: enrichedTenders, floorLabel: kb?.floorLabel || "" });
       }
 
       // ── posKOTs supplement ──────────────────────────────────────────────────
@@ -177,6 +201,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           ref: kb.tableId?.toUpperCase() || "", customerName: kb.customerName || "",
           by: kb.staff, total: kb.total, itemCount: (kb.items || []).length,
           isDuplicate: false, billNumber: kb.billNumber, invoiceNumber: kb.billNumber,
+          // 🆕 2026-07-22 — carry the posKOTs roundBill flag so the Bills
+          // source filter (BAR vs TABLES) classifies posKOTs-only bar rounds
+          // correctly (source is "table" here only for display fallback).
+          roundBill: !!kb.roundBill,
           printIndex: 1,
           items: kb.items as HodOrderItem[],
           subtotal: kb.subtotal || 0, discount: kb.discount || 0,
@@ -185,7 +213,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           captain: kb.staff, paymentMethod: kb.paymentMethod,
           tenders: kb.tenders,
         };
-        out.push({ kind: "bill", at: kb.at, row: syntheticRow, tenders: kb.tenders });
+        out.push({ kind: "bill", at: kb.at, row: syntheticRow, tenders: kb.tenders, floorLabel: kb.floorLabel || "" });
       }
       // ── end posKOTs supplement ──────────────────────────────────────────────
 
@@ -197,6 +225,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           itemCount: k.itemCount, roundTotal: k.roundTotal,
           destinations: k.destinations, isDuplicate: k.isDuplicate,
           customerName: k.customerName, items: k.items, punchedBy: k.punchedBy,
+          floorLabel: k.floorLabel || "",
         });
       }
       out.push(...reservationEvents);
@@ -245,12 +274,14 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         kind: "bill" as const,
         at: b.at,
         tenders: b.tenders,
+        floorLabel: b.floorLabel || "",
         row: {
           at: b.at, source: "table" as const, docId: b.billNumber,
           ref: b.tableId, customerName: b.customerName,
           by: b.staff, total: money(b.total), itemCount: b.items.length,
           isDuplicate: b.isDuplicate, billNumber: b.billNumber,
           invoiceNumber: b.billNumber, printIndex: 1,
+          roundBill: !!b.roundBill,
           items: b.items as import("@/lib/firestore-hod").HodOrderItem[],
           subtotal: money(b.subtotal), discount: money(b.discount),
           serviceCharge: money(b.serviceCharge),
@@ -305,11 +336,18 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   const isDupBill = (ev: AuditEvent) =>
     (ev.kind === "bill" && !isNcBillPm(ev.row.paymentMethod || "") && ev.row.isDuplicate) ||
     (ev.kind === "kot" && ev.isDuplicate);
+  // 🆕 2026-07-22 (owner) — Service Charges audit tab: every SC toggle-off /
+  // toggle-on / 10→5% switch / settle-time waiver row (all overrideKinds
+  // starting with "sc"). high-discount / walkin-discount stay out.
+  const isScEvent = (ev: AuditEvent) =>
+    ev.kind === "override" && ev.overrideKind.startsWith("sc");
   const tabMatch = (ev: AuditEvent): boolean => {
     if (filter === "kots") return ev.kind === "kot";
     if (filter === "bills") return isRealBill(ev);
     if (filter === "void-items") return isVoidItems(ev);
     if (filter === "void-bills") return isVoidBills(ev);
+    if (filter === "sc") return isScEvent(ev);
+    if (filter === "leakage") return false; // leakage renders its own rows
     return isDupBill(ev); // duplicates
   };
 
@@ -320,43 +358,85 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     [rangeEvents, events, nightStart],
   );
 
+  // ── 🆕 2026-07-22 — floor + bill-source filters (KOTs/Bills tabs) ──────────
+  // Floor: canonical table-id mapping first (ground/first/rooftop table lists),
+  // then the printed floorLabel text as fallback ("Rooftop", "First Floor /
+  // Dining" …). Rows whose floor can't be determined only show under
+  // ALL FLOORS — honest, never guessed.
+  const floorOfEv = (ev: AuditEvent): "ground" | "first" | "rooftop" | null => {
+    const id = ev.kind === "kot" ? ev.tableId : ev.kind === "bill" ? ev.row.ref : "";
+    const byId = tableFloorForIdOrNull(id);
+    if (byId) return byId;
+    const lbl = ((ev.kind === "kot" || ev.kind === "bill") ? ev.floorLabel || "" : "").toLowerCase();
+    if (/roof/.test(lbl)) return "rooftop";
+    if (/first|din/.test(lbl)) return "first";   // "dining"/"dinning" both match
+    if (/ground/.test(lbl)) return "ground";
+    return null;
+  };
+  const matchesFloor = (ev: AuditEvent) => {
+    if (audFloor === "all" || (filter !== "kots" && filter !== "bills")) return true;
+    return floorOfEv(ev) === audFloor;
+  };
+  // Bill source: BAR cash & carry = per-round bar bill OR wallet-cover bill;
+  // TABLES = everything printed against a table reservation.
+  const isBarBill = (ev: AuditEvent) =>
+    ev.kind === "bill" && (!!ev.row.roundBill || ev.row.source === "wallet");
+  const matchesBillSrc = (ev: AuditEvent) => {
+    if (billSrc === "all" || filter !== "bills" || ev.kind !== "bill") return true;
+    return billSrc === "bar" ? isBarBill(ev) : !isBarBill(ev);
+  };
+
   // Per-tab summary — count + ₹ for the active window. Duplicates (reprints)
   // are excluded from KOT/Bill sums so nothing counts twice. For KOTs/Bills a
-  // mixed docket counts once per category it touches; the ₹ split is exact
-  // per-item, so Food + Liquor + NAB always add up to the total.
+  // mixed docket's items are split per category, so the category pills show
+  // ITEM counts (qty) + exact ₹ — Food + Liquor + NAB always add up to ALL.
+  // (Owner 2026-07-22: "ALL says 21 but 16+1+6=23" — mixed KOTs were counted
+  // once per category. Item counts partition exactly; docket counts cannot.)
   const summary = useMemo(() => {
     const s = {
-      count: 0, amount: 0,
-      food: { count: 0, amount: 0 }, liquor: { count: 0, amount: 0 }, nab: { count: 0, amount: 0 },
+      count: 0, amount: 0, items: 0,
+      food: { count: 0, amount: 0, items: 0 }, liquor: { count: 0, amount: 0, items: 0 }, nab: { count: 0, amount: 0, items: 0 },
     };
     for (const ev of baseEvents) {
+      // 🆕 2026-07-22 — the summary respects the floor + bill-source pills so
+      // the counts/₹ always match the list below.
+      if (!matchesFloor(ev) || !matchesBillSrc(ev)) continue;
       if (filter === "kots") {
         if (ev.kind !== "kot" || ev.isDuplicate) continue;
         s.count += 1;
-        const touched = new Set<"food" | "liquor" | "nab">();
         for (const it of ev.items || []) {
           const cat = itemCatOf(it);
           const val = (it.p || 0) * (it.qty || 0);
-          s.amount += val; s[cat].amount += val; touched.add(cat);
+          const qty = it.qty || 0;
+          s.amount += val; s.items += qty;
+          s[cat].amount += val; s[cat].items += qty;
         }
-        touched.forEach((c) => { s[c].count += 1; });
       } else if (filter === "bills") {
         if (!isRealBill(ev) || ev.kind !== "bill" || ev.row.isDuplicate) continue;
         s.count += 1;
         s.amount += ev.row.total || 0;
-        const touched = new Set<"food" | "liquor" | "nab">();
         for (const it of ev.row.items || []) {
           const cat = itemCatOf(it);
           const val = (it.p || 0) * (it.qty || 0);
-          s[cat].amount += val; touched.add(cat);
+          const qty = it.qty || 0;
+          s.items += qty;
+          s[cat].amount += val; s[cat].items += qty;
         }
-        touched.forEach((c) => { s[c].count += 1; });
       } else if (filter === "void-items") {
         if (!isVoidItems(ev) || ev.kind !== "void") continue;
         s.count += 1; s.amount += ev.valueLost || 0;
       } else if (filter === "void-bills") {
         if (!isVoidBills(ev) || ev.kind !== "void") continue;
         s.count += 1; s.amount += ev.valueLost || 0;
+      } else if (filter === "sc") {
+        // Count every SC event; ₹ = SC actually given up on SETTLED bills only
+        // (the "sc-waiver" rows written at Mark-Paid). Toggle rows are the live
+        // trail — summing them too would double-count the same bill.
+        if (!isScEvent(ev) || ev.kind !== "override") continue;
+        s.count += 1;
+        if (ev.overrideKind === "sc-waiver") {
+          s.amount += Math.max(0, (ev.valueBefore || 0) - (ev.valueAfter || 0));
+        }
       } else { // duplicates
         if (!isDupBill(ev)) continue;
         s.count += 1;
@@ -364,7 +444,120 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       }
     }
     return s;
-  }, [baseEvents, filter]);
+  }, [baseEvents, filter, audFloor, billSrc]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── 🚨 LEAKAGE — every KOT must be tallied inside a bill ──────────────────
+  // Per table + night: KOT item value − voided value − billed coverage.
+  // Coverage = the LARGEST cumulative bill print (table bills repeat the whole
+  // running tab each print, incl. NC comp / owner / BILL DUE receipts — those
+  // are exits, not leakage) PLUS the sum of per-round bar bills (each its own
+  // invoice). Anything left over is attributed to that table's newest KOTs.
+  const nightKeyOf = (iso: string) =>
+    new Date(new Date(iso).getTime() - 12 * 3600_000 + 5.5 * 3600_000).toISOString().slice(0, 10);
+  const leakRows = useMemo<LeakRow[]>(() => {
+    interface Grp {
+      kotVal: number; voidVal: number; cumMax: number; roundSum: number;
+      billNo: string; kots: Array<Extract<AuditEvent, { kind: "kot" }>>;
+      roundInvs: Set<string>;
+    }
+    const groups = new Map<string, Grp>();
+    // One CANONICAL key for KOTs, bills and voids: uppercase table/cover ref +
+    // night. Both posKOTs rows and bill print logs stamp the same tableId /
+    // cover ref, but the live wallet bill feed upper-cases it — normalize.
+    const keyOf = (idOrRef: string, atIso: string) =>
+      `${(idOrRef || "").trim().toUpperCase()}|${nightKeyOf(atIso)}`;
+    const grp = (key: string): Grp => {
+      let g = groups.get(key);
+      if (!g) { g = { kotVal: 0, voidVal: 0, cumMax: 0, roundSum: 0, billNo: "", kots: [], roundInvs: new Set() }; groups.set(key, g); }
+      return g;
+    };
+    const itemsVal = (items: HodOrderItem[] | undefined) =>
+      (items || []).reduce((s2, it) => s2 + (it.p || 0) * (it.qty || 0), 0);
+    for (const ev of baseEvents) {
+      if (ev.kind === "kot" && !ev.isDuplicate) {
+        const g = grp(keyOf(ev.tableId, ev.at));
+        g.kotVal += itemsVal(ev.items); g.kots.push(ev);
+      } else if (ev.kind === "bill" && !ev.row.isDuplicate) {
+        // ALL bill prints count as coverage — including NC comp / owner /
+        // BILL DUE receipts (excluded from the Bills tab, but they ARE a
+        // legitimate exit for the items; leakage = NO paper at all).
+        const g = grp(keyOf(ev.row.ref, ev.at));
+        const v = itemsVal(ev.row.items);
+        const inv = ev.row.invoiceNumber || ev.row.billNumber || "";
+        if (ev.row.roundBill) {
+          // Each per-round bar bill is a DISTINCT invoice — count each serial once.
+          const invKey = inv || `noinv|${ev.at}`;
+          if (!g.roundInvs.has(invKey)) { g.roundInvs.add(invKey); g.roundSum += v; }
+        } else {
+          // Table bills reprint the whole cumulative tab — take the LARGEST.
+          g.cumMax = Math.max(g.cumMax, v);
+        }
+        if (inv) g.billNo = inv; // keep latest bill number seen
+      } else if (ev.kind === "void") {
+        grp(keyOf(ev.tableId, ev.at)).voidVal += ev.valueLost || 0;
+      }
+    }
+    const rows: LeakRow[] = [];
+    groups.forEach((g, key) => {
+      let remaining = g.kotVal - g.voidVal - g.cumMax - g.roundSum;
+      if (remaining <= 1) return; // fully tallied (±₹1 rounding)
+      const [tableId, night] = key.split("|");
+      const running = openTableKeys.has(`${tableId}|${night}`);
+      // Attribute the missing money to the NEWEST unbilled KOTs first — the
+      // most likely rounds to have been left off the bill.
+      const sorted = [...g.kots].sort((a, b) => (a.at < b.at ? 1 : -1));
+      for (const k of sorted) {
+        if (remaining <= 1) break;
+        const kv = itemsVal(k.items);
+        if (kv <= 0) continue;
+        const take = Math.min(kv, remaining);
+        remaining -= take;
+        rows.push({
+          at: k.at, tableId, night,
+          floor: tableFloorForIdOrNull(tableId) || "",
+          captain: k.staff || "", punchedBy: k.punchedBy || k.staff || "",
+          customerName: k.customerName || "", roundNum: k.roundNum,
+          billNumber: g.billNo || "NO BILL",
+          leakAmount: Math.round(take), running,
+        });
+      }
+    });
+    return rows.sort((a, b) => (a.at < b.at ? 1 : -1));
+  }, [baseEvents, openTableKeys]);
+  const leakTotal = leakRows.reduce((s2, r) => s2 + r.leakAmount, 0);
+  const leakFiltered = useMemo(() =>
+    leakRows.filter((r) => !q ||
+      `${r.tableId} ${r.captain} ${r.punchedBy} ${r.customerName} ${r.billNumber} ${r.floor}`.toLowerCase().includes(q)),
+    [leakRows, q]);
+
+  // Fetch which table docs are still OPEN (unpaid) for the nights in the
+  // active window — released/settled docs are deleted, so presence + !paid
+  // means the table is genuinely still running (not leakage yet).
+  useEffect(() => {
+    if (filter !== "leakage") return;
+    const nights = new Set<string>();
+    for (const ev of baseEvents) if (ev.kind === "kot") nights.add(nightKeyOf(ev.at));
+    if (nights.size === 0) { setOpenTableKeys(new Set()); return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        const keys = new Set<string>();
+        const list = Array.from(nights);
+        for (let i = 0; i < list.length; i += 10) {
+          const snap = await getDocs(query(collection(db, "tableReservations"), where("date", "in", list.slice(i, i + 10))));
+          snap.forEach((d) => {
+            const t = d.data() as Record<string, unknown>;
+            if (t.paid === true || t.movedToBillDue === true || t.isGroupHold === true) return;
+            const st = String(t.status || "");
+            if (st === "voided" || st === "cancelled") return;
+            keys.add(`${String(t.tableId || "").trim().toUpperCase()}|${String(t.date || "")}`);
+          });
+        }
+        if (!cancelled) setOpenTableKeys(keys);
+      } catch { /* leave keys empty — rows show red, honest worst-case */ }
+    })();
+    return () => { cancelled = true; };
+  }, [filter, baseEvents]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const matchesCat = (ev: AuditEvent) => {
     if (kotCat === "all" || (filter !== "kots" && filter !== "bills")) return true;
@@ -401,17 +594,20 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           roundTotal: k.roundTotal, destinations: k.destinations,
           isDuplicate: k.isDuplicate, customerName: k.customerName,
           items: k.items as HodOrderItem[], punchedBy: k.punchedBy,
+          floorLabel: k.floorLabel || "",
         });
       }
       for (const b of bills) {
         rows.push({
           kind: "bill", at: b.at, tenders: b.tenders,
+          floorLabel: b.floorLabel || "",
           row: {
             at: b.at, source: "table" as const, docId: b.billNumber,
             ref: b.tableId, customerName: b.customerName,
             by: b.staff, total: money(b.total), itemCount: b.items.length,
             isDuplicate: b.isDuplicate, billNumber: b.billNumber,
             invoiceNumber: b.billNumber, printIndex: 1,
+            roundBill: !!b.roundBill,
             items: b.items as HodOrderItem[],
             subtotal: money(b.subtotal), discount: money(b.discount),
             serviceCharge: money(b.serviceCharge),
@@ -435,7 +631,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
   const filtered = useMemo(() => {
     const main = baseEvents.filter((ev) =>
-      tabMatch(ev) && matchesCat(ev) && (!q || auditSearchText(ev).includes(q)));
+      tabMatch(ev) && matchesCat(ev) && matchesFloor(ev) && matchesBillSrc(ev) && (!q || auditSearchText(ev).includes(q)));
     // Past-loaded bills (📋 Load Bills): shown alongside the live feed on the
     // Bills/Duplicates tabs so any bill number from any date can be found
     // without downloading a CSV. Skipped in custom-range mode (the range fetch
@@ -445,11 +641,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           if (new Date(ev.at).getTime() >= nightStart) return false;
           if (filter === "bills" && !(isRealBill(ev))) return false;
           if (filter === "duplicates" && !isDupBill(ev)) return false;
-          return matchesCat(ev) && (!q || auditSearchText(ev).includes(q));
+          return matchesCat(ev) && matchesFloor(ev) && matchesBillSrc(ev) && (!q || auditSearchText(ev).includes(q));
         })
       : [];
     return [...main, ...extraFiltered].sort((a, b) => (a.at < b.at ? 1 : -1));
-  }, [baseEvents, extraEvents, rangeEvents, filter, nightStart, q, kotCat]);
+  }, [baseEvents, extraEvents, rangeEvents, filter, nightStart, q, kotCat, audFloor, billSrc]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const counts = {
     kots: baseEvents.filter((e) => e.kind === "kot").length,
@@ -457,6 +653,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     voidItems: baseEvents.filter(isVoidItems).length,
     voidBills: baseEvents.filter(isVoidBills).length,
     duplicates: baseEvents.filter(isDupBill).length,
+    sc: baseEvents.filter(isScEvent).length,
+    leakage: leakRows.length,
   };
   const nightLabel = new Date(nightStart).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short" });
 
@@ -838,7 +1036,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         />
         {q && (
           <span style={{ fontSize: 12, fontWeight: 800, color: "#000", background: "#F2C744", border: "2px solid #000", padding: "6px 10px", whiteSpace: "nowrap" }}>
-            {filtered.length} found
+            {(filter === "leakage" ? leakFiltered.length : filtered.length)} found
           </span>
         )}
         {q && (
@@ -857,6 +1055,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           { id: "void-items", label: `❌ Void Items (${counts.voidItems})`,     color: "#fff", bg: RED },
           { id: "void-bills", label: `🚫 Void Bills (${counts.voidBills})`,     color: "#fff", bg: "#991B1B" },
           { id: "duplicates", label: `⚠ Duplicate Bills (${counts.duplicates})`,color: "#000", bg: AMBER },
+          { id: "sc",         label: `💰 Service Charges (${counts.sc})`,       color: "#fff", bg: PURPLE },
+          { id: "leakage",    label: `🚨 Leakage (${counts.leakage})`,          color: "#fff", bg: "#7F1D1D" },
         ] as Array<{ id: Filter; label: string; color: string; bg: string }>).map((t) => (
           <button key={t.id} onClick={() => setFilter(t.id)}
             style={{
@@ -879,7 +1079,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           <div style={{ fontSize: 14, fontWeight: 900 }}>
             {filter === "kots" ? "🍳 KOT Summary" : filter === "bills" ? "🖨 Bill Summary"
               : filter === "void-items" ? "❌ Void Items Summary" : filter === "void-bills" ? "🚫 Void Bills Summary"
-              : "⚠ Duplicate Bills Summary"}
+              : filter === "sc" ? "💰 Service Charges Summary"
+              : filter === "leakage" ? "🚨 Leakage Summary" : "⚠ Duplicate Bills Summary"}
           </div>
           <div style={{ fontSize: 11, fontWeight: 700, color: "#444" }}>
             {rangeEvents ? `📅 ${rangeLabel}` : "🌙 Tonight (live)"}
@@ -889,11 +1090,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         {(filter === "kots" || filter === "bills") ? (
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
             {([
-              { id: "all",    label: "ALL",       count: summary.count,        amt: summary.amount,        bg: BLUE,      fg: "#fff" },
-              { id: "food",   label: "🍔 FOOD",   count: summary.food.count,   amt: summary.food.amount,   bg: "#16a34a", fg: "#fff" },
-              { id: "liquor", label: "🍸 LIQUOR", count: summary.liquor.count, amt: summary.liquor.amount, bg: PURPLE,    fg: "#fff" },
-              { id: "nab",    label: "🥤 NAB",    count: summary.nab.count,    amt: summary.nab.amount,    bg: AMBER,     fg: "#000" },
-            ] as Array<{ id: typeof kotCat; label: string; count: number; amt: number; bg: string; fg: string }>).map((p) => (
+              { id: "all",    label: "ALL",       main: `${summary.count} ${filter === "kots" ? "KOT" : "Bill"}${summary.count === 1 ? "" : "s"} · ${summary.items} item${summary.items === 1 ? "" : "s"}`, amt: summary.amount,        bg: BLUE,      fg: "#fff" },
+              { id: "food",   label: "🍔 FOOD",   main: `${summary.food.items} item${summary.food.items === 1 ? "" : "s"}`,     amt: summary.food.amount,   bg: "#16a34a", fg: "#fff" },
+              { id: "liquor", label: "🍸 LIQUOR", main: `${summary.liquor.items} item${summary.liquor.items === 1 ? "" : "s"}`, amt: summary.liquor.amount, bg: PURPLE,    fg: "#fff" },
+              { id: "nab",    label: "🥤 NAB",    main: `${summary.nab.items} item${summary.nab.items === 1 ? "" : "s"}`,       amt: summary.nab.amount,    bg: AMBER,     fg: "#000" },
+            ] as Array<{ id: typeof kotCat; label: string; main: string; amt: number; bg: string; fg: string }>).map((p) => (
               <button key={p.id} onClick={() => setKotCat(p.id)}
                 style={{
                   padding: "8px 14px", cursor: "pointer", border: "2px solid #000", textAlign: "left",
@@ -903,21 +1104,68 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
                 }}>
                 <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: .5 }}>{p.label}</div>
                 <div style={{ fontSize: 15, fontWeight: 900, fontFamily: "monospace" }}>
-                  {p.count} {filter === "kots" ? "KOT" : "Bill"}{p.count === 1 ? "" : "s"} · ₹{Math.round(p.amt).toLocaleString("en-IN")}
+                  {p.main} · ₹{Math.round(p.amt).toLocaleString("en-IN")}
                 </div>
               </button>
             ))}
+            {/* 🆕 2026-07-22 — floor filter (KOTs + Bills) + bill source (Bills) */}
+            <div style={{ flexBasis: "100%", display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {([
+                { id: "all",     label: "🏢 ALL FLOORS" },
+                { id: "ground",  label: "🍸 GROUND" },
+                { id: "first",   label: "🍽 FIRST" },
+                { id: "rooftop", label: "🌙 ROOFTOP" },
+              ] as Array<{ id: typeof audFloor; label: string }>).map((p) => (
+                <button key={p.id} onClick={() => setAudFloor(p.id)}
+                  style={{
+                    padding: "6px 12px", cursor: "pointer", border: "2px solid #000",
+                    fontSize: 11, fontWeight: 900, letterSpacing: .5,
+                    background: audFloor === p.id ? "#000" : "#fff", color: audFloor === p.id ? "#fff" : "#000",
+                    boxShadow: audFloor === p.id ? "3px 3px 0px rgba(0,0,0,.35)" : "2px 2px 0px rgba(0,0,0,.35)",
+                    transform: audFloor === p.id ? "translate(-1px,-1px)" : "none",
+                  }}>
+                  {p.label}
+                </button>
+              ))}
+              {filter === "bills" && ([
+                { id: "all",    label: "🧾 ALL BILLS" },
+                { id: "bar",    label: "🍹 BAR (CASH & CARRY)" },
+                { id: "tables", label: "🪑 TABLES" },
+              ] as Array<{ id: typeof billSrc; label: string }>).map((p) => (
+                <button key={`src-${p.id}`} onClick={() => setBillSrc(p.id)}
+                  style={{
+                    padding: "6px 12px", cursor: "pointer", border: "2px solid #000",
+                    fontSize: 11, fontWeight: 900, letterSpacing: .5,
+                    background: billSrc === p.id ? "#0E7490" : "#fff", color: billSrc === p.id ? "#fff" : "#000",
+                    boxShadow: billSrc === p.id ? "3px 3px 0px #000" : "2px 2px 0px rgba(0,0,0,.35)",
+                    transform: billSrc === p.id ? "translate(-1px,-1px)" : "none",
+                  }}>
+                  {p.label}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-            <div style={{ padding: "8px 14px", border: "2px solid #000", background: "#fff" }}>
+            <div style={{ padding: "8px 14px", border: "2px solid #000", background: filter === "leakage" && leakRows.some((r) => !r.running) ? "#7F1D1D" : "#fff", color: filter === "leakage" && leakRows.some((r) => !r.running) ? "#fff" : "#000" }}>
               <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: .5 }}>
-                {filter === "void-items" ? "VOIDED ITEM ENTRIES" : filter === "void-bills" ? "VOIDED BILLS" : "DUPLICATE PRINTS"}
+                {filter === "void-items" ? "VOIDED ITEM ENTRIES" : filter === "void-bills" ? "VOIDED BILLS"
+                  : filter === "leakage" ? "UNBILLED KOTS" : "DUPLICATE PRINTS"}
               </div>
               <div style={{ fontSize: 15, fontWeight: 900, fontFamily: "monospace" }}>
-                {summary.count} · ₹{Math.round(summary.amount).toLocaleString("en-IN")}
+                {filter === "leakage"
+                  ? `${leakRows.length} · ₹${Math.round(leakTotal).toLocaleString("en-IN")}`
+                  : `${summary.count} · ₹${Math.round(summary.amount).toLocaleString("en-IN")}`}
               </div>
             </div>
+            {filter === "leakage" && (
+              <div style={{ padding: "8px 14px", border: "2px solid #000", background: AMBER }}>
+                <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: .5 }}>⏳ STILL RUNNING</div>
+                <div style={{ fontSize: 15, fontWeight: 900, fontFamily: "monospace" }}>
+                  {leakRows.filter((r) => r.running).length} · ₹{Math.round(leakRows.filter((r) => r.running).reduce((s2, r) => s2 + r.leakAmount, 0)).toLocaleString("en-IN")}
+                </div>
+              </div>
+            )}
           </div>
         )}
         <div style={{ display: "flex", alignItems: "flex-end", gap: 10, flexWrap: "wrap" }}>
@@ -950,7 +1198,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         </div>
         <div style={{ fontSize: 10.5, fontWeight: 600, color: "#555", marginTop: 8 }}>
           {filter === "kots" || filter === "bills"
-            ? "NAB = non-alcoholic drinks + smokes. A mixed docket counts once in every category it touches, but the ₹ split is exact per item — Food + Liquor + NAB always add up to the ALL total. KOT amounts are item values (before SC/GST); the bill ALL total is the invoice total. Tap a pill to filter the list below."
+            ? "NAB = non-alcoholic drinks + smokes. Category pills count ITEMS (quantities), split exactly per item — Food + Liquor + NAB items and ₹ always add up to the ALL total. KOT amounts are item values (before SC/GST); the bill ALL total is the invoice total. Tap a pill to filter the list below."
+            : filter === "leakage"
+            ? "Every KOT must be inside a bill (or properly voided). RED rows = the table is gone with no bill covering these items — real leakage. AMBER ⏳ rows = the table is still open right now, so the bill just hasn't been settled yet. NC comp / owner / BILL DUE receipts count as covered."
             : "The date + time window applies to this tab too — pick any window and tap Apply."}
         </div>
       </div>
@@ -958,7 +1208,43 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       {loading && <div style={{ textAlign: "center", padding: 40, color: "#555", fontWeight: 500 }}>Loading audit log...</div>}
       {error && <div style={{ background: "#FFF0EE", border: "2px solid #EF4444", color: "#EF4444", padding: 14, fontWeight: 600 }}>Error: {error}</div>}
 
-      {!loading && !error && filtered.length === 0 && (
+      {/* 🚨 Leakage tab — its own row layout with the full trail per unbilled KOT */}
+      {!loading && !error && filter === "leakage" && (
+        leakRows.length === 0 ? (
+          <div style={{ textAlign: "center", padding: 40, color: "#166534", border: "2px solid #16a34a", background: "#F0FDF4", fontWeight: 800 }}>
+            ✅ ALL TALLIED — every KOT in this window is covered by a bill or a void.
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {leakFiltered.map((r, i) => (
+              <div key={`leak-${i}`} style={{
+                border: `2px solid ${r.running ? "#B45309" : "#7F1D1D"}`,
+                background: r.running ? "#FFFBEB" : "#FEF2F2",
+                boxShadow: "3px 3px 0px #000", padding: "10px 12px",
+              }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+                  <div style={{ fontWeight: 900, fontSize: 14 }}>
+                    {r.running ? "⏳ STILL RUNNING" : "🚨 LEAKAGE"} · Table {r.tableId}{r.floor ? ` · ${r.floor}` : ""} · R{r.roundNum}
+                  </div>
+                  <div style={{ fontWeight: 900, fontFamily: "monospace", fontSize: 16, color: r.running ? "#92400E" : "#B91C1C" }}>
+                    ₹{r.leakAmount.toLocaleString("en-IN")}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginTop: 6, fontSize: 12, fontWeight: 700, color: "#333" }}>
+                  <span>📅 {new Date(r.at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true })}</span>
+                  <span>👤 Captain: {r.captain || "—"}</span>
+                  <span>🖊 Punched by: {r.punchedBy || "—"}</span>
+                  <span>🧾 Bill: {r.billNumber === "NO BILL" ? <b style={{ color: "#B91C1C" }}>NO BILL</b> : r.billNumber}</span>
+                  {r.customerName && <span>🙋 {r.customerName}</span>}
+                  <span>🌙 Night {r.night}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      )}
+
+      {!loading && !error && filter !== "leakage" && filtered.length === 0 && (
         <div style={{ textAlign: "center", padding: 40, color: "#444", border: "2px dashed #999", fontWeight: 600 }}>
           {q
             ? `No matches for "${search.trim()}" in tonight's log. Try a different ref, table, name, or item — or use 📥 Download Bills + KOTs above for past dates.`
@@ -966,7 +1252,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         </div>
       )}
 
-      {!loading && !error && filtered.length > 0 && (
+      {!loading && !error && filter !== "leakage" && filtered.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {filtered.map((ev, i) => <AuditRow key={`${ev.kind}-${i}`} ev={ev} fmt={fmt} onSelect={setDetail} past={extraEvents.includes(ev)} />)}
         </div>
@@ -1130,7 +1416,9 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
           </div>
           <div style={{ fontSize: 12, color: "#444" }}>
             {fmt(r.at)} · by <strong style={{ color: "#000" }}>{r.by || "unknown"}</strong>
-            {r.captain && r.captain !== r.by && <> · 👤 punched by <strong style={{ color: "#000" }}>{r.captain}</strong></>}
+            {/* 🆕 2026-07-22 (owner) — DUPLICATE rows always spell out the captain,
+                even when printer === puncher, so reprint accountability is explicit. */}
+            {r.captain && (isDup || r.captain !== r.by) && <> · 👤 punched by <strong style={{ color: "#000" }}>{r.captain}</strong></>}
             {r.itemCount > 0 && ` · ${r.itemCount} items`}
           </div>
         </div>
@@ -1254,36 +1542,57 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
       </div>
     );
   }
-  // override
+  // override — 🆕 2026-07-22 (owner: SC audit tab) full context: SC kinds show
+  // ₹ before→after, bill number, customer, captain, latest-round puncher.
   const labelMap: Record<string, string> = {
     "high-discount": "HIGH DISCOUNT",
-    "sc-waiver": "SC WAIVED",
+    "sc-waiver": "SC WAIVED / REDUCED (AT SETTLE)",
     "walkin-discount": "WALK-IN DISCOUNT",
+    "sc-toggle-off": "SC TOGGLED OFF",
+    "sc-toggle-on": "SC TOGGLED BACK ON",
+    "sc-reduce": "SC REDUCED 10% → 5%",
+    "sc-restore": "SC RESTORED TO 10%",
   };
+  const ov = ev as Extract<AuditEvent, { kind: "override" }>;
+  const isScKind = ov.overrideKind.startsWith("sc");
+  const scGivenUp = Math.max(0, (ov.valueBefore || 0) - (ov.valueAfter || 0));
   return (
     <div style={{ display: "grid", gridTemplateColumns: "auto 1fr auto", gap: 12, padding: 14,
       background: "#F9F0FF",
       border: `2px solid ${PURPLE}`,
       boxShadow: "3px 3px 0px #000" }}>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minWidth: 52 }}>
-        <div style={{ fontSize: 22 }}>🔒</div>
+        <div style={{ fontSize: 22 }}>{isScKind ? "💰" : "🔒"}</div>
       </div>
       <div style={{ minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
           <span style={{ background: "#F9F0FF", color: PURPLE, fontSize: 10, fontWeight: 900, padding: "2px 6px", border: `1px solid ${PURPLE}`, letterSpacing: .5 }}>
-            {labelMap[(ev as any).overrideKind] || (ev as any).overrideKind.toUpperCase()}
+            {labelMap[ov.overrideKind] || ov.overrideKind.toUpperCase()}
           </span>
-          <span style={{ background: "#F4F4F0", color: "#444", fontSize: 10, fontWeight: 700, padding: "2px 6px", border: "1px solid #ccc" }}>{(ev as any).tableId}</span>
+          <span style={{ background: "#F4F4F0", color: "#444", fontSize: 10, fontWeight: 700, padding: "2px 6px", border: "1px solid #ccc" }}>{ov.tableId}</span>
+          {ov.billNumber && <span style={{ fontFamily: "monospace", background: "#fff", color: "#000", fontSize: 10, fontWeight: 900, padding: "2px 6px", border: "1px solid #000" }}>🧾 {ov.billNumber}</span>}
+          {ov.customerName && <span style={{ background: "#FFFBEB", color: "#000", fontSize: 10, fontWeight: 700, padding: "2px 6px", border: "1px solid #F2C744" }}>👤 {ov.customerName}</span>}
         </div>
         <div style={{ fontSize: 13, color: "#000", fontWeight: 700, marginBottom: 2 }}>
-          {(ev as any).valueBefore || (ev as any).valueBefore === 0 ? `${(ev as any).valueBefore} → ${(ev as any).valueAfter}` : `→ ${(ev as any).valueAfter}`}
-          {(ev as any).overrideKind !== "sc-waiver" ? "%" : ""}
-          {(ev as any).reason && ` · "${(ev as any).reason}"`}
+          {isScKind
+            ? <>SC ₹{(ov.valueBefore || 0).toLocaleString("en-IN")} → ₹{(ov.valueAfter || 0).toLocaleString("en-IN")}{(ov.tabTotal || 0) > 0 && <> · tab ₹{(ov.tabTotal || 0).toLocaleString("en-IN")}</>}</>
+            : <>{ov.valueBefore || ov.valueBefore === 0 ? `${ov.valueBefore} → ${ov.valueAfter}` : `→ ${ov.valueAfter}`}%</>}
+          {ov.reason && ` · "${ov.reason}"`}
         </div>
         <div style={{ fontSize: 12, color: "#444" }}>
-          {fmt(ev.at)} · approved by <strong style={{ color: "#000" }}>{(ev as any).by}</strong>
+          {fmt(ev.at)} · by <strong style={{ color: "#000" }}>{ov.by}</strong>
+          {ov.captainName && ov.captainName !== ov.by && <> · captain <strong style={{ color: "#000" }}>{ov.captainName}</strong></>}
+          {ov.punchedBy && ov.punchedBy !== ov.by && ov.punchedBy !== ov.captainName && <> · 👤 punched by <strong style={{ color: "#000" }}>{ov.punchedBy}</strong></>}
         </div>
       </div>
+      {isScKind && (
+        <div style={{ textAlign: "right", display: "flex", flexDirection: "column", justifyContent: "center" }}>
+          <div style={{ fontSize: 10, color: "#555", marginBottom: 2, fontWeight: 500 }}>SC given up</div>
+          <div style={{ fontSize: 16, fontWeight: 900, color: scGivenUp > 0 ? RED : "#16a34a" }}>
+            {scGivenUp > 0 ? `−₹${scGivenUp.toLocaleString("en-IN")}` : "₹0"}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1324,6 +1633,28 @@ async function fetchVoidEventsByRange(startMs: number, endMs: number): Promise<A
           customerPhone: String(v.customerPhone || docPhone),
           notes: v.notes ? String(v.notes) : undefined,
           billPrintCount: v.billPrintCount !== undefined ? Number(v.billPrintCount) : undefined,
+        });
+      }
+      // 🆕 2026-07-22 (owner: SC audit tab) — the custom range fetch also maps
+      // discountOverrideLog so the Service Charges tab works for ANY past
+      // window, enriched with the doc's bill/customer/captain/puncher context.
+      const ovLog = Array.isArray(data.discountOverrideLog) ? data.discountOverrideLog as Array<Record<string, unknown>> : [];
+      const rounds = Array.isArray((data as any).tabRounds) ? (data as any).tabRounds as Array<Record<string, unknown>> : [];
+      const lastPunchedBy = rounds.length ? String(rounds[rounds.length - 1].placedBy || "") : "";
+      const docBillNo = String((data as any).invoiceNumber || (data as any).billNumber || "");
+      const docCaptain = String((data as any).captainName || "");
+      for (const o of ovLog) {
+        out.push({
+          kind: "override",
+          at: String(o.at || new Date().toISOString()),
+          tableId, by: String(o.by || "unknown"),
+          overrideKind: String(o.kind || "unknown"),
+          valueBefore: Number(o.valueBefore) || 0,
+          valueAfter: Number(o.valueAfter) || 0,
+          reason: String(o.reason || ""),
+          customerName: docCustomer, billNumber: docBillNo,
+          tabTotal: Number(o.tabTotal) || 0,
+          captainName: docCaptain, punchedBy: lastPunchedBy,
         });
       }
     });
@@ -1380,6 +1711,13 @@ async function fetchRecentReservationAuditEvents(): Promise<AuditEvent[]> {
       });
     }
     const ovLog = Array.isArray(data.discountOverrideLog) ? data.discountOverrideLog as Array<Record<string, unknown>> : [];
+    // 🆕 2026-07-22 (owner: SC audit tab) — enrich override rows with the doc's
+    // bill number / customer / captain / latest-round puncher so the Service
+    // Charges tab shows the full picture on every row.
+    const rounds = Array.isArray((data as any).tabRounds) ? (data as any).tabRounds as Array<Record<string, unknown>> : [];
+    const lastPunchedBy = rounds.length ? String(rounds[rounds.length - 1].placedBy || "") : "";
+    const docBillNo = String((data as any).invoiceNumber || (data as any).billNumber || "");
+    const docCaptain = String((data as any).captainName || "");
     for (const o of ovLog) {
       out.push({
         kind: "override",
@@ -1389,6 +1727,9 @@ async function fetchRecentReservationAuditEvents(): Promise<AuditEvent[]> {
         valueBefore: Number(o.valueBefore) || 0,
         valueAfter: Number(o.valueAfter) || 0,
         reason: String(o.reason || ""),
+        customerName: docCustomer, billNumber: docBillNo,
+        tabTotal: Number(o.tabTotal) || 0,
+        captainName: docCaptain, punchedBy: lastPunchedBy,
       });
     }
   });

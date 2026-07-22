@@ -43,6 +43,10 @@ import {
   // 🆕 2026-07-01 (Khushi) — record the moment a bill was first requested so the
   // Agents report can show a per-captain average settle speed (request → paid).
   stampBillRequestedAt,
+  // 🆕 2026-07-22 (owner) — Service-Charge audit trail: every SC toggle
+  // (off/on) and rate switch (10%→5%/restore) is stamped LIVE on the bill
+  // screen so the Boss "Service Charges" audit tab shows who did what & when.
+  appendScAuditEntry,
 } from "@/lib/firestore-hod";
 // 🆕 2026-05-20 (Khushi) — Floor-plan dashboard replaces the list view. The
 // HOD_TABLES const is ported from hodclub-patched/index.html so what captain
@@ -1623,6 +1627,10 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // 10 is the house default; switching to 5 is Manager-PIN gated (same policy
   // as waiving SC entirely), switching back to 10 is free.
   const [scRatePct, setScRatePct] = useState<10 | 5>(10);
+  // 🆕 2026-07-22 (owner: SC audit) — once a Manager PIN was verified for an SC
+  // toggle-off / 10→5% switch in THIS modal session, the settle-time D2/D2b
+  // checks must NOT ask for the PIN again (only the reason on big tabs).
+  const [scPinApproved, setScPinApproved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   // 🔴 2026-05-15 — themed in-modal "Did you collect ₹X?" dialog (replaces
@@ -2356,37 +2364,62 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
       }
     }
     // D2 — Service Charge waiver on a sizeable tab needs Manager PIN.
-    if (!serviceCharge && tabTotal >= SC_WAIVER_PIN_FLOOR) {
+    // 🆕 2026-07-22 (owner: SC audit) — BELOW the floor the settle still logs an
+    // sc-waiver row (the Manager PIN was already taken at the toggle itself),
+    // so the Boss "Service Charges" tab shows EVERY waived bill, not just big ones.
+    if (!serviceCharge) {
       const expectedSc = Math.round((tabTotal - discountAmt) * SERVICE_CHARGE_RATE);
-      const ok = await requireManagerPin(
-        `Service Charge WAIVED on ₹${tabTotal} tab\n` +
-        `(floor ₹${SC_WAIVER_PIN_FLOOR})\n` +
-        `SC value waived: ₹${expectedSc}`
-      );
-      if (!ok) { setError("Manager PIN required to waive Service Charge."); return; }
-      const reason = window.prompt("Reason for waiving Service Charge:") || "";
-      overrides.push({
-        kind: "sc-waiver", valueBefore: expectedSc, valueAfter: 0,
-        tabTotal, reason: reason.trim() || "(no reason given)",
-      });
+      if (tabTotal >= SC_WAIVER_PIN_FLOOR) {
+        // Skip the second PIN if it was already verified at the toggle itself
+        // (scPinApproved) — only the reason is still captured on big tabs.
+        if (!scPinApproved) {
+          const ok = await requireManagerPin(
+            `Service Charge WAIVED on ₹${tabTotal} tab\n` +
+            `(floor ₹${SC_WAIVER_PIN_FLOOR})\n` +
+            `SC value waived: ₹${expectedSc}`
+          );
+          if (!ok) { setError("Manager PIN required to waive Service Charge."); return; }
+        }
+        const reason = window.prompt("Reason for waiving Service Charge:") || "";
+        overrides.push({
+          kind: "sc-waiver", valueBefore: expectedSc, valueAfter: 0,
+          tabTotal, reason: reason.trim() || "(no reason given)",
+        });
+      } else {
+        overrides.push({
+          kind: "sc-waiver", valueBefore: expectedSc, valueAfter: 0,
+          tabTotal, reason: "(below ₹1500 floor — Manager PIN taken at toggle)",
+        });
+      }
     }
     // 🆕 2026-07-12 (owner) — D2b: REDUCED (5%) Service Charge on a sizeable tab is a
     // partial waiver → same Manager PIN + audit row as a full waive, so the leakage
     // report shows exactly how much SC was given up and why.
-    if (serviceCharge && scRatePct < 10 && tabTotal >= SC_WAIVER_PIN_FLOOR) {
+    if (serviceCharge && scRatePct < 10) {
       const fullSc = Math.round((tabTotal - discountAmt) * SERVICE_CHARGE_RATE);
       const reducedSc = Math.round(scAmt);
-      const ok = await requireManagerPin(
-        `Service Charge REDUCED to ${scRatePct}% on ₹${tabTotal} tab\n` +
-        `(floor ₹${SC_WAIVER_PIN_FLOOR})\n` +
-        `SC value given up: ₹${Math.max(0, fullSc - reducedSc)}`
-      );
-      if (!ok) { setError("Manager PIN required for reduced Service Charge."); return; }
-      const reason = window.prompt(`Reason for ${scRatePct}% Service Charge:`) || "";
-      overrides.push({
-        kind: "sc-waiver", valueBefore: fullSc, valueAfter: reducedSc,
-        tabTotal, reason: reason.trim() || "(no reason given)",
-      });
+      if (tabTotal >= SC_WAIVER_PIN_FLOOR) {
+        // Same skip: PIN already verified when the 5% pill was tapped.
+        if (!scPinApproved) {
+          const ok = await requireManagerPin(
+            `Service Charge REDUCED to ${scRatePct}% on ₹${tabTotal} tab\n` +
+            `(floor ₹${SC_WAIVER_PIN_FLOOR})\n` +
+            `SC value given up: ₹${Math.max(0, fullSc - reducedSc)}`
+          );
+          if (!ok) { setError("Manager PIN required for reduced Service Charge."); return; }
+        }
+        const reason = window.prompt(`Reason for ${scRatePct}% Service Charge:`) || "";
+        overrides.push({
+          kind: "sc-waiver", valueBefore: fullSc, valueAfter: reducedSc,
+          tabTotal, reason: reason.trim() || "(no reason given)",
+        });
+      } else {
+        // 🆕 2026-07-22 (owner: SC audit) — sub-floor 5% settles are logged too.
+        overrides.push({
+          kind: "sc-waiver", valueBefore: fullSc, valueAfter: reducedSc,
+          tabTotal, reason: `(${scRatePct}% SC below ₹1500 floor — Manager PIN taken at toggle)`,
+        });
+      }
     }
     // 🆕 2026-07-17 (owner) — WALLET OVERCHARGE GUARD. A wallet redemption
     // locks its amount at scan time; if the bill SHRINKS afterwards (SC
@@ -2805,11 +2838,26 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         {fullSettle && (
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
           <button onClick={async () => {
+            const scNow = Math.round((tabTotal - discountAmt) * (scRatePct / 100));
             if (serviceCharge) {
               const ok = await requireManagerPin(
                 `Service Charge is DEFAULT ON.\n\nTurning it OFF removes the ${scRatePct}% staff service charge from this bill.\n\nManager PIN required to disable.`,
               );
               if (!ok) return;
+              setScPinApproved(true); // settle-time D2/D2b must not re-prompt
+              // 🆕 2026-07-22 (owner) — log the toggle-OFF the moment it happens
+              // (Manager PIN already verified above). Fail-open, never blocks.
+              void appendScAuditEntry(reservation._docId, {
+                by: captainName, kind: "sc-toggle-off",
+                valueBefore: scNow, valueAfter: 0, tabTotal,
+                reason: `SC toggled OFF at bill screen (was ${scRatePct}%) — Manager PIN verified`,
+              });
+            } else {
+              void appendScAuditEntry(reservation._docId, {
+                by: captainName, kind: "sc-toggle-on",
+                valueBefore: 0, valueAfter: scNow, tabTotal,
+                reason: `SC toggled back ON (${scRatePct}%)`,
+              });
             }
             setServiceCharge(!serviceCharge);
           }}
@@ -2830,11 +2878,28 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
                 <button key={rate}
                   onClick={async () => {
                     if (rate === scRatePct) return;
+                    const scBase = Math.max(0, tabTotal - discountAmt);
+                    const scBefore = Math.round(scBase * (scRatePct / 100));
+                    const scAfter = Math.round(scBase * (rate / 100));
                     if (rate < scRatePct) {
                       const ok = await requireManagerPin(
                         `Reduce Service Charge from ${scRatePct}% to ${rate}%?\n\nGuest demanded a reduced service charge.\n\nManager PIN required to reduce.`,
                       );
                       if (!ok) return;
+                      setScPinApproved(true); // settle-time D2/D2b must not re-prompt
+                      // 🆕 2026-07-22 (owner) — log the 10%→5% switch the moment
+                      // it happens (Manager PIN already verified). Fail-open.
+                      void appendScAuditEntry(reservation._docId, {
+                        by: captainName, kind: "sc-reduce",
+                        valueBefore: scBefore, valueAfter: scAfter, tabTotal,
+                        reason: `SC reduced ${scRatePct}% → ${rate}% at bill screen — Manager PIN verified`,
+                      });
+                    } else {
+                      void appendScAuditEntry(reservation._docId, {
+                        by: captainName, kind: "sc-restore",
+                        valueBefore: scBefore, valueAfter: scAfter, tabTotal,
+                        reason: `SC restored ${scRatePct}% → ${rate}%`,
+                      });
                     }
                     setScRatePct(rate);
                   }}

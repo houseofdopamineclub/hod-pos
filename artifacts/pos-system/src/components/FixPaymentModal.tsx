@@ -15,7 +15,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  fetchFixablePayments, fixCoverTopupMethod, fixTablePaymentMode,
+  fetchFixablePayments, fixCoverTopupMethod, fixTablePaymentMode, fixBarRoundPaymentMode,
   type FixablePayMethod, type FixablePayRow,
 } from "@/lib/firestore-hod";
 import { logAudit } from "@/lib/firestore";
@@ -44,9 +44,14 @@ function fmtTimeIST(iso: string): string {
   } catch { return ""; }
 }
 
+/** ₹ of a row regardless of its kind. */
+function rowAmount(row: FixablePayRow): number {
+  return row.kind === "table" ? row.amountPaid : row.amount;
+}
+
 /** Current single method of a row, or "" when it's a split (any target ok). */
 function currentSingleMethod(row: FixablePayRow): string {
-  if (row.kind === "cover") {
+  if (row.kind === "cover" || row.kind === "barbill") {
     const m = row.txType.replace(/_topup$/, "");
     return m === "split" ? "" : m;
   }
@@ -56,7 +61,7 @@ function currentSingleMethod(row: FixablePayRow): string {
 }
 
 function rowModeLabel(row: FixablePayRow): string {
-  if (row.kind === "cover") {
+  if (row.kind === "cover" || row.kind === "barbill") {
     if (row.txType === "split_topup") {
       const s = row.split || {};
       const parts: string[] = [];
@@ -115,7 +120,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
     const term = q.trim().toLowerCase();
     if (!term) return rows;
     return rows.filter((r) => {
-      if (r.kind === "cover") {
+      if (r.kind === "cover" || r.kind === "barbill") {
         return r.coverName.toLowerCase().includes(term)
           || r.coverPhone.includes(term)
           || r.coverRef.toLowerCase().includes(term)
@@ -131,7 +136,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
   }, [rows, q]);
 
   const otpKey = sel
-    ? `fixpay-${sel.kind === "cover" ? sel.coverId + sel.txTimestamp : sel.docId}`
+    ? `fixpay-${sel.kind === "table" ? sel.docId : sel.coverId + sel.txTimestamp}`
     : "fixpay";
 
   const beginApprove = async () => {
@@ -167,6 +172,15 @@ export default function FixPaymentModal({ staffName, onClose }: {
           coverId: sel.coverId, txTimestamp: sel.txTimestamp, txType: sel.txType,
           newMethod, by: staffName,
         });
+      } else if (sel.kind === "barbill") {
+        // BAR cash & carry round bill — one atomic fix: the topup tx, the
+        // cover's first-writer paymentMode/tenders (when they're this
+        // round's), AND the posKOTs invoice the GST report reads.
+        await fixBarRoundPaymentMode({
+          coverId: sel.coverId, billNumber: sel.billNumber,
+          txTimestamp: sel.txTimestamp, txType: sel.txType,
+          newMethod, by: staffName,
+        });
       } else {
         await fixTablePaymentMode({ docId: sel.docId, col: sel.col, newMethod, by: staffName });
       }
@@ -179,17 +193,20 @@ export default function FixPaymentModal({ staffName, onClose }: {
           ...(sel.kind === "table" ? { tableId: sel.tableId } : {}),
           details: {
             target: sel.kind,
-            docId: sel.kind === "cover" ? sel.coverId : sel.docId,
-            ...(sel.kind === "cover" ? { ref: sel.coverRef, txTimestamp: sel.txTimestamp } : { col: sel.col }),
+            docId: sel.kind === "table" ? sel.docId : sel.coverId,
+            ...(sel.kind === "table"
+              ? { col: sel.col }
+              : { ref: sel.coverRef, txTimestamp: sel.txTimestamp }),
+            ...(sel.kind === "barbill" ? { billNumber: sel.billNumber } : {}),
             night: sel.night,
-            amount: sel.kind === "cover" ? sel.amount : sel.amountPaid,
+            amount: rowAmount(sel),
             from: fromLabel, to: newMethod, approvedVia,
           },
         });
       } catch { /* 🛟 audit is best-effort */ }
       // Past night → force Boss→Sales to recompute that night's tender pie.
       if (sel.night < tonight) await invalidateNightSummary(sel.night);
-      const amt = sel.kind === "cover" ? sel.amount : sel.amountPaid;
+      const amt = rowAmount(sel);
       setDoneMsg(`₹${amt.toLocaleString("en-IN")} relabelled ${fromLabel} → ${newMethod.toUpperCase()}${sel.night < tonight ? " (last night's report will recompute)" : ""}`);
       setStep("done");
     } catch (e) {
@@ -250,7 +267,9 @@ export default function FixPaymentModal({ staffName, onClose }: {
                   </div>
                 )}
                 {filtered.slice(0, 60).map((r) => {
-                  const key = r.kind === "cover" ? `c-${r.coverId}-${r.txTimestamp}` : `t-${r.col}-${r.docId}`;
+                  const key = r.kind === "table" ? `t-${r.col}-${r.docId}`
+                    : r.kind === "barbill" ? `b-${r.coverId}-${r.txTimestamp}`
+                    : `c-${r.coverId}-${r.txTimestamp}`;
                   const isPast = r.night < tonight;
                   return (
                     <button key={key}
@@ -258,9 +277,11 @@ export default function FixPaymentModal({ staffName, onClose }: {
                       style={{ textAlign: "left", padding: "10px 12px", borderRadius: 10, background: "#F4F4F0", border: "2px solid #000", cursor: "pointer" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                         <span style={{ fontSize: 13, fontWeight: 900, color: "#000" }}>
-                          {r.kind === "cover" ? `🍸 ${r.coverName || r.coverRef}` : `🍽 Table ${r.tableId}${r.name ? ` · ${r.name}` : ""}`}
+                          {r.kind === "table"
+                            ? `🍽 Table ${r.tableId}${r.name ? ` · ${r.name}` : ""}`
+                            : `${r.kind === "barbill" ? "🧾" : "🍸"} ${r.coverName || r.coverRef}`}
                         </span>
-                        <span style={{ fontSize: 13, fontWeight: 900, color: "#000" }}>₹{(r.kind === "cover" ? r.amount : r.amountPaid).toLocaleString("en-IN")}</span>
+                        <span style={{ fontSize: 13, fontWeight: 900, color: "#000" }}>₹{rowAmount(r).toLocaleString("en-IN")}</span>
                       </div>
                       {r.billNumber && (
                         <div style={{ fontSize: 11, fontWeight: 900, color: "#000", marginTop: 3 }}>
@@ -268,9 +289,9 @@ export default function FixPaymentModal({ staffName, onClose }: {
                         </div>
                       )}
                       <div style={{ fontSize: 11, fontWeight: 700, color: "#6B6B6B", marginTop: 3 }}>
-                        {rowModeLabel(r)} · {fmtTimeIST(r.kind === "cover" ? r.txTimestamp : r.paidAt)}
-                        {isPast ? " · LAST NIGHT" : ""} · by {r.kind === "cover" ? (r.staff || "?") : (r.captainName || "?")}
-                        {r.kind === "cover" ? " · wallet recharge" : " · table bill"}
+                        {rowModeLabel(r)} · {fmtTimeIST(r.kind === "table" ? r.paidAt : r.txTimestamp)}
+                        {isPast ? " · LAST NIGHT" : ""} · by {r.kind === "table" ? (r.captainName || "?") : (r.staff || "?")}
+                        {r.kind === "table" ? " · table bill" : r.kind === "barbill" ? " · bar bill (cash & carry)" : " · wallet recharge"}
                       </div>
                     </button>
                   );
@@ -287,13 +308,15 @@ export default function FixPaymentModal({ staffName, onClose }: {
           <>
             <div style={{ padding: "12px 14px", borderRadius: 10, background: "#F4F4F0", border: "2px solid #000", marginBottom: 12 }}>
               <div style={{ fontSize: 14, fontWeight: 900, color: "#000" }}>
-                {sel.kind === "cover" ? `🍸 ${sel.coverName || sel.coverRef}` : `🍽 Table ${sel.tableId}${sel.name ? ` · ${sel.name}` : ""}`}
+                {sel.kind === "table"
+                  ? `🍽 Table ${sel.tableId}${sel.name ? ` · ${sel.name}` : ""}`
+                  : `${sel.kind === "barbill" ? "🧾" : "🍸"} ${sel.coverName || sel.coverRef}`}
               </div>
               {sel.billNumber && (
                 <div style={{ fontSize: 12, fontWeight: 900, color: "#000", marginTop: 4 }}>🧾 Bill {sel.billNumber}</div>
               )}
               <div style={{ fontSize: 12, fontWeight: 700, color: "#6B6B6B", marginTop: 4 }}>
-                ₹{(sel.kind === "cover" ? sel.amount : sel.amountPaid).toLocaleString("en-IN")} · currently {rowModeLabel(sel)}
+                ₹{rowAmount(sel).toLocaleString("en-IN")} · currently {rowModeLabel(sel)}
                 {sel.night < tonight ? " · LAST NIGHT" : " · TONIGHT"}
               </div>
             </div>
@@ -331,7 +354,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
         {step === "approve" && sel && newMethod && (
           <>
             <div style={{ padding: "12px 14px", borderRadius: 10, background: "#FFF7CC", border: "2px solid #000", marginBottom: 12, fontSize: 12, fontWeight: 800, color: "#000" }}>
-              Relabel ₹{(sel.kind === "cover" ? sel.amount : sel.amountPaid).toLocaleString("en-IN")}: {rowModeLabel(sel)} → {newMethod.toUpperCase()}
+              Relabel ₹{rowAmount(sel).toLocaleString("en-IN")}: {rowModeLabel(sel)} → {newMethod.toUpperCase()}
             </div>
             <div style={{ fontSize: 12, fontWeight: 700, color: "#6B6B6B", marginBottom: 8 }}>
               {busy && !otpId ? "Sending WhatsApp code to the managers…"

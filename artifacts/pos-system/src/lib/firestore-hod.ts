@@ -510,9 +510,15 @@ export interface HodTableReservation {
    *  Captain card shows a red "REPRINT REQUIRED" banner while this is true. */
   billStale?: boolean;
   /** D1/D2 — Manager-PIN-approved discount or service-charge waivers, append-only.
-   *  Each entry = one over-threshold approval at Mark-Paid time. */
+   *  Each entry = one over-threshold approval at Mark-Paid time.
+   *  🆕 2026-07-22 (owner: "SC audit — all toggles must be logged") — SC toggle
+   *  events land here too, stamped LIVE at the bill screen (not just at settle):
+   *  sc-toggle-off / sc-toggle-on (waive switch) and sc-reduce / sc-restore
+   *  (10%→5% pills). valueBefore/valueAfter are the SC ₹ at that moment. */
   discountOverrideLog?: Array<{
-    at: string; by: string; kind: "high-discount" | "sc-waiver" | "walkin-discount";
+    at: string; by: string;
+    kind: "high-discount" | "sc-waiver" | "walkin-discount"
+      | "sc-toggle-off" | "sc-toggle-on" | "sc-reduce" | "sc-restore";
     valueBefore: number; valueAfter: number; tabTotal: number; reason: string;
   }>;
   /** V1 — Append-only log of items voided AFTER a KOT was already activated/served.
@@ -3503,6 +3509,28 @@ export async function stampBillRequestedAt(docId: string): Promise<void> {
   }
 }
 
+/** 🆕 2026-07-22 (owner: "Service Charges audit — who toggles SC off or switches
+ *  10→5%, all must be logged") — append ONE SC toggle event to the reservation's
+ *  discountOverrideLog the moment the captain flips the switch/pill on the bill
+ *  screen (Manager PIN is taken by the caller BEFORE this fires). Fail-open:
+ *  a logging hiccup must never block billing — but it is console-visible. */
+export async function appendScAuditEntry(
+  docId: string,
+  entry: {
+    by: string;
+    kind: "sc-toggle-off" | "sc-toggle-on" | "sc-reduce" | "sc-restore";
+    valueBefore: number; valueAfter: number; tabTotal: number; reason: string;
+  },
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, TABLE_RES_COL, docId), {
+      discountOverrideLog: arrayUnion({ at: new Date().toISOString(), ...entry }),
+    });
+  } catch (e) {
+    console.warn("[appendScAuditEntry] fail-open", e);
+  }
+}
+
 export async function markTablePaid(
   docId: string,
   payment: {
@@ -4306,6 +4334,8 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
   /** 🆕 2026-07-03 — the captain who PUNCHED the round (stamped on the posKOTs
    *  doc since 2026-07-02); absent on older rows → fall back to `staff`. */
   punchedBy?: string;
+  /** 🆕 2026-07-22 — floor label from the posKOTs doc (Audit floor filter). */
+  floorLabel?: string;
 }>> {
   const q = query(
     collection(db, "posKOTs"),
@@ -4317,7 +4347,7 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
     id: string; tableId: string; customerName?: string; staff: string;
     roundNum: number; itemCount: number; roundTotal: number; time: string;
     destinations: string[]; createdAt: number; isDuplicate: boolean;
-    items: HodOrderItem[]; punchedBy?: string;
+    items: HodOrderItem[]; punchedBy?: string; floorLabel?: string;
   }> = [];
   snap.forEach((d) => {
     const data = d.data() as Record<string, unknown>;
@@ -4347,6 +4377,7 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
       isDuplicate: Boolean(data.isDuplicate),
       items,
       punchedBy: data.punchedBy ? String(data.punchedBy) : undefined,
+      floorLabel: data.floorLabel ? String(data.floorLabel) : undefined,
     });
   });
   return rows;
@@ -4383,6 +4414,9 @@ export interface RangeKotRow {
   roundTotal: number; items: RangePrintItem[];
   /** 🆕 2026-07-03 — who PUNCHED the round (blank on rows older than 2026-07-02). */
   punchedBy: string;
+  /** 🆕 2026-07-22 — floor label stamped on the posKOTs doc (drives the Audit
+   *  floor filter; "" on rows that never carried one). */
+  floorLabel: string;
 }
 function mapPrintItems(raw: unknown): RangePrintItem[] {
   const arr = Array.isArray(raw) ? raw as Array<Record<string, unknown>> : [];
@@ -4447,6 +4481,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           destinations: Array.isArray(data.destinations) ? (data.destinations as string[]) : [],
           isDuplicate: Boolean(data.isDuplicate), items,
           punchedBy: data.punchedBy ? String(data.punchedBy) : "",
+          floorLabel: data.floorLabel ? String(data.floorLabel) : "",
         });
       }
     });
@@ -8820,7 +8855,35 @@ export interface FixableTableRow {
   billNumber?: string;
 }
 
-export type FixablePayRow = FixableCoverTxRow | FixableTableRow;
+/** 🆕 2026-07-22 — BAR CASH & CARRY round bill (owner request). A walk-in
+ *  round collect writes THREE records: the `${method}_topup` tx on the cover,
+ *  (sometimes) the cover doc's first-writer paymentMode/tenders, and the
+ *  posKOTs bill doc whose tenders feed the GST payment-mode columns. When we
+ *  can pair a round-bill log entry (its own invoice serial) with the topup tx
+ *  that collected it (same ₹, minutes apart), we show ONE "barbill" row whose
+ *  fix updates ALL of those places atomically — instead of a bare cover-tx
+ *  row that would leave the GST columns wrong. Prepaid-wallet rounds have no
+ *  fresh money and are NOT fixable. */
+export interface FixableBarBillRow {
+  kind: "barbill";
+  coverId: string;
+  coverRef: string;
+  coverName: string;
+  coverPhone: string;
+  night: string;
+  /** The per-round GST invoice serial (posKOTs billNumber). */
+  billNumber: string;
+  /** walletBillPrintLog entry timestamp (ISO). */
+  entryAt: string;
+  amount: number;
+  /** The matched topup tx inside cover.transactions[]. */
+  txTimestamp: string;
+  txType: string;
+  staff: string;
+  split?: { cash?: number; upi?: number; card?: number };
+}
+
+export type FixablePayRow = FixableCoverTxRow | FixableTableRow | FixableBarBillRow;
 
 const FIXABLE_TX_RE = /^(cash|upi|card|split)_topup$/;
 
@@ -8852,13 +8915,14 @@ export async function fetchFixablePayments(nights: string[]): Promise<{ rows: Fi
     } catch { failedSources++; cvSnap = null; }
     cvSnap?.forEach((d) => {
       const cv = d.data() as HodCover & { date?: string };
+      const txRows: FixableCoverTxRow[] = [];
       for (const tx of cv.transactions || []) {
         const t = String(tx.type || "");
         if (!FIXABLE_TX_RE.test(t)) continue; // skips online_topup + redemptions
         const amt = Number(tx.amount) || 0;
         if (amt <= 0) continue;
         const cvInv = String((cv as { invoiceNumber?: string }).invoiceNumber || "");
-        rows.push({
+        txRows.push({
           kind: "cover", coverId: d.id,
           coverRef: cv.ref || d.id, coverName: cv.name || "", coverPhone: cv.phone || "",
           night, txTimestamp: String(tx.timestamp || ""), txType: t,
@@ -8867,6 +8931,45 @@ export async function fetchFixablePayments(nights: string[]): Promise<{ rows: Fi
           ...(cvInv ? { billNumber: cvInv } : {}),
         });
       }
+      // 🆕 2026-07-22 — pair CASH & CARRY round-bill log entries with the topup
+      // tx that collected them (same ₹ ±1, within 15 min, closest wins). A
+      // matched pair becomes ONE "barbill" row whose fix also updates the
+      // posKOTs invoice (GST payment columns); the raw tx row is replaced so
+      // the same money never shows twice. Unmatched entries = prepaid-wallet
+      // rounds (no fresh money) → not fixable; unmatched txs stay as plain
+      // cover recharge rows (old behavior).
+      const log = Array.isArray((cv as { walletBillPrintLog?: unknown[] }).walletBillPrintLog)
+        ? ((cv as { walletBillPrintLog?: unknown[] }).walletBillPrintLog as Array<Record<string, unknown>>)
+        : [];
+      const consumed = new Set<number>();
+      const barRows: FixableBarBillRow[] = [];
+      for (const en of log) {
+        if (en.roundBill !== true || en.isDuplicate === true) continue;
+        const inv = String(en.invoiceNumber || "");
+        if (!inv) continue;
+        const total = Number(en.total) || 0;
+        if (total <= 0) continue;
+        const atMs = Date.parse(String(en.at || ""));
+        if (!Number.isFinite(atMs)) continue;
+        let best = -1, bestDt = Infinity;
+        txRows.forEach((r, i) => {
+          if (consumed.has(i)) return;
+          if (Math.abs(r.amount - total) > 1) return;
+          const dt = Math.abs(Date.parse(r.txTimestamp) - atMs);
+          if (Number.isFinite(dt) && dt <= 15 * 60_000 && dt < bestDt) { best = i; bestDt = dt; }
+        });
+        if (best < 0) continue;
+        consumed.add(best);
+        const r = txRows[best];
+        barRows.push({
+          kind: "barbill", coverId: d.id,
+          coverRef: r.coverRef, coverName: r.coverName, coverPhone: r.coverPhone,
+          night, billNumber: inv, entryAt: String(en.at || ""), amount: total,
+          txTimestamp: r.txTimestamp, txType: r.txType, staff: r.staff,
+          ...(r.split ? { split: r.split } : {}),
+        });
+      }
+      rows.push(...txRows.filter((_, i) => !consumed.has(i)), ...barRows);
     });
     // ── settled table bills: live + released archive ──
     for (const col of [TABLE_RES_COL, TABLE_HISTORY_COL] as const) {
@@ -8901,10 +9004,10 @@ export async function fetchFixablePayments(nights: string[]): Promise<{ rows: Fi
   if (okSources === 0 && failedSources > 0) {
     throw new Error("Couldn't load settled payments.");
   }
-  // Latest first — cover txs by their tx time, tables by paidAt.
+  // Latest first — cover/bar txs by their tx time, tables by paidAt.
   rows.sort((a, b) => {
-    const ta = a.kind === "cover" ? a.txTimestamp : a.paidAt;
-    const tb = b.kind === "cover" ? b.txTimestamp : b.paidAt;
+    const ta = a.kind === "table" ? a.paidAt : a.txTimestamp;
+    const tb = b.kind === "table" ? b.paidAt : b.txTimestamp;
     return tb.localeCompare(ta);
   });
   return { rows, partial: failedSources > 0 };
@@ -8980,5 +9083,103 @@ export async function fixTablePaymentMode(opts: {
       paymentModeFixedBy: by,
       paymentModeFixedAt: new Date().toISOString(),
     });
+  });
+}
+
+/** 🆕 2026-07-22 — relabel a BAR CASH & CARRY round bill's payment method.
+ *  Amount untouched. One atomic transaction updates every place the wrong
+ *  method landed:
+ *    1. the matched `${method}_topup` tx in cover.transactions[] (Sales
+ *       Report tender split / door-cash reconciliation),
+ *    2. the cover doc's first-writer paymentMode + tenders — ONLY when they
+ *       describe this round's money (tenders sum == this round ±₹1),
+ *    3. every posKOTs bill doc carrying this round's invoice serial — the
+ *       GST report's payment-mode columns read tenders/paymentMethod from
+ *       here (reprints/duplicates share the serial, so all copies are
+ *       restamped identically).
+ *  The posKOTs docs are located by query OUTSIDE the txn (queries aren't
+ *  allowed inside), then re-read INSIDE it so the update set is race-safe.
+ *  Missing posKOTs docs (legacy rounds) are tolerated — the cover-side fix
+ *  still applies. Caller handles the posAuditLog row + night-cache
+ *  invalidation like the other fixers. */
+export async function fixBarRoundPaymentMode(opts: {
+  coverId: string; billNumber: string; txTimestamp: string; txType: string;
+  newMethod: FixablePayMethod; by: string;
+}): Promise<void> {
+  const { coverId, billNumber, txTimestamp, txType, newMethod, by } = opts;
+  if (!FIXABLE_TX_RE.test(txType)) throw new Error("This transaction's method can't be changed here.");
+  const newType = `${newMethod}_topup`;
+  if (newType === txType) throw new Error("That's already the recorded method.");
+  if (!billNumber) throw new Error("This round has no invoice serial — fix it as a plain recharge instead.");
+
+  // Locate the round's posKOTs invoice docs (original + any duplicates share
+  // the serial). Two equality filters — no composite index needed.
+  const kotSnap = await getDocs(query(
+    collection(db, "posKOTs"),
+    where("kind", "==", "bill"),
+    where("billNumber", "==", billNumber),
+  ));
+  const kotRefs = kotSnap.docs.map((d) => d.ref);
+
+  const ref = doc(db, COVERS_COL, coverId);
+  const nowIso = new Date().toISOString();
+  const oldLabel = txType === "split_topup" ? "Split" : FIX_METHOD_LABEL[txType.replace("_topup", "") as FixablePayMethod] || txType;
+  await runTransaction(db, async (txn) => {
+    // ALL reads first (Firestore txn rule), then writes.
+    const snap = await txn.get(ref);
+    if (!snap.exists()) throw new Error("Wallet not found — it may have been removed.");
+    const kotSnaps = [];
+    for (const kref of kotRefs) kotSnaps.push(await txn.get(kref));
+
+    const cv = snap.data() as HodCover & { paymentMode?: string; tenders?: Array<{ method?: string; amount?: number }> };
+    const txs = Array.isArray(cv.transactions) ? [...cv.transactions] : [];
+    const idx = txs.findIndex((t) => String(t.timestamp || "") === txTimestamp && String(t.type || "") === txType);
+    if (idx < 0) throw new Error("Transaction not found — it may already have been fixed. Re-open the tool to refresh.");
+    const old = txs[idx] as HodTransaction & {
+      split?: { cash?: number; upi?: number; card?: number };
+      fixedFrom?: string; fixedBy?: string; fixedAt?: string;
+    };
+    const amt = Number(old.amount) || 0;
+    const { split: _dropSplit, ...rest } = old;
+    txs[idx] = {
+      ...rest,
+      type: newType,
+      note: `${FIX_METHOD_LABEL[newMethod]} recharge (payment mode fixed from ${oldLabel} by ${by})`,
+      fixedFrom: old.fixedFrom || txType,
+      fixedBy: by,
+      fixedAt: nowIso,
+    } as HodTransaction;
+    const upd: Record<string, unknown> = { transactions: txs };
+    // Cover doc-level paymentMode/tenders were first-writer-stamped by this
+    // round's print when the cover had none yet. Restamp them ONLY when they
+    // clearly describe THIS round's money — never rewrite a different round's
+    // (or an online recharge's) record.
+    const docTenders = Array.isArray(cv.tenders) ? cv.tenders : [];
+    const tSum = docTenders.reduce((s, t) => s + (Number(t?.amount) || 0), 0);
+    if (docTenders.length > 0 && Math.abs(tSum - amt) <= 1 && (cv.paymentMode || "") !== "online") {
+      upd.tenders = [{ method: newMethod, amount: amt }];
+      upd.paymentMode = newMethod;
+      upd.paymentModeFixedFrom = (cv as { paymentModeFixedFrom?: string }).paymentModeFixedFrom || String(cv.paymentMode || oldLabel);
+      upd.paymentModeFixedBy = by;
+      upd.paymentModeFixedAt = nowIso;
+    }
+    txn.update(ref, upd);
+    // Restamp every posKOTs copy of this invoice — the GST engine reads its
+    // payment columns from here. Preserve each doc's own tender total.
+    for (const ks of kotSnaps) {
+      if (!ks.exists()) continue;
+      const kd = ks.data() as Record<string, unknown>;
+      const kTenders = Array.isArray(kd.tenders) ? (kd.tenders as Array<{ amount?: number }>) : [];
+      const kSum = kTenders.reduce((s, t) => s + (Number(t?.amount) || 0), 0);
+      const kAmt = kSum > 0 ? kSum
+        : Number((kd.amounts as { total?: number } | undefined)?.total) || amt;
+      txn.update(ks.ref, {
+        tenders: [{ method: newMethod, amount: kAmt }],
+        paymentMethod: newMethod,
+        paymentModeFixedFrom: (kd.paymentModeFixedFrom as string) || String(kd.paymentMethod || oldLabel),
+        paymentModeFixedBy: by,
+        paymentModeFixedAt: nowIso,
+      });
+    }
   });
 }
