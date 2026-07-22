@@ -3,7 +3,7 @@ import { Link } from "wouter";
 import { ArrowLeft, RefreshCw, Download } from "lucide-react";
 import {
   getRecentBillPrints, getRecentKotPrints, getBillKotPrintsByRange,
-  isHodItemGstExempt,
+  isHodItemGstExempt, isHodItemTobacco,
   type BillAuditRow, type HodOrderItem,
 } from "@/lib/firestore-hod";
 import { getOperationalNightStr } from "@/lib/utils-pos";
@@ -56,7 +56,10 @@ type AuditEvent =
       removed: Array<{ n: string; qty: number; p: number }>; valueRemoved: number;
       customerName?: string };
 
-type Filter = "tonight" | "duplicates" | "voids" | "overrides" | "kots" | "bills" | "silent-edits";
+// 🆕 2026-07-22 (owner): Audit tab bar simplified to exactly five views —
+// KOTs / Bills / Void Items / Void Bills / Duplicate Bills — each with its own
+// summary box (count + ₹) and a shared date+time range picker.
+type Filter = "kots" | "bills" | "void-items" | "void-bills" | "duplicates";
 
 /** Everything about one audit row that should be searchable: ref, table,
  *  customer, phone, staff, AND item names (so "sex on the beach" finds the
@@ -83,7 +86,7 @@ function auditSearchText(ev: AuditEvent): string {
 export default function AuditPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<Filter>("tonight");
+  const [filter, setFilter] = useState<Filter>("kots");
   const [error, setError] = useState("");
   const [detail, setDetail] = useState<AuditEvent | null>(null);
   const [search, setSearch] = useState("");
@@ -93,11 +96,21 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   const [dlFrom, setDlFrom] = useState(todayNight);
   const [dlTo, setDlTo] = useState(todayNight);
   const [downloading, setDownloading] = useState(false);
-  // Past-bill loader — fills extraEvents (shown when search is active, no time gate)
+  // Past-bill loader — fills extraEvents (shown when search is active, no time gate).
+  // 🆕 2026-07-22 (owner): the two separate date-range boxes are merged into ONE —
+  // dlFrom/dlTo now drive BOTH Download CSV and Load Bills.
   const [extraEvents, setExtraEvents] = useState<AuditEvent[]>([]);
-  const [pastFrom, setPastFrom] = useState("");
-  const [pastTo, setPastTo] = useState("");
   const [pastLoading, setPastLoading] = useState(false);
+  // 📊 Summary (all five tabs) — category pill (KOTs/Bills) + custom date+time
+  // window (IST) with SEPARATE date and time inputs (owner: time range too).
+  const [kotCat, setKotCat] = useState<"all" | "food" | "liquor" | "nab">("all");
+  const [rngFromDate, setRngFromDate] = useState("");
+  const [rngFromTime, setRngFromTime] = useState("");
+  const [rngToDate, setRngToDate] = useState("");
+  const [rngToTime, setRngToTime] = useState("");
+  const [rangeEvents, setRangeEvents] = useState<AuditEvent[] | null>(null); // null = live tonight
+  const [rangeLabel, setRangeLabel] = useState("");
+  const [rangeLoading, setRangeLoading] = useState(false);
 
   const load = async () => {
     setLoading(true); setError("");
@@ -195,11 +208,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   useEffect(() => { load(); }, []);
 
   const loadPast = async () => {
-    if (!pastFrom) { alert("Pick a From date first."); return; }
+    if (!dlFrom) { alert("Pick a From date first."); return; }
     setPastLoading(true);
     try {
-      const start = nightStartMsOf(pastFrom);
-      const end = nightStartMsOf(pastTo || pastFrom) + 86_400_000 - 1;
+      const start = nightStartMsOf(dlFrom);
+      const end = nightStartMsOf(dlTo || dlFrom) + 86_400_000 - 1;
       const { bills } = await getBillKotPrintsByRange(start, end);
       const money = (n: number) => Math.round(n * 100) / 100;
       // 🛡 2026-07-09 — posKOTs may contain TWO entries for the same bill when
@@ -272,61 +285,178 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   const isRealBill = (ev: AuditEvent) =>
     ev.kind === "bill" && !isNcBillPm((ev.row as { paymentMethod?: string }).paymentMethod || "");
 
-  const isTonight = (ev: AuditEvent) => new Date(ev.at).getTime() >= nightStart;
   const q = search.trim().toLowerCase();
+
+  // ── 📊 Item category split (Food / Liquor / NAB) ───────────────────────────
+  // Alcohol inference matches the GST CSV (gst-engine): drinks default to
+  // alcoholic unless alc === false. NAB = non-alcoholic drinks AND smokes
+  // (cigarettes/hookah — owner 2026-07-22: "smoke and non alcohol drinks goes
+  // to NAB"). Smokes are stored t:"drink", alc:false, so they land in NAB via
+  // the alc flag; the tobacco name check catches legacy rows missing the flag.
+  const itemCatOf = (it: HodOrderItem): "food" | "liquor" | "nab" => {
+    if (it.t === "food") return "food";
+    if (it.alc === false || isHodItemTobacco(it)) return "nab";
+    return "liquor"; // drinks default alcoholic (same as GST engine)
+  };
+
+  // ── Tab predicates (the five views) ────────────────────────────────────────
+  const isVoidItems = (ev: AuditEvent) => ev.kind === "void" && ev.voidKind !== "bill-void";
+  const isVoidBills = (ev: AuditEvent) => ev.kind === "void" && ev.voidKind === "bill-void";
+  const isDupBill = (ev: AuditEvent) =>
+    (ev.kind === "bill" && !isNcBillPm(ev.row.paymentMethod || "") && ev.row.isDuplicate) ||
+    (ev.kind === "kot" && ev.isDuplicate);
+  const tabMatch = (ev: AuditEvent): boolean => {
+    if (filter === "kots") return ev.kind === "kot";
+    if (filter === "bills") return isRealBill(ev);
+    if (filter === "void-items") return isVoidItems(ev);
+    if (filter === "void-bills") return isVoidBills(ev);
+    return isDupBill(ev); // duplicates
+  };
+
+  // Events feeding all tabs: live tonight by default, or the custom date+time
+  // window pulled from the permanent cloud logs on Apply.
+  const baseEvents = useMemo<AuditEvent[]>(
+    () => rangeEvents ?? events.filter((e) => new Date(e.at).getTime() >= nightStart),
+    [rangeEvents, events, nightStart],
+  );
+
+  // Per-tab summary — count + ₹ for the active window. Duplicates (reprints)
+  // are excluded from KOT/Bill sums so nothing counts twice. For KOTs/Bills a
+  // mixed docket counts once per category it touches; the ₹ split is exact
+  // per-item, so Food + Liquor + NAB always add up to the total.
+  const summary = useMemo(() => {
+    const s = {
+      count: 0, amount: 0,
+      food: { count: 0, amount: 0 }, liquor: { count: 0, amount: 0 }, nab: { count: 0, amount: 0 },
+    };
+    for (const ev of baseEvents) {
+      if (filter === "kots") {
+        if (ev.kind !== "kot" || ev.isDuplicate) continue;
+        s.count += 1;
+        const touched = new Set<"food" | "liquor" | "nab">();
+        for (const it of ev.items || []) {
+          const cat = itemCatOf(it);
+          const val = (it.p || 0) * (it.qty || 0);
+          s.amount += val; s[cat].amount += val; touched.add(cat);
+        }
+        touched.forEach((c) => { s[c].count += 1; });
+      } else if (filter === "bills") {
+        if (!isRealBill(ev) || ev.kind !== "bill" || ev.row.isDuplicate) continue;
+        s.count += 1;
+        s.amount += ev.row.total || 0;
+        const touched = new Set<"food" | "liquor" | "nab">();
+        for (const it of ev.row.items || []) {
+          const cat = itemCatOf(it);
+          const val = (it.p || 0) * (it.qty || 0);
+          s[cat].amount += val; touched.add(cat);
+        }
+        touched.forEach((c) => { s[c].count += 1; });
+      } else if (filter === "void-items") {
+        if (!isVoidItems(ev) || ev.kind !== "void") continue;
+        s.count += 1; s.amount += ev.valueLost || 0;
+      } else if (filter === "void-bills") {
+        if (!isVoidBills(ev) || ev.kind !== "void") continue;
+        s.count += 1; s.amount += ev.valueLost || 0;
+      } else { // duplicates
+        if (!isDupBill(ev)) continue;
+        s.count += 1;
+        s.amount += ev.kind === "bill" ? (ev.row.total || 0) : ev.kind === "kot" ? (ev.roundTotal || 0) : 0;
+      }
+    }
+    return s;
+  }, [baseEvents, filter]);
+
+  const matchesCat = (ev: AuditEvent) => {
+    if (kotCat === "all" || (filter !== "kots" && filter !== "bills")) return true;
+    const items: HodOrderItem[] = ev.kind === "kot" ? ev.items || [] : ev.kind === "bill" ? ev.row.items || [] : [];
+    return items.some((it) => itemCatOf(it) === kotCat);
+  };
+
+  // IST helpers — date+time inputs are IST wall-clock regardless of device tz.
+  const istDateStr = (ms: number) => new Date(ms + 5.5 * 3600_000).toISOString().slice(0, 10);
+  const istTimeStr = (ms: number) => new Date(ms + 5.5 * 3600_000).toISOString().slice(11, 16);
+  const istParse = (dateS: string, timeS: string) =>
+    dateS ? Date.parse(`${dateS}T${timeS || "00:00"}:00.000Z`) - 5.5 * 3600_000 : NaN;
+
+  const applyRange = async () => {
+    const startMs = istParse(rngFromDate || istDateStr(nightStart), rngFromTime || istTimeStr(nightStart));
+    const endMs = istParse(rngToDate || istDateStr(Date.now()), rngToTime || istTimeStr(Date.now()));
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      alert("Pick a valid From/To — To must be after From."); return;
+    }
+    if (endMs - startMs > 45 * 86_400_000) { alert("Range too big — pick 45 days or less."); return; }
+    setRangeLoading(true);
+    try {
+      const [{ bills, kots }, voidEvents] = await Promise.all([
+        getBillKotPrintsByRange(startMs, endMs),
+        fetchVoidEventsByRange(startMs, endMs),
+      ]);
+      const money = (n: number) => Math.round(n * 100) / 100;
+      const rows: AuditEvent[] = [];
+      for (const [i, k] of kots.entries()) {
+        rows.push({
+          kind: "kot", at: k.at, id: `range-${i}-${k.at}`,
+          tableId: k.tableId, staff: k.staff, roundNum: k.roundNum,
+          itemCount: (k.items || []).reduce((s2, it) => s2 + (it.qty || 0), 0),
+          roundTotal: k.roundTotal, destinations: k.destinations,
+          isDuplicate: k.isDuplicate, customerName: k.customerName,
+          items: k.items as HodOrderItem[], punchedBy: k.punchedBy,
+        });
+      }
+      for (const b of bills) {
+        rows.push({
+          kind: "bill", at: b.at, tenders: b.tenders,
+          row: {
+            at: b.at, source: "table" as const, docId: b.billNumber,
+            ref: b.tableId, customerName: b.customerName,
+            by: b.staff, total: money(b.total), itemCount: b.items.length,
+            isDuplicate: b.isDuplicate, billNumber: b.billNumber,
+            invoiceNumber: b.billNumber, printIndex: 1,
+            items: b.items as HodOrderItem[],
+            subtotal: money(b.subtotal), discount: money(b.discount),
+            serviceCharge: money(b.serviceCharge),
+            tax: money((b.cgst || 0) + (b.sgst || 0)),
+            captain: b.staff, paymentMethod: b.paymentMethod,
+          },
+        });
+      }
+      rows.push(...voidEvents.filter((v) => {
+        const t = new Date(v.at).getTime();
+        return t >= startMs && t <= endMs;
+      }));
+      setRangeEvents(rows);
+      const lbl = (ms: number) => new Date(ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true });
+      setRangeLabel(`${lbl(startMs)} → ${lbl(endMs)}`);
+    } catch (e: any) {
+      alert("Could not load that range: " + (e?.message || String(e)));
+    }
+    setRangeLoading(false);
+  };
+
   const filtered = useMemo(() => {
-    const tonightFiltered = events.filter((ev) => {
-      if (new Date(ev.at).getTime() < nightStart) return false;
-      let tabOk: boolean;
-      // NC comp / owner / ladies / waived bills are invisible in all tabs —
-      // they live in the NC Register, not the Audit bill feed.
-      if (ev.kind === "bill" && isNcBillPm((ev.row as { paymentMethod?: string }).paymentMethod || "")) return false;
-      if (filter === "tonight") tabOk = true;
-      else if (filter === "duplicates") tabOk = (ev.kind === "bill" && !isNcBillPm(ev.row.paymentMethod) && ev.row.isDuplicate) || (ev.kind === "kot" && ev.isDuplicate);
-      else if (filter === "voids") tabOk = ev.kind === "void";
-      else if (filter === "overrides") tabOk = ev.kind === "override";
-      else if (filter === "kots") tabOk = ev.kind === "kot";
-      else if (filter === "bills") tabOk = isRealBill(ev);
-      else if (filter === "silent-edits") tabOk = ev.kind === "silent-edit";
-      else tabOk = true;
-      if (!tabOk) return false;
-      if (q && !auditSearchText(ev).includes(q)) return false;
-      return true;
-    });
-    // Past-loaded bills: shown alongside tonight's live feed so any bill from
-    // any date can be found without downloading a CSV. IMPORTANT: exclude any
-    // extraEvent whose timestamp falls inside tonight's window — those bills
-    // are already captured by the live feed (tonightFiltered) and showing them
-    // again creates duplicates for users who loaded a date range that includes
-    // today (e.g. the posKOTs initial-print entry + NC comp receipt posKOT
-    // both appear in extraEvents but are already in tonightFiltered via the
-    // tableReservations billPrintLog path).
-    const extraFiltered = extraEvents.length > 0
+    const main = baseEvents.filter((ev) =>
+      tabMatch(ev) && matchesCat(ev) && (!q || auditSearchText(ev).includes(q)));
+    // Past-loaded bills (📋 Load Bills): shown alongside the live feed on the
+    // Bills/Duplicates tabs so any bill number from any date can be found
+    // without downloading a CSV. Skipped in custom-range mode (the range fetch
+    // already covers its own window) and inside tonight's window (already live).
+    const extraFiltered = !rangeEvents && extraEvents.length > 0 && (filter === "bills" || filter === "duplicates")
       ? extraEvents.filter((ev) => {
-          // Drop anything inside tonight's window — live feed already has it.
           if (new Date(ev.at).getTime() >= nightStart) return false;
-          // Apply the same tab filters as tonightFiltered so past-loaded bills
-          // respect the Bills / Duplicates tab (NC comp, owner, etc. excluded).
-          if (filter === "bills" && !isRealBill(ev)) return false;
-          if (filter === "duplicates") {
-            const pm = ev.kind === "bill" ? (ev.row as { paymentMethod?: string }).paymentMethod || "" : "";
-            if (!(ev.kind === "bill" && !isNcBillPm(pm) && ev.row.isDuplicate)) return false;
-          }
-          return !q || auditSearchText(ev).includes(q);
+          if (filter === "bills" && !(isRealBill(ev))) return false;
+          if (filter === "duplicates" && !isDupBill(ev)) return false;
+          return matchesCat(ev) && (!q || auditSearchText(ev).includes(q));
         })
       : [];
-    return [...tonightFiltered, ...extraFiltered].sort((a, b) => (a.at < b.at ? 1 : -1));
-  }, [events, extraEvents, filter, nightStart, q]);
+    return [...main, ...extraFiltered].sort((a, b) => (a.at < b.at ? 1 : -1));
+  }, [baseEvents, extraEvents, rangeEvents, filter, nightStart, q, kotCat]);
 
-  const tonightEvents = events.filter(isTonight);
   const counts = {
-    tonight: tonightEvents.length,
-    duplicates: tonightEvents.filter((e) => (e.kind === "bill" && !isNcBillPm(e.row.paymentMethod) && e.row.isDuplicate) || (e.kind === "kot" && e.isDuplicate)).length,
-    voids: tonightEvents.filter((e) => e.kind === "void").length,
-    overrides: tonightEvents.filter((e) => e.kind === "override").length,
-    kots: tonightEvents.filter((e) => e.kind === "kot").length,
-    bills: tonightEvents.filter(isRealBill).length,
-    silentEdits: tonightEvents.filter((e) => e.kind === "silent-edit").length,
+    kots: baseEvents.filter((e) => e.kind === "kot").length,
+    bills: baseEvents.filter(isRealBill).length,
+    voidItems: baseEvents.filter(isVoidItems).length,
+    voidBills: baseEvents.filter(isVoidBills).length,
+    duplicates: baseEvents.filter(isDupBill).length,
   };
   const nightLabel = new Date(nightStart).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short" });
 
@@ -663,12 +793,14 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         </button>
       </div>
 
-      {/* 📥 Download bills + KOTs for ANY date range (pulled from the permanent cloud log) */}
+      {/* 📅 ONE date range → Download CSV or Load into list (merged 2026-07-22, owner:
+          "remove one of the two date filters so it looks sorted and good") */}
       <div style={{ border: "2px solid #000", background: "#FFF", padding: 12, marginBottom: 16, boxShadow: "3px 3px 0px #000" }}>
-        <div style={{ fontSize: 14, fontWeight: 900, marginBottom: 2 }}>📥 Download Bills + KOTs (any dates)</div>
+        <div style={{ fontSize: 14, fontWeight: 900, marginBottom: 2 }}>📅 Past Bills + KOTs (any dates)</div>
         <div style={{ fontSize: 11.5, fontWeight: 600, color: "#444", marginBottom: 10 }}>
-          Every bill &amp; KOT is saved in the cloud forever. Pick the club nights you want and download them to Excel.
-          A "night" runs 7&nbsp;AM → next 7&nbsp;AM. Bigger ranges read a little more data — pick the smallest you need.
+          Every bill &amp; KOT is saved in the cloud forever. Pick the club nights, then either
+          <b> ⬇ Download CSV</b> (Excel) or <b>📋 Load Bills</b> (view in the list below, search by bill no / customer / item).
+          {extraEvents.length > 0 && <span style={{ marginLeft: 8, color: "#16a34a", fontWeight: 800 }}>✓ {extraEvents.length} past bills loaded</span>}
         </div>
         <div style={{ display: "flex", alignItems: "flex-end", gap: 10, flexWrap: "wrap" }}>
           <label style={{ fontSize: 11, fontWeight: 800 }}>From
@@ -683,28 +815,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             style={{ display: "inline-flex", alignItems: "center", gap: 6, background: downloading ? "#999" : "#000", border: "2px solid #000", color: "#fff", padding: "8px 16px", cursor: downloading ? "default" : "pointer", fontWeight: 800, boxShadow: "2px 2px 0px #000", fontSize: 13 }}>
             <Download size={14} /> {downloading ? "Preparing…" : "Download CSV"}
           </button>
-        </div>
-      </div>
-
-      {/* 📅 Load Past Bills — pull any previous night's bills into the search list */}
-      <div style={{ border: "2px solid #000", background: "#FFFBEB", padding: 12, marginBottom: 16, boxShadow: "3px 3px 0px #000" }}>
-        <div style={{ fontSize: 14, fontWeight: 900, marginBottom: 2 }}>📅 Load Past Bills (view in list, search by bill no)</div>
-        <div style={{ fontSize: 11.5, fontWeight: 600, color: "#444", marginBottom: 10 }}>
-          Pick a past night, tap Load — bills appear in the list below so you can search by bill number, customer, or item.
-          {extraEvents.length > 0 && <span style={{ marginLeft: 8, color: "#16a34a", fontWeight: 800 }}>✓ {extraEvents.length} past bills loaded</span>}
-        </div>
-        <div style={{ display: "flex", alignItems: "flex-end", gap: 10, flexWrap: "wrap" }}>
-          <label style={{ fontSize: 11, fontWeight: 800 }}>From
-            <input type="date" value={pastFrom} max={todayNight} onChange={(e) => setPastFrom(e.target.value)}
-              style={{ display: "block", marginTop: 3, border: "2px solid #000", padding: "6px 8px", fontWeight: 700, fontSize: 13, fontFamily: "inherit" }} />
-          </label>
-          <label style={{ fontSize: 11, fontWeight: 800 }}>To (optional)
-            <input type="date" value={pastTo} max={todayNight} onChange={(e) => setPastTo(e.target.value)}
-              style={{ display: "block", marginTop: 3, border: "2px solid #000", padding: "6px 8px", fontWeight: 700, fontSize: 13, fontFamily: "inherit" }} />
-          </label>
           <button onClick={loadPast} disabled={pastLoading}
             style={{ display: "inline-flex", alignItems: "center", gap: 6, background: pastLoading ? "#999" : "#F2C744", border: "2px solid #000", color: "#000", padding: "8px 16px", cursor: pastLoading ? "default" : "pointer", fontWeight: 800, boxShadow: "2px 2px 0px #000", fontSize: 13 }}>
-            {pastLoading ? "Loading…" : "Load Bills"}
+            {pastLoading ? "Loading…" : "📋 Load Bills"}
           </button>
           {extraEvents.length > 0 && (
             <button onClick={() => setExtraEvents([])}
@@ -736,16 +849,14 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         )}
       </div>
 
-      {/* Filter tab bar */}
+      {/* Filter tab bar — five views only (owner 2026-07-22) */}
       <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
         {([
-          { id: "tonight",      label: `🌙 Tonight (${counts.tonight})`,    color: "#000",    bg: "#FF90E8" },
-          { id: "voids",        label: `❌ Voids (${counts.voids})`,        color: "#fff",    bg: RED },
-          { id: "silent-edits", label: `🔇 Silent Edits (${counts.silentEdits})`, color: "#000", bg: AMBER },
-          { id: "overrides",    label: `🔒 Overrides (${counts.overrides})`,color: "#fff",    bg: PURPLE },
-          { id: "duplicates",   label: `⚠ Duplicates (${counts.duplicates})`,color: "#000",  bg: AMBER },
-          { id: "kots",         label: `🍳 KOTs (${counts.kots})`,          color: "#fff",    bg: BLUE },
-          { id: "bills",        label: `🖨 Bills (${counts.bills})`,         color: "#000",    bg: "#F2C744" },
+          { id: "kots",       label: `🍳 KOTs (${counts.kots})`,               color: "#fff", bg: BLUE },
+          { id: "bills",      label: `🖨 Bills (${counts.bills})`,              color: "#000", bg: "#F2C744" },
+          { id: "void-items", label: `❌ Void Items (${counts.voidItems})`,     color: "#fff", bg: RED },
+          { id: "void-bills", label: `🚫 Void Bills (${counts.voidBills})`,     color: "#fff", bg: "#991B1B" },
+          { id: "duplicates", label: `⚠ Duplicate Bills (${counts.duplicates})`,color: "#000", bg: AMBER },
         ] as Array<{ id: Filter; label: string; color: string; bg: string }>).map((t) => (
           <button key={t.id} onClick={() => setFilter(t.id)}
             style={{
@@ -759,6 +870,89 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             {t.label}
           </button>
         ))}
+      </div>
+
+      {/* 📊 Summary box — every tab gets count + ₹ for the active window;
+          KOTs & Bills additionally get the Food/Liquor/NAB split pills. */}
+      <div style={{ border: "2px solid #000", background: "#EFF6FF", padding: 12, marginBottom: 14, boxShadow: "3px 3px 0px #000" }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
+          <div style={{ fontSize: 14, fontWeight: 900 }}>
+            {filter === "kots" ? "🍳 KOT Summary" : filter === "bills" ? "🖨 Bill Summary"
+              : filter === "void-items" ? "❌ Void Items Summary" : filter === "void-bills" ? "🚫 Void Bills Summary"
+              : "⚠ Duplicate Bills Summary"}
+          </div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: "#444" }}>
+            {rangeEvents ? `📅 ${rangeLabel}` : "🌙 Tonight (live)"}
+            {(filter === "kots" || filter === "bills") && " · duplicate reprints excluded from totals"}
+          </div>
+        </div>
+        {(filter === "kots" || filter === "bills") ? (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            {([
+              { id: "all",    label: "ALL",       count: summary.count,        amt: summary.amount,        bg: BLUE,      fg: "#fff" },
+              { id: "food",   label: "🍔 FOOD",   count: summary.food.count,   amt: summary.food.amount,   bg: "#16a34a", fg: "#fff" },
+              { id: "liquor", label: "🍸 LIQUOR", count: summary.liquor.count, amt: summary.liquor.amount, bg: PURPLE,    fg: "#fff" },
+              { id: "nab",    label: "🥤 NAB",    count: summary.nab.count,    amt: summary.nab.amount,    bg: AMBER,     fg: "#000" },
+            ] as Array<{ id: typeof kotCat; label: string; count: number; amt: number; bg: string; fg: string }>).map((p) => (
+              <button key={p.id} onClick={() => setKotCat(p.id)}
+                style={{
+                  padding: "8px 14px", cursor: "pointer", border: "2px solid #000", textAlign: "left",
+                  background: kotCat === p.id ? p.bg : "#fff", color: kotCat === p.id ? p.fg : "#000",
+                  boxShadow: kotCat === p.id ? "3px 3px 0px #000" : "2px 2px 0px rgba(0,0,0,.35)",
+                  transform: kotCat === p.id ? "translate(-1px,-1px)" : "none",
+                }}>
+                <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: .5 }}>{p.label}</div>
+                <div style={{ fontSize: 15, fontWeight: 900, fontFamily: "monospace" }}>
+                  {p.count} {filter === "kots" ? "KOT" : "Bill"}{p.count === 1 ? "" : "s"} · ₹{Math.round(p.amt).toLocaleString("en-IN")}
+                </div>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            <div style={{ padding: "8px 14px", border: "2px solid #000", background: "#fff" }}>
+              <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: .5 }}>
+                {filter === "void-items" ? "VOIDED ITEM ENTRIES" : filter === "void-bills" ? "VOIDED BILLS" : "DUPLICATE PRINTS"}
+              </div>
+              <div style={{ fontSize: 15, fontWeight: 900, fontFamily: "monospace" }}>
+                {summary.count} · ₹{Math.round(summary.amount).toLocaleString("en-IN")}
+              </div>
+            </div>
+          </div>
+        )}
+        <div style={{ display: "flex", alignItems: "flex-end", gap: 10, flexWrap: "wrap" }}>
+          <label style={{ fontSize: 11, fontWeight: 800 }}>From date
+            <input type="date" value={rngFromDate || istDateStr(nightStart)} onChange={(e) => setRngFromDate(e.target.value)}
+              style={{ display: "block", marginTop: 3, border: "2px solid #000", padding: "6px 8px", fontWeight: 700, fontSize: 12.5, fontFamily: "inherit" }} />
+          </label>
+          <label style={{ fontSize: 11, fontWeight: 800 }}>From time (IST)
+            <input type="time" value={rngFromTime || istTimeStr(nightStart)} onChange={(e) => setRngFromTime(e.target.value)}
+              style={{ display: "block", marginTop: 3, border: "2px solid #000", padding: "6px 8px", fontWeight: 700, fontSize: 12.5, fontFamily: "inherit" }} />
+          </label>
+          <label style={{ fontSize: 11, fontWeight: 800 }}>To date
+            <input type="date" value={rngToDate || istDateStr(Date.now())} onChange={(e) => setRngToDate(e.target.value)}
+              style={{ display: "block", marginTop: 3, border: "2px solid #000", padding: "6px 8px", fontWeight: 700, fontSize: 12.5, fontFamily: "inherit" }} />
+          </label>
+          <label style={{ fontSize: 11, fontWeight: 800 }}>To time (IST)
+            <input type="time" value={rngToTime || istTimeStr(Date.now())} onChange={(e) => setRngToTime(e.target.value)}
+              style={{ display: "block", marginTop: 3, border: "2px solid #000", padding: "6px 8px", fontWeight: 700, fontSize: 12.5, fontFamily: "inherit" }} />
+          </label>
+          <button onClick={applyRange} disabled={rangeLoading}
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, background: rangeLoading ? "#999" : "#000", border: "2px solid #000", color: "#fff", padding: "8px 16px", cursor: rangeLoading ? "default" : "pointer", fontWeight: 800, boxShadow: "2px 2px 0px #000", fontSize: 13 }}>
+            {rangeLoading ? "Loading…" : "Apply"}
+          </button>
+          {rangeEvents && (
+            <button onClick={() => { setRangeEvents(null); setRangeLabel(""); setRngFromDate(""); setRngFromTime(""); setRngToDate(""); setRngToTime(""); }}
+              style={{ padding: "8px 12px", fontSize: 12, fontWeight: 800, cursor: "pointer", background: "#fff", color: "#000", border: "2px solid #000", boxShadow: "2px 2px 0px rgba(0,0,0,.35)" }}>
+              ✕ Back to Tonight
+            </button>
+          )}
+        </div>
+        <div style={{ fontSize: 10.5, fontWeight: 600, color: "#555", marginTop: 8 }}>
+          {filter === "kots" || filter === "bills"
+            ? "NAB = non-alcoholic drinks + smokes. A mixed docket counts once in every category it touches, but the ₹ split is exact per item — Food + Liquor + NAB always add up to the ALL total. KOT amounts are item values (before SC/GST); the bill ALL total is the invoice total. Tap a pill to filter the list below."
+            : "The date + time window applies to this tab too — pick any window and tap Apply."}
+        </div>
       </div>
 
       {loading && <div style={{ textAlign: "center", padding: 40, color: "#555", fontWeight: 500 }}>Loading audit log...</div>}
@@ -1092,6 +1286,49 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
       </div>
     </div>
   );
+}
+
+/** 🆕 2026-07-22 — void events (items-void + bill-void) for ANY past window.
+ *  Voids live inside tableReservations.voidLog, keyed by operational night
+ *  `date`. We query the night keys covering the window (chunked ×10 for the
+ *  Firestore `in` limit) and let the caller trim by exact timestamp. */
+async function fetchVoidEventsByRange(startMs: number, endMs: number): Promise<AuditEvent[]> {
+  const dates: string[] = [];
+  // A night key's events can start the calendar day before (noon boundary) —
+  // walk one extra day on each side so edge events aren't missed.
+  for (let ms = startMs - 86_400_000; ms <= endMs + 86_400_000; ms += 86_400_000) {
+    dates.push(new Date(ms + 5.5 * 3600_000).toISOString().split("T")[0]);
+  }
+  const uniq = Array.from(new Set(dates));
+  const out: AuditEvent[] = [];
+  for (let i = 0; i < uniq.length; i += 10) {
+    const qy = query(collection(db, "tableReservations"), where("date", "in", uniq.slice(i, i + 10)));
+    const snap = await getDocs(qy);
+    snap.forEach((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const tableId = String(data.tableId || "");
+      const docCustomer = String(data.customerName || "");
+      const docPhone = String((data as any).phone || "");
+      const voidLog = Array.isArray(data.voidLog) ? data.voidLog as Array<Record<string, unknown>> : [];
+      for (const v of voidLog) {
+        out.push({
+          kind: "void",
+          at: String(v.at || new Date().toISOString()),
+          tableId: String(v.tableId || tableId), by: String(v.by || "unknown"),
+          roundNum: Number(v.roundNum) || 0,
+          voided: Array.isArray(v.voided) ? (v.voided as Array<{ n: string; qty: number; p: number }>) : [],
+          valueLost: Number(v.valueLost ?? v.billTotal) || 0,
+          reason: v.reason ? String(v.reason) : undefined,
+          voidKind: String(v.kind || "items-void") as "bill-void" | "items-void",
+          customerName: String(v.customerName || docCustomer),
+          customerPhone: String(v.customerPhone || docPhone),
+          notes: v.notes ? String(v.notes) : undefined,
+          billPrintCount: v.billPrintCount !== undefined ? Number(v.billPrintCount) : undefined,
+        });
+      }
+    });
+  }
+  return out;
 }
 
 async function fetchRecentReservationAuditEvents(): Promise<AuditEvent[]> {
