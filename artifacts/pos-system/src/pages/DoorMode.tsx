@@ -9383,7 +9383,9 @@ export function LiveReportsModal({ agentName, tableResByDate, selectedEventId, e
     return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}`;
   };
   const _nightBase = getOperationalNightStr();
-  const nightMin = _shiftNight(_nightBase, -3);
+  // 2026-07-23 (owner) — allow FULL history back to opening night (2026-07-01)
+  // so any past night's report can be viewed/exported; future stays +3 days.
+  const nightMin = "2026-07-01";
   const nightMax = _shiftNight(_nightBase, 3);
   // 🔴 2026-05-22 (Khushi COST FIX) — Subscribe to covers for the SELECTED
   // night. Was a parent-level full-collection subscription that broke when

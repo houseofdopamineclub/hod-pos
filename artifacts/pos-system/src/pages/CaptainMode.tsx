@@ -4426,6 +4426,25 @@ async function printSettledBillShared(r: HodTableReservation, captainName: strin
   }
 }
 
+// 🆕 2026-07-23 (owner) — "captain name on the table itself". Derives WHO is
+// handling a table from data that's already stamped on the doc: the LATEST
+// round's activatedBy (last PRINT KOT) → any round's placedBy → createdBy
+// (walk-in creator). Shows the moment a captain creates the table or fires a
+// KOT — no need to wait for the bill settle. Display-only, never feeds money.
+function handlingCaptainOf(r: HodTableReservation): string {
+  const rounds = (r.tabRounds || []) as Array<{ activatedBy?: string; placedBy?: string }>;
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    const by = (rounds[i].activatedBy || "").trim();
+    // customer self-orders can carry "customer"/"wallet" style stamps — skip those
+    if (by && !/customer|wallet|self/i.test(by)) return by;
+  }
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    const by = (rounds[i].placedBy || "").trim();
+    if (by && !/customer|wallet|self/i.test(by)) return by;
+  }
+  return String((r as { createdBy?: string }).createdBy || "").trim();
+}
+
 function TableCard({ r, captainName, playAlert, existingTables, allReservations, isPastDate, canSettle = true, canWalletScan, onSeatAnother }: {
   r: HodTableReservation; captainName: string; playAlert: (u: boolean) => void; existingTables: string[]; allReservations: HodTableReservation[]; isPastDate?: boolean;
   /** 🆕 2026-06-25 (Khushi) — when FALSE, this captain may only NOTIFY a
@@ -5558,6 +5577,19 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
               <span>🕐 {r.arrivalTime}</span>
               <span>📱 {r.phone}</span>
             </div>
+            {/* 🆕 2026-07-23 (owner) — captain handling this table, visible from
+                the moment the table is created / first KOT is fired (not only
+                after settle). Derived from round stamps + createdBy. */}
+            {(() => {
+              const cap = handlingCaptainOf(r);
+              return cap ? (
+                <div style={{ marginTop: 8 }}>
+                  <span style={{ display: "inline-block", background: "#E6F5F2", border: "2px solid #000", borderRadius: 8, padding: "4px 10px", fontSize: 14, fontWeight: 900, color: "#000", letterSpacing: 0.5, fontFamily: "'Manrope','Space Grotesk',sans-serif" }}>
+                    🧑‍✈️ CAPTAIN: {cap.toUpperCase()}
+                  </span>
+                </div>
+              ) : null;
+            })()}
             {/* 🆕 2026-06-25 (Khushi) — always-visible REFERENCE NUMBER so the
                 captain can see the booking ref on EVERY table — HOD-… (hodclub.in),
                 TBL-… (captain walk-in/in-house) or AGG-… (Swiggy/Zomato). */}
@@ -6592,6 +6624,16 @@ function BookingRow({ r, captainName, existingTables, allReservations, onClick }
           <span>👥 {r.partySize || "?"}p</span>
           <span>🕐 {r.arrivalTime || "—"}</span>
           {r.phone && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>📱 {r.phone}</span>}
+          {/* 🆕 2026-07-23 (owner) — show WHO is handling the table right on the
+              list row, from creation / first KOT (not only after settle). */}
+          {(() => {
+            const cap = handlingCaptainOf(r);
+            return cap ? (
+              <span style={{ background: "#E6F5F2", border: "1px solid #23A094", color: "#0F766E", fontWeight: 900, padding: "1px 6px", borderRadius: 4, letterSpacing: .3 }}>
+                🧑‍✈️ {cap.toUpperCase()}
+              </span>
+            ) : null;
+          })()}
         </div>
         {hasOverlap && (
           <div style={{ marginTop: 4, fontSize: 11, fontWeight: 900, color: "#FF5733", letterSpacing: .4, textTransform: "uppercase" }}>
