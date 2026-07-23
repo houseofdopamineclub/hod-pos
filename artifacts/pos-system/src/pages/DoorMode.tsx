@@ -9864,7 +9864,7 @@ export function LiveReportsModal({ agentName, tableResByDate, selectedEventId, e
             </div>
           </Tile>
           <Tile label="TOTAL AMOUNT REDEEMED" value={fmtRs(totalAmountRedeemed)} tone="#FF5733"
-            sub="Wallet spend across all covers">
+            sub="Wallet spend across all covers. NOT the same as the GST report's Prepaid column — a small daily gap is normal (open tabs / NC / cross-night). GST CSV Section 5 bridges the two per cover.">
             <div style={{ borderTop: "1.5px solid #E5E5E5", marginTop: 4, paddingTop: 8 }}>
               <div style={{ fontSize: 10, fontWeight: 900, color: "#6B6B6B", letterSpacing: 1, textTransform: "uppercase", fontFamily: NUM_FONT }}>TOTAL NOT REDEEMED</div>
               <div style={{ ...NUM_STYLE, fontSize: 22, fontWeight: 800, color: "#000", lineHeight: 1.1 }}>{fmtRs(totalAmountNotRedeemed)}</div>

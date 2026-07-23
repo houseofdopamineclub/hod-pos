@@ -4977,6 +4977,14 @@ export async function recordWalletBillPrint(
     /** 🆕 2026-07-16 — paper-jam reprint of the LAST round bill: no new serial,
      *  always recorded isDuplicate:true so no report ever counts it. */
     forceDuplicate?: boolean;
+    /** 🆕 2026-07-23 (owner: "GST must be 100% even if network is down") —
+     *  IDEMPOTENCY KEY from the bill journal (bill-journal.ts). The txn checks
+     *  walletBillPrintLog for an entry already carrying this printId and, if
+     *  found, returns it UNCHANGED instead of appending a second row — so the
+     *  journal can retry a timed-out write forever without ever double-
+     *  recording a bill (the original txn may have committed server-side
+     *  after the client gave up waiting). */
+    printId?: string;
   }
 ): Promise<{ count: number; isDuplicate: boolean; billNumber: string; invoiceNumber: string }> {
   const ref = doc(db, COVERS_COL, coverId);
@@ -4991,17 +4999,38 @@ export async function recordWalletBillPrint(
   } else if (!entry.forceDuplicate) try {
     const pre = await getDoc(ref);
     const existingPre = (pre.exists() ? (pre.data().invoiceNumber as string) : "") || "";
+    // 🆕 2026-07-23 (architect) — journal-retry guard: if this printId already
+    // landed in the log (first attempt committed after the client timed out),
+    // NEVER allocate a new serial — the txn below will return the existing row.
+    const preLog = pre.exists() && Array.isArray(pre.data().walletBillPrintLog)
+      ? (pre.data().walletBillPrintLog as Array<{ printId?: string }>) : [];
+    const alreadyLanded = !!entry.printId && preLog.some((e) => e && e.printId === entry.printId);
     // Only allocate when the bill doc EXISTS but has no serial yet — a missing doc
     // would be rejected by the main txn anyway, so never burn a serial on it.
     // 🆕 2026-07-16 — a roundBill ALWAYS gets its own fresh serial (per-round
     // invoice), even when the cover already carries one from an earlier round.
-    if (pre.exists() && (!existingPre || entry.roundBill)) allocated = await allocateInvoiceNumber();
+    if (pre.exists() && !alreadyLanded && (!existingPre || entry.roundBill)) allocated = await allocateInvoiceNumber();
   } catch { allocated = ""; }
   return await withTxnTimeout(runTransaction(db, async (txn) => {
     const snap = await txn.get(ref);
     if (!snap.exists()) throw new Error("Wallet not found");
     const data = snap.data();
     const prev = (data.walletBillPrintCount as number) || 0;
+    // 🆕 2026-07-23 — journal idempotency: if this printId already landed
+    // (earlier attempt committed after the client timed out), return the
+    // existing row untouched — never append a second record for one print.
+    if (entry.printId) {
+      const priorLog = Array.isArray(data.walletBillPrintLog) ? (data.walletBillPrintLog as Array<Record<string, unknown>>) : [];
+      const dup = priorLog.find((e) => e && (e as { printId?: string }).printId === entry.printId);
+      if (dup) {
+        return {
+          count: prev,
+          isDuplicate: !!(dup as { isDuplicate?: boolean }).isDuplicate,
+          billNumber: ((dup as { billNumber?: string }).billNumber) || "",
+          invoiceNumber: ((dup as { invoiceNumber?: string }).invoiceNumber) || "",
+        };
+      }
+    }
     const next = prev + 1;
     // 🛡 2026-07-09 — DUPLICATE means "items were added since the last bill
     // print" (i.e. the guest ordered more and the bill was re-issued to cover
@@ -5067,6 +5096,7 @@ export async function recordWalletBillPrint(
       subtotal: entry.subtotal ?? 0, discount: entry.discount ?? 0,
       serviceCharge: entry.serviceCharge ?? 0, tax: entry.tax ?? 0,
       ...(entryRoundBill ? { roundBill: true } : {}),
+      ...(entry.printId ? { printId: entry.printId } : {}),
       ...(invoiceNumber ? { invoiceNumber } : {}) });
     if (prev === 0) upd.walletBillFirstPrintedAt = now;
     txn.update(ref, upd);

@@ -94,7 +94,14 @@ export const baseRef = (bn: string) => bn.replace(/-\d+$/, "");
 export const opNight = (at: string) =>
   new Date(new Date(at).getTime() - 12 * 60 * 60 * 1000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
-export type CoverPayInfo = { barWalletSpend: number; directByMethod: Record<string, number> };
+export type CoverPayInfo = {
+  barWalletSpend: number; directByMethod: Record<string, number>;
+  /** 🆕 2026-07-22 (owner: "Amount Redeemed vs Prepaid daily gap — give a
+   *  permanent solution") — reconciliation context so the CSV can BRIDGE the
+   *  physical wallet flow (activated − balance = the Door "Amount Redeemed"
+   *  tile) to the invoiced Prepaid column, per cover. Display-only. */
+  activated: number; balance: number; tableRedeemed: number; name: string;
+};
 
 /** 🆕 2026-07-15 (CA reconciliation) — fetch the range's HODENT covers and build
  *  the Prepaid-cap map: each bill's inferred Prepaid is capped at the cover's
@@ -160,8 +167,13 @@ export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: Pr
       }
       const used = Number(c.coverUsed) ||
         Math.max(0, (Number(c.coverActivated) || 0) - (Number(c.coverBalance) || 0));
-      const prev = coverPayByRef.get(ref) || { barWalletSpend: 0, directByMethod: {} };
+      const prev = coverPayByRef.get(ref) ||
+        { barWalletSpend: 0, directByMethod: {}, activated: 0, balance: 0, tableRedeemed: 0, name: "" };
       prev.barWalletSpend += Math.max(0, used - tableRedeemed);
+      prev.activated += Number(c.coverActivated) || 0;
+      prev.balance += Number(c.coverBalance) || 0;
+      prev.tableRedeemed += tableRedeemed;
+      if (!prev.name) prev.name = String(c.name || c.customerName || "");
       for (const [k, v] of Object.entries(directByMethod)) {
         prev.directByMethod[k] = (prev.directByMethod[k] || 0) + v;
       }
@@ -557,8 +569,8 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>, diag?
   // sorted invoice list (GST summary, CSV register rows, per-night summaries),
   // each bill's allocation is MEMOIZED on first sight: repeat calls return the
   // identical result without touching the budget again.
-  const remaining = new Map<string, CoverPayInfo>();
-  const getRemaining = (ref: string): CoverPayInfo | undefined => {
+  const remaining = new Map<string, { barWalletSpend: number; directByMethod: Record<string, number> }>();
+  const getRemaining = (ref: string) => {
     let rem = remaining.get(ref);
     if (!rem) {
       const src = coverPayByRef.get(ref);
@@ -569,7 +581,15 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>, diag?
     return rem;
   };
   const memo = new Map<string, { modeAmts: Record<BillModeCol, number>; walletAdded: number }>();
-  return (b: RangeBillRow): { modeAmts: Record<BillModeCol, number>; walletAdded: number } => {
+  // 🆕 2026-07-22 (permanent Amount-Redeemed-vs-Prepaid reconciliation) —
+  // per-cover Prepaid ACTUALLY invoiced by this run (stamped-allowed + inferred
+  // wallet). Updated only on the first (non-memoized) computation of each bill,
+  // so repeat passes over the same rows never double-count. Display-only.
+  const consumedByRef = new Map<string, number>();
+  const bump = (ref: string, amt: number) => {
+    if (amt > 0) consumedByRef.set(ref, r2((consumedByRef.get(ref) || 0) + amt));
+  };
+  const fn = (b: RangeBillRow): { modeAmts: Record<BillModeCol, number>; walletAdded: number } => {
     const memoKey = `${b.billNumber || ""}|${b.tableId || ""}|${b.at || ""}|${b.total}`;
     const hit = memo.get(memoKey);
     if (hit) return { modeAmts: { ...hit.modeAmts }, walletAdded: hit.walletAdded };
@@ -606,6 +626,7 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>, diag?
           if (diag) { diag.cappedBills += 1; diag.droppedTotal = r2(diag.droppedTotal + stampedDropped); }
         }
         rem.barWalletSpend = r2(Math.max(0, rem.barWalletSpend - allowed));
+        bump((b.tableId || "").toUpperCase(), allowed);
       }
       // NOTE: the dropped stamped excess is added back into tenderedSum so the
       // inference below cannot "rediscover" the same rupees as a wallet portion.
@@ -644,6 +665,7 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>, diag?
             if (residual > 0.5 && diag) { diag.cappedBills += 1; diag.droppedTotal = r2(diag.droppedTotal + residual); }
           }
           rem.barWalletSpend = r2(Math.max(0, rem.barWalletSpend - wallet));
+          bump((b.tableId || "").toUpperCase(), wallet);
         }
         if (wallet > 0.5) {
           modeAmts["Prepaid"] = r2((modeAmts["Prepaid"] || 0) + wallet);
@@ -679,6 +701,9 @@ export function makeFillModeAmts(coverPayByRef: Map<string, CoverPayInfo>, diag?
     memo.set(memoKey, { modeAmts: { ...modeAmts }, walletAdded });
     return { modeAmts, walletAdded };
   };
+  // Expose the per-cover consumed-Prepaid ledger for the CSV reconciliation
+  // section (read AFTER all register rows have been generated).
+  return Object.assign(fn, { consumedByRef });
 }
 
 export interface GstSummary {

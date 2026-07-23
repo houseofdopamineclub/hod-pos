@@ -744,11 +744,12 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       L.push(row(["Period (club nights)", `${dlFrom} to ${dlTo}`, "A club night = 12 PM (noon) to next 12 PM — same window as Door reports"]));
       L.push(row(["Generated", new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })]));
       L.push("");
-      L.push("THIS FILE HAS 4 PARTS:");
+      L.push("THIS FILE HAS 5 PARTS:");
       L.push("1) TAX INVOICE REGISTER = your actual GST bills (use this for GST filing). Reprints removed. NC/comp/ladies/owners EXCLUDED.");
       L.push("2) BILL ITEMS = the dishes/drinks on each bill (where the bill saved its items).");
       L.push("3) KOT REGISTER = kitchen/bar order tickets. These are NOT tax bills — operational only.");
       L.push("4) NC REGISTER = all complimentary / ladies / owners NC tabs. Nothing collected — no GST. Internal audit trail only.");
+      L.push("5) PREPAID RECONCILIATION = why the 'Amount Redeemed' tile and the Prepaid column differ — bridged to the rupee, per cover. Timing/operational, not missing money.");
       L.push("Note: alcohol is OUTSIDE GST (state excise). GST 5% (CGST 2.5% + SGST 2.5%) applies to food only.");
       L.push("");
 
@@ -784,6 +785,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           ? `COVER FETCH FAILED (Prepaid NOT capped): ${capDiag.fetchError}`
           : `HODENT covers loaded: ${capDiag.coversLoaded} (server${capDiag.fromCache ? " CACHE!" : ""}); wallet bills capped: ${capDiag.cappedBills}; over-stamped Prepaid dropped: ${r2(capDiag.droppedTotal)}; pay modes healed from settle records: ${healedPayRows}; voided bills dropped: ${droppedVoidRows}; over-tendered rows clamped: ${capDiag.overTenderBills} (₹${r2(capDiag.overTenderTrimmed)} trimmed)`,
       ]));
+      L.push("Prepaid vs 'Amount Redeemed' tile: these are DIFFERENT measures and a small daily gap is NORMAL — see Section 5 (PREPAID RECONCILIATION) at the bottom for the per-cover bridge.");
       L.push("");
 
       // ── SECTION 1: TAX INVOICE REGISTER ──
@@ -956,6 +958,73 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       }
       if (ncRegRows.length === 0) L.push("(no NC comp / ladies / owners entries in this range)");
       L.push("");
+
+      // ── SECTION 5: PREPAID RECONCILIATION ──
+      // 🆕 2026-07-22 (owner: "amount redeemed 179114 but report says 177395 —
+      // I'm tired of this daily difference, give a permanent solution") — the
+      // report now BRIDGES the two numbers itself, per cover, every time.
+      // "Amount Redeemed" (Door/Sales tile) = PHYSICAL wallet flow
+      // Σ(coverActivated − coverBalance). The Prepaid column = wallet money on
+      // ACTUAL GST invoices (capped per cover). They differ by design whenever
+      // wallet money left a cover without landing on a same-window invoice:
+      // open/unbilled spend, table redemptions settled as NC or debited more
+      // than billed, cross-night settles. DISPLAY-ONLY — no report number changes.
+      L.push("=== 5) PREPAID RECONCILIATION (Amount Redeemed tile vs Prepaid column) ===");
+      if (capDiag.fetchError || coverPayByRef.size === 0) {
+        // 🆕 FAIL-CLOSED for the bridge: without the cover map the physical
+        // side is unknowable — printing A=0 vs a real Prepaid column would be
+        // a nonsense (and alarming) negative GAP. Say so honestly instead.
+        L.push(capDiag.fetchError
+          ? `RECONCILIATION UNAVAILABLE — the cover fetch failed (${capDiag.fetchError}). Re-download when back online; the Prepaid column above is also UNCAPPED for this run.`
+          : "RECONCILIATION UNAVAILABLE — no HODENT covers found in this window, nothing to bridge.");
+        L.push("");
+      } else {
+        let physRedeemed = 0, barBudget = 0, tableRedeemedTot = 0;
+        for (const info of coverPayByRef.values()) {
+          physRedeemed += Math.max(0, info.activated - info.balance);
+          barBudget += info.barWalletSpend;
+          tableRedeemedTot += info.tableRedeemed;
+        }
+        let barInvoiced = 0;
+        for (const v of fillModeAmts.consumedByRef.values()) barInvoiced += v;
+        const prepaidCol = Number(regTot.byMode["Prepaid"]) || 0;
+        const tablePrepaidRaw = r2(prepaidCol - barInvoiced);
+        // Prepaid on non-cover rows can exceed table redemptions (stamped
+        // wallet tenders on bills whose cover doc is missing, cross-night
+        // covers outside this window). Clamp the DISPLAY split at 0 and label
+        // the residual honestly instead of showing misleading negatives.
+        const tablePrepaid = Math.max(0, tablePrepaidRaw);
+        const unbilledBar = Math.max(0, r2(barBudget - barInvoiced));
+        const tableResidual = r2(tableRedeemedTot - tablePrepaid);
+        const gap = r2(physRedeemed - prepaidCol);
+        L.push("The Door/Sales 'Amount Redeemed' tile counts PHYSICAL wallet debits (activated − balance). The Prepaid column above counts wallet money on ACTUAL GST invoices in this window. The bridge below explains the difference — it is TIMING/OPERATIONAL, not missing money. Display-only: nothing here changes any GST figure.");
+        L.push(row(["A. Amount Redeemed (physical, all covers in window)", r2(physRedeemed)]));
+        L.push(row(["B. Prepaid column total (invoiced)", r2(prepaidCol)]));
+        L.push(row(["GAP (A − B)", gap]));
+        L.push(row(["  of which: bar wallet spend not yet on any invoice (open/unbilled rounds, cross-night)", unbilledBar]));
+        L.push(row(["  of which: table redemptions vs table-side invoiced Prepaid (NC-settled tabs, over-debits, unsettled/cross-night tables; negative = cross-window covers)", tableResidual]));
+        L.push(row(["  (bar wallet invoiced", r2(barInvoiced), "table-side invoiced Prepaid", tablePrepaid, "table redemptions physical", r2(tableRedeemedTot), ")"]));
+        if (tablePrepaidRaw < -1) {
+          L.push(row(["  Note: invoiced Prepaid exceeds this window's cover context by", r2(-tablePrepaidRaw), "— usually covers opened outside the window or missing cover docs; not double-counted money."]));
+        }
+        L.push("");
+        L.push("Covers whose bar-wallet spend is NOT fully invoiced in this window (these rupees ARE collected — they sit on the cover, just not on a same-window bar invoice yet):");
+        L.push(row(["Cover Ref", "Customer", "Activated", "Balance", "Physical Redeemed", "Redeemed At Tables", "Bar Spend (budget)", "Bar Invoiced (Prepaid)", "Not Invoiced (₹)"]));
+        let reconRows = 0;
+        const refs = [...coverPayByRef.keys()].sort();
+        for (const ref of refs) {
+          const info = coverPayByRef.get(ref)!;
+          const consumed = fillModeAmts.consumedByRef.get(ref) || 0;
+          const leftover = r2(info.barWalletSpend - consumed);
+          if (leftover <= 1) continue;
+          reconRows++;
+          L.push(row([ref, info.name, r2(info.activated), r2(info.balance),
+            r2(Math.max(0, info.activated - info.balance)), r2(info.tableRedeemed),
+            r2(info.barWalletSpend), r2(consumed), leftover]));
+        }
+        if (reconRows === 0) L.push("(every cover's bar-wallet spend is fully invoiced in this window)");
+        L.push("");
+      }
 
       const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);

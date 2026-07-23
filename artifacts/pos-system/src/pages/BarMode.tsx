@@ -5,7 +5,7 @@ import { useStaff } from "@/lib/staff-context";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
   sha256, searchCovers, searchBookingsAndGuestlist, subscribeToCover, rechargeCover, recordPendingDirectPayment, activateCoverOrder, parkBarOrder, subscribeBarParkedCovers, healBarParkedFlag,
-  logBarSession, printKOT, printBill, recordWalletBillPrint, runBillBookkeepingBg, voidWalletBill, voidWalletRound, printBillVoid, printKOTVoid,
+  logBarSession, printKOT, printBill, recordWalletBillPrint, voidWalletBill, voidWalletRound, printBillVoid, printKOTVoid,
   recordPendingPaymentScreenshot,
   getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, allocateInvoiceNumber, allocateNcInvoiceNumber,
   coverDocIdFor, subscribeToCoversForNight, subscribeToBookingsForNights, sumPaidEntryCollected, type HodBooking, getTabletFloor, setTabletFloor,
@@ -31,6 +31,10 @@ import {
   upsertOpenBillDueRound, upsertOpenOwnerRound, addBillDuePayment, waiveOwnerBillDue, subscribeOpenNc, stampBillDueRoundInvoice,
   type BillDueDoc, type BillDueItem, type NcRole, type NcPaymentMethod, type NcKind,
 } from "@/lib/bill-due";
+// 🆕 2026-07-23 (owner: "GST must be 100% even if network is down") — bill
+// record write-ahead journal: persists every round-bill record on-device
+// before the Firestore txn, retries until confirmed, idempotent via printId.
+import { mintPrintId, journalBillRecord, clearJournaledBill, flushBillJournal, startBillJournalFlusher, subscribeBillJournal } from "@/lib/bill-journal";
 // 🔄 2026-05-25 (Khushi) — WaiterCallBanner removed from BarMode. Bartender
 // should ONLY see food-ready KDS popups (already wired below), NOT
 // floor-customer "Call Waiter" pings — those are for captains only.
@@ -1244,14 +1248,23 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     const printNumber = lastLog?.invoiceNumber || (cv as any).invoiceNumber || lastLog?.billNumber || `${billBase}-${prevCount}`;
     // Audit row recorded as an explicit DUPLICATE (forceDuplicate) so no report
     // ever sums it; bookkeeping in background — the paper prints instantly.
-    runBillBookkeepingBg(() => recordWalletBillPrint(cover.id, {
-      by: staffName, total: finalAmount, itemCount: allItems.length,
-      billNumberBase: billBase,
-      hasNewRoundSinceLastBill: false,
-      forceDuplicate: true,
-      subtotal: amts.subtotal, discount: amts.discount,
-      serviceCharge: amts.serviceCharge, tax: amts.cgst + amts.sgst,
-    }));
+    // 🆕 2026-07-23 — journaled too (write-ahead + idempotent retry): the
+    // DUPLICATE row matters for GST dedup, so it must land 100% as well.
+    {
+      const dupPrintId = mintPrintId();
+      const dupArgs = {
+        by: staffName, total: finalAmount, itemCount: allItems.length,
+        billNumberBase: billBase,
+        hasNewRoundSinceLastBill: false,
+        forceDuplicate: true,
+        subtotal: amts.subtotal, discount: amts.discount,
+        serviceCharge: amts.serviceCharge, tax: amts.cgst + amts.sgst,
+      };
+      journalBillRecord(dupPrintId, cover.id, dupArgs);
+      recordWalletBillPrint(cover.id, { ...dupArgs, printId: dupPrintId })
+        .then(() => clearJournaledBill(dupPrintId))
+        .catch(() => { void flushBillJournal(); });
+    }
     try {
       const ok = await printBill({
         tableId: cv.tableId || cv.ref || "WALLET",
@@ -1497,16 +1510,35 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                 new Promise<string>((res) => setTimeout(() => res(""), 5000)),
               ]);
             } catch { allocatedB = ""; }
-            const recB = recordWalletBillPrint(cover.id, allocatedB ? { ...recordArgsB, preAllocatedInvoice: allocatedB } : recordArgsB);
-            recB.catch(() => {});
+            // 🆕 2026-07-23 (owner: "GST must be 100% even if network is down") —
+            // WRITE-AHEAD JOURNAL. The record args are persisted on-device BEFORE
+            // the txn is attempted; the journal entry is cleared ONLY on a
+            // confirmed commit. If the write fails/times out (2026-07-22: two
+            // rounds lost this way — ₹879 + ₹840 missing from the GST register),
+            // the flusher retries every 30s + on reconnect until it lands.
+            // printId makes retries idempotent — never a double record.
+            const printIdB = mintPrintId();
+            const finalArgsB = allocatedB ? { ...recordArgsB, preAllocatedInvoice: allocatedB } : recordArgsB;
+            const durableB = journalBillRecord(printIdB, cover.id, finalArgsB);
+            const recB = recordWalletBillPrint(cover.id, { ...finalArgsB, printId: printIdB });
+            recB.then(() => clearJournaledBill(printIdB)).catch(() => { void flushBillJournal(); });
             try {
-              const resB = await Promise.race([
-                recB,
-                new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 6000)),
-              ]);
+              // 🆕 2026-07-23 (architect) — if the journal could NOT be durably
+              // persisted (localStorage full/blocked), we must NOT bail at 6s:
+              // wait the full txn timeout so the record lands (or fails LOUDLY)
+              // while we still hold the staff's attention.
+              const resB = durableB
+                ? await Promise.race([
+                    recB,
+                    new Promise<never>((_, rej) => setTimeout(() => rej(new Error("slow")), 6000)),
+                  ])
+                : await recB;
               printNumberB = resB.invoiceNumber || resB.billNumber;
             } catch {
-              printNumberB = allocatedB || optBillNumberB; // fail-open: bg txn (if slow) still stores the real serial
+              printNumberB = allocatedB || optBillNumberB; // fail-open: bg/journal retry still stores the real serial
+              if (!durableB) {
+                showToast("🚨 BILL RECORD NOT SAVED (storage + network failed) — keep this tablet ON; it will keep retrying. Tell the manager.");
+              }
             }
           }
           // 🆕 2026-07-04 (Khushi) — WALK-IN payment method on the paper bill.
@@ -3521,6 +3553,14 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
   const [toast, setToast] = useState("");
   // 🚶 2026-05-25 (Khushi GO-LIVE) — NEW WALK-IN button busy flag.
   const [walkinBusy, setWalkinBusy] = useState(false);
+  // 🆕 2026-07-23 (owner: "GST must be 100% even if network is down") — bill
+  // journal: start the 30s/on-reconnect retry loop and show a RED badge while
+  // ANY bill record is still unsynced, so a failed write can never be invisible.
+  const [unsyncedBills, setUnsyncedBills] = useState(0);
+  useEffect(() => {
+    startBillJournalFlusher();
+    return subscribeBillJournal(setUnsyncedBills);
+  }, []);
 
   // 🆕 2026-06-24 (Khushi) — TWO BARS: main bar on GROUND, second bar on FIRST
   // floor; guests redeem at either. Bar/Cashier KOTs + bills route to the
@@ -3838,6 +3878,22 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
           </button>
         </div>
       </div>
+
+      {/* 🆕 2026-07-23 (owner: "GST must be 100% even if network is down") —
+          RED banner while ANY bill record is unsynced. Tapping it forces an
+          immediate retry. Auto-clears the moment every record is confirmed
+          in Firestore — a failed bill write can never be invisible again. */}
+      {unsyncedBills > 0 && (
+        <div
+          onClick={() => { void flushBillJournal(); }}
+          style={{
+            background: "#D32F2F", color: "#fff", borderBottom: "3px solid #000",
+            padding: "10px 16px", fontSize: 13, fontWeight: 900, cursor: "pointer",
+            display: "flex", alignItems: "center", gap: 8,
+          }}>
+          ⚠️ {unsyncedBills} BILL RECORD{unsyncedBills > 1 ? "S" : ""} NOT SYNCED — retrying automatically. Keep this tablet ON &amp; online. Tap to retry now.
+        </div>
+      )}
 
       {/* 🆕 2026-07-12 (Khushi) — Manager-PIN-gated LIVE REPORTS (Bar Reports),
           same modal Boss Mode → Sales renders embedded. Self-subscribing. */}
