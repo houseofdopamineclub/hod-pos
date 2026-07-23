@@ -8325,13 +8325,19 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
         if (_pb && !_genericBy.test(_pb)) { _handler = _pb; break; }
       }
       const _captain = _handler || ((r.captainName || (r as { createdBy?: string }).createdBy || "") as string).trim();
+      // 🆕 2026-07-23 (owner: "handled vs settled") — WHO collected the money.
+      // Prefer the new durable `settledBy` stamp (markTablePaid writes it and,
+      // unlike `captainName`, releaseTable never overwrites it). Legacy rows
+      // (settled before this deploy) fall back to `captainName` — accurate
+      // unless the row was also released by someone else. Display/CSV only.
+      const _settledBy = String((r as { settledBy?: string }).settledBy || r.captainName || "").trim();
       // 🆕 2026-07-16 (owner) — surface the GST bill number on the card + search.
       const invoiceNumber = String((r as { invoiceNumber?: string }).invoiceNumber ?? "").trim();
       return {
         invoiceNumber,
         r, rounds, allItems, billed, subtotal, discount, discountPct, serviceCharge, tax,
         isPaid, amountPaid, walletPaid, estimated, override, inhouseDiscOnAgg, released, cleared,
-        isVoided, isItemsVoided, itemsVoidedCount, voidedItemsList, isAgg, isComp, compValue, isBillDue, isOwnerTab, captain: _captain,
+        isVoided, isItemsVoided, itemsVoidedCount, voidedItemsList, isAgg, isComp, compValue, isBillDue, isOwnerTab, captain: _captain, settledBy: _settledBy,
         status: r.paymentStatus || "open", ms,
       };
     })
@@ -8411,12 +8417,12 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
     const L: string[] = [];
     L.push(`HOD Table Transactions,${esc(night)}`);
     L.push("");
-    L.push(["Date & Time", "Table", "Floor", "Captain", "Customer", "Phone", "Ref", "Bill Number", "Subtotal Rs", "Discount Rs", "Service Charge Rs", "GST Tax Rs", "Bill Total Rs", "Amount Paid Rs", "Wallet Redeemed Rs", "Payment Mode", "Status", "Items Ordered"].join(","));
+    L.push(["Date & Time", "Table", "Floor", "Handled By", "Settled By", "Customer", "Phone", "Ref", "Bill Number", "Subtotal Rs", "Discount Rs", "Service Charge Rs", "GST Tax Rs", "Bill Total Rs", "Amount Paid Rs", "Wallet Redeemed Rs", "Payment Mode", "Status", "Items Ordered"].join(","));
     for (const row of txRows) {
       const r = row.r;
       const items = row.rounds.flatMap((rd) => (rd.items || []).map((it) => `${it.qty}x ${it.n}`)).join("; ");
       L.push([
-        _txTime(row.ms), r.tableId || "", r.floorLabel || r.floor || "", row.captain || "", r.customerName || "", r.phone || "", r.bookingRef || "", row.invoiceNumber || "",
+        _txTime(row.ms), r.tableId || "", r.floorLabel || r.floor || "", row.captain || "", (row.isPaid || row.released) ? (row.settledBy || "") : "", r.customerName || "", r.phone || "", r.bookingRef || "", row.invoiceNumber || "",
         Math.round(row.subtotal), Math.round(row.discount), Math.round(row.serviceCharge), Math.round(row.tax), Math.round(row.billed),
         row.isBillDue ? "" : row.isPaid ? Math.round(row.amountPaid) : "", Math.round(row.walletPaid), row.isOwnerTab ? "owner" : row.isBillDue ? "billdue" : (r.paymentMode || ""),
         row.isOwnerTab ? `${row.status} (owners tab)` : row.isBillDue ? `${row.status} (bill due / staff tab)` : row.released ? `${row.status} (released)` : row.estimated ? `${row.status} (estimated)` : row.override ? `${row.status} (SC waiver/adjusted)` : row.status, items,
@@ -9248,10 +9254,18 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
                               </div>
                             )}
                             {/* 🆕 2026-07-01 (Khushi) — captain handling this table, so
-                                the log shows who is doing what. */}
+                                the log shows who is doing what.
+                                🆕 2026-07-23 (owner) — split into HANDLED BY (who punched
+                                the orders) and SETTLED BY (who collected the money) so
+                                the two roles are never confused on one label. */}
                             <div style={{ fontSize: 13, color: "#23A094", fontWeight: 800, marginTop: 2 }}>
-                              👤 {row.captain || "—"}
+                              🧑‍✈️ HANDLED BY: {row.captain || "—"}
                             </div>
+                            {row.settledBy && (row.isPaid || row.released) && (
+                              <div style={{ fontSize: 13, color: "#7C3AED", fontWeight: 800, marginTop: 2 }}>
+                                💰 SETTLED BY: {row.settledBy}
+                              </div>
+                            )}
                             <div style={{ fontSize: 13, color: "#6B6B6B", marginTop: 2 }}>{_txTime(row.ms)}</div>
                             <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", gap: 5 }}>
                               <span style={{ display: "inline-block", fontSize: 10, fontWeight: 900, letterSpacing: 0.4, padding: "3px 8px", borderRadius: 6, background: pill.bg, color: pill.fg }}>

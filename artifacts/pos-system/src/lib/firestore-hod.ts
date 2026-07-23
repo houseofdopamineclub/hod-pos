@@ -3608,6 +3608,12 @@ export async function markTablePaid(
   const upd: Record<string, unknown> = {
     paymentStatus: "paid", paymentMode: payment.method, amountPaid: payment.amount,
     paidAt: new Date().toISOString(), captainName: payment.captainName,
+    // 🆕 2026-07-23 (owner: "handled vs settled") — explicit, durable SETTLER
+    // stamp. `captainName` above gets OVERWRITTEN by releaseTable (it stamps
+    // the releaser onto the archive copy), so Table Transactions could not
+    // reliably show WHO collected the money on released rows. `settledBy`
+    // is written ONLY here and survives the release archive. Display-only.
+    settledBy: payment.captainName,
   };
   if (payment.complimentary) {
     upd.complimentary = true;
@@ -8915,7 +8921,21 @@ export interface FixableBarBillRow {
 
 export type FixablePayRow = FixableCoverTxRow | FixableTableRow | FixableBarBillRow;
 
-const FIXABLE_TX_RE = /^(cash|upi|card|split)_topup$/;
+// 🆕 2026-07-23 (owner: "walk-in bills missing from FIX PAYMENT MODE") —
+// BAR CASH & CARRY collects on a WALKIN cover write `${method}_direct` /
+// `split_direct` txs (direct payment on the bill — deliberately NOT `_topup`
+// so wallet-money aggregations ignore them). The fixer must accept BOTH
+// suffixes or walk-in round bills can never be relabelled. Relabels always
+// PRESERVE the suffix (a direct stays direct, a topup stays topup) so the
+// wallet-vs-direct money split is never corrupted by a fix.
+const FIXABLE_TX_RE = /^(cash|upi|card|split)_(topup|direct)$/;
+/** "topup" | "direct" suffix of a fixable tx type (defaults to topup). */
+const _fixTxSuffix = (t: string): "topup" | "direct" => (t.endsWith("_direct") ? "direct" : "topup");
+/** Human label for a fixable tx's method part ("Cash"/"UPI"/"Card"/"Split"). */
+const _fixTxOldLabel = (t: string): string => {
+  const m = t.replace(/_(topup|direct)$/, "");
+  return m === "split" ? "Split" : ({ cash: "Cash", upi: "UPI", card: "Card" } as Record<string, string>)[m] || t;
+};
 
 /** Is a table settle's mode a plain cash/upi/card (or split of those)?
  *  Aggregator names ("Zomato"), "wallet", "complimentary" etc. → NOT fixable. */
@@ -8981,13 +9001,26 @@ export async function fetchFixablePayments(nights: string[]): Promise<{ rows: Fi
         if (total <= 0) continue;
         const atMs = Date.parse(String(en.at || ""));
         if (!Number.isFinite(atMs)) continue;
-        let best = -1, bestDt = Infinity;
-        txRows.forEach((r, i) => {
-          if (consumed.has(i)) return;
-          if (Math.abs(r.amount - total) > 1) return;
-          const dt = Math.abs(Date.parse(r.txTimestamp) - atMs);
-          if (Number.isFinite(dt) && dt <= 15 * 60_000 && dt < bestDt) { best = i; bestDt = dt; }
-        });
+        // 🆕 2026-07-23 — SUFFIX-AWARE pairing. A round bill's fresh money is a
+        // `_direct` tx when collected on the bill (the normal CASH & CARRY path
+        // since 2026-07-07) or a `_topup` when the bartender recharged first and
+        // redeemed. With BOTH kinds now fixable, a same-₹ recharge minutes away
+        // could steal the match and the fixer would relabel the WRONG record.
+        // So: match `_direct` candidates FIRST; fall back to `_topup` only when
+        // no direct tx fits. Same ₹±1 / 15-min / closest-wins rules per pass.
+        const _bestOf = (suffix: "direct" | "topup"): number => {
+          let best = -1, bestDt = Infinity;
+          txRows.forEach((r, i) => {
+            if (consumed.has(i)) return;
+            if (_fixTxSuffix(r.txType) !== suffix) return;
+            if (Math.abs(r.amount - total) > 1) return;
+            const dt = Math.abs(Date.parse(r.txTimestamp) - atMs);
+            if (Number.isFinite(dt) && dt <= 15 * 60_000 && dt < bestDt) { best = i; bestDt = dt; }
+          });
+          return best;
+        };
+        let best = _bestOf("direct");
+        if (best < 0) best = _bestOf("topup");
         if (best < 0) continue;
         consumed.add(best);
         const r = txRows[best];
@@ -9054,7 +9087,10 @@ export async function fixCoverTopupMethod(opts: {
 }): Promise<void> {
   const { coverId, txTimestamp, txType, newMethod, by } = opts;
   if (!FIXABLE_TX_RE.test(txType)) throw new Error("This transaction's method can't be changed here.");
-  const newType = `${newMethod}_topup`;
+  // 🆕 2026-07-23 — preserve the topup/direct suffix so a walk-in direct
+  // payment never mutates into wallet money (and vice versa).
+  const _sfx = _fixTxSuffix(txType);
+  const newType = `${newMethod}_${_sfx}`;
   if (newType === txType) throw new Error("That's already the recorded method.");
   const ref = doc(db, COVERS_COL, coverId);
   await runTransaction(db, async (txn) => {
@@ -9068,7 +9104,7 @@ export async function fixCoverTopupMethod(opts: {
       split?: { cash?: number; upi?: number; card?: number };
       fixedFrom?: string; fixedBy?: string; fixedAt?: string;
     };
-    const oldLabel = txType === "split_topup" ? "Split" : FIX_METHOD_LABEL[txType.replace("_topup", "") as FixablePayMethod] || txType;
+    const oldLabel = _fixTxOldLabel(txType);
     // Rebuild the entry: new type + note, split dropped (a corrected tx is a
     // single method), immutable fixed* trail appended (keeps any prior trail's
     // ORIGINAL source in fixedFrom by only stamping it the first time).
@@ -9076,7 +9112,7 @@ export async function fixCoverTopupMethod(opts: {
     txs[idx] = {
       ...rest,
       type: newType,
-      note: `${FIX_METHOD_LABEL[newMethod]} recharge (payment mode fixed from ${oldLabel} by ${by})`,
+      note: `${FIX_METHOD_LABEL[newMethod]} ${_sfx === "direct" ? "direct payment" : "recharge"} (payment mode fixed from ${oldLabel} by ${by})`,
       fixedFrom: old.fixedFrom || txType,
       fixedBy: by,
       fixedAt: new Date().toISOString(),
@@ -9138,7 +9174,11 @@ export async function fixBarRoundPaymentMode(opts: {
 }): Promise<void> {
   const { coverId, billNumber, txTimestamp, txType, newMethod, by } = opts;
   if (!FIXABLE_TX_RE.test(txType)) throw new Error("This transaction's method can't be changed here.");
-  const newType = `${newMethod}_topup`;
+  // 🆕 2026-07-23 — walk-in CASH & CARRY rounds collect via `${method}_direct`
+  // txs (no wallet money). Preserve the suffix on relabel so a direct payment
+  // never becomes wallet money in Sales Report aggregations.
+  const _sfx = _fixTxSuffix(txType);
+  const newType = `${newMethod}_${_sfx}`;
   if (newType === txType) throw new Error("That's already the recorded method.");
   if (!billNumber) throw new Error("This round has no invoice serial — fix it as a plain recharge instead.");
 
@@ -9153,7 +9193,7 @@ export async function fixBarRoundPaymentMode(opts: {
 
   const ref = doc(db, COVERS_COL, coverId);
   const nowIso = new Date().toISOString();
-  const oldLabel = txType === "split_topup" ? "Split" : FIX_METHOD_LABEL[txType.replace("_topup", "") as FixablePayMethod] || txType;
+  const oldLabel = _fixTxOldLabel(txType);
   await runTransaction(db, async (txn) => {
     // ALL reads first (Firestore txn rule), then writes.
     const snap = await txn.get(ref);
@@ -9174,7 +9214,7 @@ export async function fixBarRoundPaymentMode(opts: {
     txs[idx] = {
       ...rest,
       type: newType,
-      note: `${FIX_METHOD_LABEL[newMethod]} recharge (payment mode fixed from ${oldLabel} by ${by})`,
+      note: `${FIX_METHOD_LABEL[newMethod]} ${_sfx === "direct" ? "direct payment" : "recharge"} (payment mode fixed from ${oldLabel} by ${by})`,
       fixedFrom: old.fixedFrom || txType,
       fixedBy: by,
       fixedAt: nowIso,

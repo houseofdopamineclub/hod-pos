@@ -52,7 +52,8 @@ function rowAmount(row: FixablePayRow): number {
 /** Current single method of a row, or "" when it's a split (any target ok). */
 function currentSingleMethod(row: FixablePayRow): string {
   if (row.kind === "cover" || row.kind === "barbill") {
-    const m = row.txType.replace(/_topup$/, "");
+    // 🆕 2026-07-23 — walk-in CASH & CARRY money is a `_direct` tx, not `_topup`.
+    const m = row.txType.replace(/_(topup|direct)$/, "");
     return m === "split" ? "" : m;
   }
   if (row.paymentSplits && row.paymentSplits.length > 1) return "";
@@ -62,7 +63,7 @@ function currentSingleMethod(row: FixablePayRow): string {
 
 function rowModeLabel(row: FixablePayRow): string {
   if (row.kind === "cover" || row.kind === "barbill") {
-    if (row.txType === "split_topup") {
+    if (row.txType === "split_topup" || row.txType === "split_direct") {
       const s = row.split || {};
       const parts: string[] = [];
       if (s.cash) parts.push(`Cash ₹${s.cash}`);
@@ -70,7 +71,7 @@ function rowModeLabel(row: FixablePayRow): string {
       if (s.card) parts.push(`Card ₹${s.card}`);
       return `SPLIT (${parts.join(" + ") || "?"})`;
     }
-    return row.txType.replace(/_topup$/, "").toUpperCase();
+    return row.txType.replace(/_(topup|direct)$/, "").toUpperCase();
   }
   if (row.paymentSplits && row.paymentSplits.length > 1) {
     return `SPLIT (${row.paymentSplits.map((s) => `${(s.method || "?").toUpperCase()} ₹${s.amount || 0}`).join(" + ")})`;
@@ -291,7 +292,8 @@ export default function FixPaymentModal({ staffName, onClose }: {
                       <div style={{ fontSize: 11, fontWeight: 700, color: "#6B6B6B", marginTop: 3 }}>
                         {rowModeLabel(r)} · {fmtTimeIST(r.kind === "table" ? r.paidAt : r.txTimestamp)}
                         {isPast ? " · LAST NIGHT" : ""} · by {r.kind === "table" ? (r.captainName || "?") : (r.staff || "?")}
-                        {r.kind === "table" ? " · table bill" : r.kind === "barbill" ? " · bar bill (cash & carry)" : " · wallet recharge"}
+                        {r.kind === "table" ? " · table bill" : r.kind === "barbill" ? " · bar bill (cash & carry)"
+                          : r.txType.endsWith("_direct") ? " · direct payment (walk-in bill)" : " · wallet recharge"}
                       </div>
                     </button>
                   );
