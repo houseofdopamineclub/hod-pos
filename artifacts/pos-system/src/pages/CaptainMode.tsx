@@ -68,7 +68,7 @@ import { useEffectiveMenu } from "@/lib/use-effective-menu";
 import type { MenuItem, MenuOverride } from "@/lib/types";
 import { formatINR, getOperationalNightStr, effectiveExpiryMs } from "@/lib/utils-pos";
 import { WaiterCallBanner } from "@/components/WaiterCallBanner";
-import { centeredPinPrompt, centeredAlert, centeredBusy, centeredConfirm, closeOnBackdrop } from "@/lib/centered-ui";
+import { centeredPinPrompt, centeredAlert, centeredBusy, centeredConfirm, centeredTextPrompt, closeOnBackdrop } from "@/lib/centered-ui";
 // 🆕 2026-07-12 (Khushi) — LIVE REPORTS mirrored into Captain Mode (Manager-PIN
 // gated header button). Same component as Boss Mode → Sales → 🪩 Captain Reports.
 import LiveReports from "./LiveReports";
@@ -1015,9 +1015,9 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
         try {
           const stats = await recordCaptainVoidUsage(captainName, valueLost);
           if (stats.suspended) {
-            alert(`🚫 ${captainName.toUpperCase()} HAS REACHED TONIGHT'S VOID CAP\n\n` +
+            await centeredAlert("VOID CAP REACHED", `🚫 ${captainName.toUpperCase()} HAS REACHED TONIGHT'S VOID CAP\n\n` +
               `${stats.voidCount} voids · ₹${stats.voidValue} total.\n\n` +
-              `Further voids are LOCKED until an Admin unlocks from\nAdmin Panel → 🔓 Locks tab.`);
+              `Further voids are LOCKED until an Admin unlocks from\nAdmin Panel → 🔓 Locks tab.`, "error", true);
           }
         } catch (e) { console.warn("[void-cap] increment failed", e); }
         // Fire-and-forget VOID slip to the bar/kitchen printers. Map the
@@ -1037,7 +1037,7 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
       if (addedQty > 0) { setSaving(false); setKotSent({ count: addedQty }); }
       else onClose();
     } catch (e: any) {
-      alert(e.message);
+      await centeredAlert("ERROR", e.message, "error", true);
       setSaving(false);
     }
   };
@@ -1060,7 +1060,7 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
     // suspended from voiding tonight. Surfaces the call-admin message before
     // captain wastes effort entering reason + PIN.
     try { await assertCaptainCanVoid(captainName); }
-    catch (e: unknown) { alert(e instanceof Error ? e.message : "Void blocked."); return; }
+    catch (e: unknown) { await centeredAlert("VOID BLOCKED", e instanceof Error ? e.message : "Void blocked.", "error", true); return; }
     // V1 — post-print path: pop the structured Void Reason modal. PIN +
     // dropdown reason + optional notes captured before any write happens.
     setPendingVoid({ voided, valueLost });
@@ -2176,14 +2176,16 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
       if (!billDueApproved) {
         // Capture the comments + who approved BEFORE the manager gate so both
         // appear in the approval prompt AND land on the tab + printed bill.
-        const noteInput = window.prompt(
+        const noteInput = await centeredTextPrompt(
+          "BILL DUE NOTES",
           "BILL DUE — comments (who it's for / why). Optional:",
-          billDueNoteRef.current || "",
+          { brutalist: true, defaultValue: billDueNoteRef.current || "" },
         );
         billDueNoteRef.current = (noteInput || "").trim();
-        const approverInput = window.prompt(
+        const approverInput = await centeredTextPrompt(
+          "APPROVED BY",
           "BILL DUE — approved by (manager name):",
-          billDueApproverRef.current || "",
+          { brutalist: true, defaultValue: billDueApproverRef.current || "" },
         );
         billDueApproverRef.current = (approverInput || "").trim();
         const ok = await requireManagerApproval(
@@ -2403,7 +2405,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           `Discount value: ₹${discountAmt}`
         );
         if (!ok) { setError("Manager PIN required for this discount."); return; }
-        const reason = window.prompt(`Reason for ${discountPct}% discount:`) || "";
+        const reason = (await centeredTextPrompt("DISCOUNT REASON", `Reason for ${discountPct}% discount:`, { brutalist: true })) || "";
         overrides.push({
           kind: "high-discount", valueBefore: 0, valueAfter: discountPct,
           tabTotal, reason: reason.trim() || "(no reason given)",
@@ -2427,7 +2429,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           );
           if (!ok) { setError("Manager PIN required to waive Service Charge."); return; }
         }
-        const reason = window.prompt("Reason for waiving Service Charge:") || "";
+        const reason = (await centeredTextPrompt("SC WAIVER REASON", "Reason for waiving Service Charge:", { brutalist: true })) || "";
         overrides.push({
           kind: "sc-waiver", valueBefore: expectedSc, valueAfter: 0,
           tabTotal, reason: reason.trim() || "(no reason given)",
@@ -2455,7 +2457,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           );
           if (!ok) { setError("Manager PIN required for reduced Service Charge."); return; }
         }
-        const reason = window.prompt(`Reason for ${scRatePct}% Service Charge:`) || "";
+        const reason = (await centeredTextPrompt("SC REASON", `Reason for ${scRatePct}% Service Charge:`, { brutalist: true })) || "";
         overrides.push({
           kind: "sc-waiver", valueBefore: fullSc, valueAfter: reducedSc,
           tabTotal, reason: reason.trim() || "(no reason given)",
@@ -3603,7 +3605,7 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
         `(implied ${impliedDisc}%) — Manager approval required for ANY discount.`
       );
       if (!ok) { setError("Manager PIN required for this discount."); return; }
-      overrideReason = window.prompt(`Reason for ${customDiscount}% walk-in discount:`) || "";
+      overrideReason = (await centeredTextPrompt("DISCOUNT REASON", `Reason for ${customDiscount}% walk-in discount:`, { brutalist: true })) || "";
     }
     setSaving(true);
     try {
@@ -3863,10 +3865,12 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
         {!isProxy && (
           <label style={{ display: "flex", alignItems: "center", gap: 10, background: isCorporate ? "#FBF3D6" : "#fff", border: "2px solid #000", borderRadius: 12, padding: "11px 14px", marginBottom: 12, cursor: "pointer" }}>
             <input type="checkbox" checked={isCorporate}
-              onChange={(e) => {
+              onChange={async (e) => {
                 if (e.target.checked) {
-                  const ok = window.confirm(
-                    "🏢 CORPORATE BOOKING?\n\nThis lets you assign MULTIPLE tables to ONE booking. All the tables act as ONE table — one order tab, one bill, one wallet link.\n\nConfirm this is a corporate group?"
+                  const ok = await centeredConfirm(
+                    "CORPORATE BOOKING?",
+                    "🏢 CORPORATE BOOKING?\n\nThis lets you assign MULTIPLE tables to ONE booking. All the tables act as ONE table — one order tab, one bill, one wallet link.\n\nConfirm this is a corporate group?",
+                    "YES", "CANCEL", true,
                   );
                   if (!ok) return;
                   setIsCorporate(true); setError("");
@@ -4150,13 +4154,13 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
 
   const submit = async () => {
     if (cart.length === 0) return;
-    if (isPastDate) { alert("⏪ Can't add an order on a past night. Switch the date to tonight first."); return; }
+    if (isPastDate) { await centeredAlert("PAST NIGHT", "⏪ Can't add an order on a past night. Switch the date to tonight first.", "error", true); return; }
     setSaving(true);
     try {
       // 🆕 2026-07-02 (Khushi) — notes travel PER ITEM (item.note) now; no round note.
       await addRoundToTable(docId, cart, captainName);
       onClose();
-    } catch (e: any) { alert(e.message); }
+    } catch (e: any) { await centeredAlert("ERROR", e.message, "error", true); }
     setSaving(false);
   };
 
@@ -4446,9 +4450,9 @@ async function printSettledBillShared(r: HodTableReservation, captainName: strin
   let reprintReason = "";
   let reprintApprovedBy = "";
   if (prevCount > 0) {
-    const reason = window.prompt(`🖨 REPRINT BILL — ${r.tableId}\n\nThis bill was already printed. WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)`);
+    const reason = await centeredTextPrompt("REPRINT BILL", `🖨 REPRINT BILL — ${r.tableId}\n\nThis bill was already printed. WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)`, { brutalist: true });
     if (!reason || !reason.trim()) return;
-    const approver = window.prompt("APPROVED BY (manager name):");
+    const approver = await centeredTextPrompt("APPROVED BY", "APPROVED BY (manager name):", { brutalist: true });
     if (approver === null) return;
     reprintReason = reason.trim().slice(0, 200);
     reprintApprovedBy = (approver || "").trim().slice(0, 60);
@@ -4724,7 +4728,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         : "#000";
 
   const handleArrive = async () => {
-    if (!confirm(`Mark ${r.customerName || "this guest"} as arrived?`)) return;
+    if (!(await centeredConfirm("MARK ARRIVED", `Mark ${r.customerName || "this guest"} as arrived?`, "YES", "CANCEL", true))) return;
     setBusy("arrive");
     try {
       await markGuestArrived(r._docId, r.bookingRef, captainName);
@@ -5106,7 +5110,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     const lastAt = Math.max(r.lastBillPrintedAt ? new Date(r.lastBillPrintedAt).getTime() : 0, lastPrintAtRef.current);
     if (prevCount > 0 && Date.now() - lastAt < BILL_REPRINT_DEBOUNCE_MS) {
       const secs = Math.ceil((BILL_REPRINT_DEBOUNCE_MS - (Date.now() - lastAt)) / 1000);
-      if (!window.confirm(`⚠ A bill was just printed ${Math.ceil((Date.now()-lastAt)/1000)}s ago.\n\nReprint anyway? (Wait ${secs}s to skip this prompt.)`)) return;
+      if (!(await centeredConfirm("REPRINT BILL", `⚠ A bill was just printed ${Math.ceil((Date.now()-lastAt)/1000)}s ago.\n\nReprint anyway? (Wait ${secs}s to skip this prompt.)`, "YES", "CANCEL", true))) return;
     }
     setPreviewBill(snap);
   };
@@ -5147,9 +5151,9 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       let reprintReasonC = "";
       let reprintApprovedByC = "";
       if (prevCountC > 0 && !(r as any).billStale) {
-        const reason = window.prompt(`🖨 REPRINT BILL — ${r.tableId}\n\nThis bill was already printed. WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)`);
+        const reason = await centeredTextPrompt("REPRINT BILL", `🖨 REPRINT BILL — ${r.tableId}\n\nThis bill was already printed. WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)`, { brutalist: true });
         if (!reason || !reason.trim()) { setBusy(""); return; }
-        const approver = window.prompt("APPROVED BY (manager name):");
+        const approver = await centeredTextPrompt("APPROVED BY", "APPROVED BY (manager name):", { brutalist: true });
         if (approver === null) { setBusy(""); return; }
         reprintReasonC = reason.trim().slice(0, 200);
         reprintApprovedByC = (approver || "").trim().slice(0, 60);
@@ -5234,7 +5238,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
           `POST-BILL switch on ${r.tableId} from "${fromSource}" (${fromDisc}%) → in-house.\nThis strips the aggregator discount AFTER the bill was already printed.`);
         if (!ok2) return;
       }
-      reason = window.prompt(`Reason for post-bill source/discount change on ${r.tableId}:`)?.trim() || "(no reason)";
+      reason = (await centeredTextPrompt("CHANGE REASON", `Reason for post-bill source/discount change on ${r.tableId}:`, { brutalist: true }))?.trim() || "(no reason)";
     } else {
       // L-A4 PRE-BILL: any source change needs Manager PIN + reason. The most
       // dangerous direction (aggregator → inhouse) ALSO needs Admin PIN per
@@ -5252,7 +5256,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             `Switching ${r.tableId} from "${fromSource}" (paid via aggregator at ${fromDisc}%) → in-house.\nThis strips the aggregator discount.`);
           if (!ok2) return;
         }
-        reason = window.prompt(`Reason for switching ${r.tableId} → "${value}":`)?.trim() || "(no reason)";
+        reason = (await centeredTextPrompt("SWITCH REASON", `Reason for switching ${r.tableId} → "${value}":`, { brutalist: true }))?.trim() || "(no reason)";
       }
       // D3-extension + ZERO TOLERANCE (Khushi 2026-06-24) — ANY pre-bill custom
       // discount beyond the source's implied default needs Manager PIN, even 1%.
@@ -5262,7 +5266,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         if (!ok) return;
         managerOverride = true;
         kind = "captain-discount-edit";
-        reason = window.prompt(`Reason for ${customDisc}% custom discount:`)?.trim() || (reason || "(no reason)");
+        reason = (await centeredTextPrompt("DISCOUNT REASON", `Reason for ${customDisc}% custom discount:`, { brutalist: true }))?.trim() || (reason || "(no reason)");
       }
     }
     try {
@@ -5278,7 +5282,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
           reason: reason || "(no reason)", kind, sourceBefore: fromSource, sourceAfter: value,
         });
       }
-    } catch (e: any) { alert(e.message); return; }
+    } catch (e: any) { await centeredAlert("ERROR", e.message, "error", true); return; }
     setAggOpen(false);
     setCustomDiscInput("");
   };
@@ -6105,7 +6109,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
               full booking detail). Modal kept clean for ordering / billing actions. */}
           {!billSettled && !staleUnsettled && (
             <button onClick={() => {
-              if (isPastDate) { alert("⏪ Can't add an order on a past night. Switch the date to tonight first."); return; }
+              if (isPastDate) { void centeredAlert("PAST NIGHT", "⏪ Can't add an order on a past night. Switch the date to tonight first.", "error", true); return; }
               // 🆕 2026-05-27 v3.68 (Khushi LIVE-NIGHT) — table-assigned gate.
               // Bill-due rows sometimes land in the captain's modal with no
               // table assigned (aggregator pre-arrival, walk-in waitlist) —
@@ -6229,7 +6233,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             <button onClick={async () => {
               // V3 anti-fraud #A2 — pre-flight cap check; abort early w/ clear msg.
               try { await assertCaptainCanVoid(captainName); }
-              catch (e: unknown) { alert(e instanceof Error ? e.message : "Void blocked."); return; }
+              catch (e: unknown) { await centeredAlert("VOID BLOCKED", e instanceof Error ? e.message : "Void blocked.", "error", true); return; }
               setShowVoidBill(true);
             }}
               title="Use ONLY when bill was printed but customer cannot/will not pay (Manager PIN required)"
@@ -6544,7 +6548,7 @@ function WhatsAppQrFallbackModal({ url, reason, customerName, tableId, onClose }
   // before WhatsApp was tried), so any of these paths opens the live menu.
   const copyLink = async () => {
     try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 2000); }
-    catch { alert("Copy failed — long-press the URL below to copy manually."); }
+    catch { await centeredAlert("COPY FAILED", "Copy failed — long-press the URL below to copy manually.", "error", true); }
   };
   const shareLink = async () => {
     if (typeof navigator !== "undefined" && (navigator as any).share) {
@@ -6764,7 +6768,7 @@ function BookingRow({ r, captainName, existingTables, allReservations, onClick }
             onClick={async (e) => {
               e.stopPropagation();
               if (arriving) return;
-              if (!confirm(`Mark ${r.customerName || "this guest"} as arrived?`)) return;
+              if (!(await centeredConfirm("MARK ARRIVED", `Mark ${r.customerName || "this guest"} as arrived?`, "YES", "CANCEL", true))) return;
               setArriving(true);
               try {
                 await markGuestArrived(r._docId, r.bookingRef, captainName);
@@ -9617,7 +9621,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
 
       <div style={{ padding: "10px 16px 0" }}>
         <button onClick={() => {
-          if (isPastDate) { alert("⏪ Can't seat a walk-in on a past night. Switch the date to tonight first."); return; }
+          if (isPastDate) { void centeredAlert("PAST NIGHT", "⏪ Can't seat a walk-in on a past night. Switch the date to tonight first.", "error", true); return; }
           setPendingOpenDocId(null); setWalkInPrefill(undefined); setShowWalkIn(true);
         }}
           disabled={isPastDate}
@@ -9651,7 +9655,7 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
           }
         }}
         onSelectFreeTable={(tableId) => {
-          if (isPastDate) { alert("⏪ Can't seat a walk-in on a past night. Switch the date to tonight first."); return; }
+          if (isPastDate) { void centeredAlert("PAST NIGHT", "⏪ Can't seat a walk-in on a past night. Switch the date to tonight first.", "error", true); return; }
           setPendingOpenDocId(null); setWalkInPrefill(tableId); setShowWalkIn(true);
         }}
         focusFloorKey={focusFloorKey}

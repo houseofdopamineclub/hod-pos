@@ -6,6 +6,7 @@ import {
   type HodCover, type HodBooking,
 } from "@/lib/firestore-hod";
 import { getOperationalNightStr } from "@/lib/utils-pos";
+import { centeredConfirm, centeredAlert } from "@/lib/centered-ui";
 
 // ── Discriminated union so the table can render both row types ───────────────
 type CoverRow  = { kind: "cover";  data: HodCover  };
@@ -219,7 +220,7 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
   const downloadCsv = async () => {
     if (downloading) return;
     const nights = Math.max(1, (new Date(toNight).getTime() - new Date(fromNight).getTime()) / 86400_000 + 1);
-    if (nights > 95 && !confirm(`This is ~${Math.round(nights)} nights of data — it may take a moment. Continue?`)) return;
+    if (nights > 95 && !(await centeredConfirm("LARGE EXPORT", `This is ~${Math.round(nights)} nights of data — it may take a moment. Continue?`, "YES", "CANCEL", true))) return;
     setDownloading(true);
     try {
       const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -277,7 +278,7 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (e: any) {
-      alert("Download failed: " + (e?.message || String(e)));
+      await centeredAlert("DOWNLOAD FAILED", "Download failed: " + (e?.message || String(e)), "error", true);
     } finally { setDownloading(false); }
   };
 

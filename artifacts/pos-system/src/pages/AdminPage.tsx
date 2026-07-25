@@ -17,7 +17,7 @@ import {
 import { FEATURES } from "@/lib/feature-flags";
 import { checkManagerPin, getManagerPinInfo, setManagerPin, type ManagerPinInfo } from "@/lib/manager-pin";
 import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp } from "@/lib/manager-otp";
-import { centeredPinPrompt } from "@/lib/centered-ui";
+import { centeredPinPrompt, centeredTextPrompt, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
 import { getTabletFloor, setTabletFloor, type TabletFloor, sha256,
   listSuspendedCaptainsToday, unlockCaptainVoids, type CaptainVoidStats,
   CaptainVoidStatsRulesError,
@@ -40,9 +40,9 @@ import BillReprintTab from "./BillReprintTab";
 // ROTATING Manager PIN (owner-settable in Boss → Staff, default 8888 —
 // lib/manager-pin.ts).
 async function requireManagerPinAdmin(reason: string): Promise<boolean> {
-  const pin = window.prompt(`🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`);
+  const pin = await centeredTextPrompt("MANAGER PIN REQUIRED", `🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`, { brutalist: true });
   if (!pin) return false;
-  if (!(await checkManagerPin(pin))) { alert("❌ WRONG MANAGER PIN."); return false; }
+  if (!(await checkManagerPin(pin))) { await centeredAlert("WRONG PIN", "❌ WRONG MANAGER PIN.", "error", true); return false; }
   return true;
 }
 
@@ -591,10 +591,11 @@ export default function AdminPage() {
     const existingPct = current?.discountPercent || 0;
     const existingAmt = current?.discountAmount || 0;
     const existingStr = existingPct ? `${existingPct}%` : existingAmt ? `₹${existingAmt}` : "NONE";
-    const input = window.prompt(
+    const input = await centeredTextPrompt(
+      "SET DISCOUNT",
       `💰 SET DISCOUNT for ${itemName}\nCurrent price: ₹${basePrice}\nCurrent discount: ${existingStr}\n\n` +
       `Enter discount as either:\n  • A percent like "10%" (max 50%)\n  • A flat rupee amount like "50" (max ₹${Math.floor(basePrice * 0.5)})\n  • Empty / "0" / "clear" to REMOVE the discount.`,
-      existingPct ? `${existingPct}%` : existingAmt ? `${existingAmt}` : ""
+      { brutalist: true, defaultValue: existingPct ? `${existingPct}%` : existingAmt ? `${existingAmt}` : "" }
     );
     if (input === null) return;
     const trimmed = input.trim().toLowerCase();
@@ -604,17 +605,17 @@ export default function AdminPage() {
       // Clear discount.
     } else if (trimmed.endsWith("%")) {
       const n = parseFloat(trimmed.slice(0, -1));
-      if (!isFinite(n) || n <= 0) { alert("❌ INVALID PERCENT."); return; }
-      if (n > 50) { alert("❌ DISCOUNT % CAPPED AT 50%."); return; }
+      if (!isFinite(n) || n <= 0) { await centeredAlert("INVALID PERCENT", "❌ INVALID PERCENT.", "error", true); return; }
+      if (n > 50) { await centeredAlert("CAPPED", "❌ DISCOUNT % CAPPED AT 50%.", "error", true); return; }
       discountPercent = Math.round(n * 100) / 100;
     } else {
       const n = parseFloat(trimmed);
-      if (!isFinite(n) || n <= 0) { alert("❌ INVALID AMOUNT."); return; }
-      if (n >= basePrice) { alert("❌ DISCOUNT MUST BE LESS THAN ITEM PRICE."); return; }
-      if (n > basePrice * 0.5) { alert(`❌ MAX DISCOUNT IS ₹${Math.floor(basePrice * 0.5)} (50% OF PRICE).`); return; }
+      if (!isFinite(n) || n <= 0) { await centeredAlert("INVALID AMOUNT", "❌ INVALID AMOUNT.", "error", true); return; }
+      if (n >= basePrice) { await centeredAlert("TOO BIG", "❌ DISCOUNT MUST BE LESS THAN ITEM PRICE.", "error", true); return; }
+      if (n > basePrice * 0.5) { await centeredAlert("TOO BIG", `❌ MAX DISCOUNT IS ₹${Math.floor(basePrice * 0.5)} (50% OF PRICE).`, "error", true); return; }
       discountAmount = Math.round(n);
     }
-    const reason = window.prompt(`📝 REASON FOR THIS DISCOUNT?\n(E.g. SLOW MOVING, FESTIVAL, NEAR EXPIRY, MGMT CALL)`, current?.discountReason || "") || "";
+    const reason = (await centeredTextPrompt("DISCOUNT REASON", `📝 REASON FOR THIS DISCOUNT?\n(E.g. SLOW MOVING, FESTIVAL, NEAR EXPIRY, MGMT CALL)`, { brutalist: true, defaultValue: current?.discountReason || "" })) || "";
     if (!(await requireManagerPinAdmin(
       `${discountPercent || discountAmount ? "SET" : "CLEAR"} DISCOUNT on ${itemName}` +
       (discountPercent ? ` (${discountPercent}% OFF)` : discountAmount ? ` (₹${discountAmount} OFF)` : "")
@@ -1000,7 +1001,7 @@ export default function AdminPage() {
                 </div>
                 <button
                   onClick={async () => {
-                    if (!confirm("Seed 8 door-access staff to Firestore?\n\n• Safe to click multiple times (skips existing).\n• Default PIN = 100+last3 of Emp ID.\n• PROCEED?")) return;
+                    if (!(await centeredConfirm("SEED DOOR STAFF", "Seed 8 door-access staff to Firestore?\n\n• Safe to click multiple times (skips existing).\n• Default PIN = 100+last3 of Emp ID.\n• PROCEED?", "YES", "CANCEL", true))) return;
                     let created = 0, existed = 0;
                     const failures: string[] = [];
                     for (const s of DOOR_STAFF_SEED) {
@@ -1035,7 +1036,7 @@ export default function AdminPage() {
                     const failPart = failures.length
                       ? `\n\n❌ FAILED (${failures.length}):\n${failures.join("\n")}\n\n→ FALLBACK: open Add Staff above and add the failed ones manually.`
                       : "";
-                    alert(`${failures.length ? "⚠ PARTIAL" : "✅ DONE"}\n\nNewly added: ${created}\nAlready existed (skipped): ${existed}${failPart}`);
+                    await centeredAlert(failures.length ? "PARTIAL" : "DONE", `${failures.length ? "⚠ PARTIAL" : "✅ DONE"}\n\nNewly added: ${created}\nAlready existed (skipped): ${existed}${failPart}`, failures.length ? "error" : "success", true);
                   }}
                   className="px-4 py-2 text-sm font-black uppercase"
                   style={{ background: "#F2C744", color: "#000", border: "2px solid #000", boxShadow: SHADOW_LG }}>
@@ -1163,7 +1164,7 @@ export default function AdminPage() {
                         </button>
                       )}
                       {hasRole("admin") && s.role !== "admin" && (
-                        <button onClick={() => { if (s.id && confirm(`Delete ${s.name}? This cannot be undone.`)) deleteStaffMember(s.id); }}
+                        <button onClick={async () => { if (s.id && (await centeredConfirm("DELETE STAFF", `Delete ${s.name}? This cannot be undone.`, "YES", "CANCEL", true))) deleteStaffMember(s.id); }}
                           className="text-xs px-2 py-1 font-bold"
                           style={{ background: "#FFF0EE", color: "#FF5733", border: "2px solid #FF5733", boxShadow: SHADOW_SM }}>Delete</button>
                       )}
@@ -1497,7 +1498,7 @@ export default function AdminPage() {
                         staffRole: (currentStaff?.role || "admin") as StaffRole, details: { enabled: next },
                       }).catch(() => {});
                     } catch (e: any) {
-                      alert(`❌ Could not update setting: ${e?.message || e}`);
+                      await centeredAlert("UPDATE FAILED", `❌ Could not update setting: ${e?.message || e}`, "error", true);
                     } finally { setDoorPricingSaving(false); }
                   }}
                   disabled={doorPricingSaving}
@@ -1544,7 +1545,7 @@ export default function AdminPage() {
                         staffRole: (currentStaff?.role || "admin") as StaffRole, details: { enabled: next },
                       }).catch(() => {});
                     } catch (e: any) {
-                      alert(`❌ Could not update setting: ${e?.message || e}`);
+                      await centeredAlert("UPDATE FAILED", `❌ Could not update setting: ${e?.message || e}`, "error", true);
                     } finally { setTablePricingSaving(false); }
                   }}
                   disabled={tablePricingSaving}
@@ -1694,24 +1695,26 @@ function CaptainLocksTab({ adminName }: { adminName: string }) {
   useEffect(() => { load(); }, []);
 
   const handleUnlock = async (row: CaptainVoidStats) => {
-    const pin = window.prompt(
+    const pin = await centeredTextPrompt(
+      "UNLOCK VOIDS",
       `🔓 UNLOCK ${row.captainName.toUpperCase()} FOR VOIDS\n\n` +
       `Tonight so far: ${row.voidCount} voids · ₹${row.voidValue}\n` +
       `Reason locked: ${row.suspendReason || "—"}\n\n` +
       `This RESETS their void counter to 0 — they get a fresh cap.\n` +
       `Make sure you've spoken to them on the phone first.\n\n` +
-      `ENTER 4-DIGIT ADMIN PIN (9999):`
+      `ENTER 4-DIGIT ADMIN PIN (9999):`,
+      { brutalist: true }
     );
     if (!pin) return;
     const h = await sha256(pin.trim());
-    if (h !== ADMIN_HASH_LOCKS) { alert("❌ WRONG ADMIN PIN."); return; }
+    if (h !== ADMIN_HASH_LOCKS) { await centeredAlert("WRONG PIN", "❌ WRONG ADMIN PIN.", "error", true); return; }
     setUnlocking(row.id);
     try {
       await unlockCaptainVoids(row.id, adminName);
-      alert(`✅ ${row.captainName.toUpperCase()} UNLOCKED.\n\nThey can void again. Counter reset to 0.\nUnlock logged for the audit.`);
+      await centeredAlert("UNLOCKED", `✅ ${row.captainName.toUpperCase()} UNLOCKED.\n\nThey can void again. Counter reset to 0.\nUnlock logged for the audit.`, "success", true);
       await load();
     } catch (e: unknown) {
-      alert("Unlock failed: " + (e instanceof Error ? e.message : String(e)));
+      await centeredAlert("UNLOCK FAILED", "Unlock failed: " + (e instanceof Error ? e.message : String(e)), "error", true);
     }
     setUnlocking(null);
   };

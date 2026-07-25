@@ -23,6 +23,7 @@ import {
   getTableCapacity,
   type HodWaitlistEntry, type HodTableReservation,
 } from "@/lib/firestore-hod";
+import { centeredAlert } from "@/lib/centered-ui";
 
 type Offer = { freedTableId: string; entry: HodWaitlistEntry };
 
@@ -194,7 +195,7 @@ export default function WaitlistAutoMatch({ date }: { date: string }) {
       // After seating, drain any remaining freed tables for other parties.
       void tryShowNextOffer();
     } catch (e: any) {
-      alert("Failed to mark seated: " + (e?.message || "unknown") + ". Reservation NOT updated — re-assign manually in TABLES tab.");
+      await centeredAlert("SEAT FAILED", "Failed to mark seated: " + (e?.message || "unknown") + ". Reservation NOT updated — re-assign manually in TABLES tab.", "error", true);
     }
   };
 

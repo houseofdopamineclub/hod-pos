@@ -21,6 +21,7 @@ import { sha256 } from "@/lib/firestore-hod";
 import { checkManagerPin } from "@/lib/manager-pin";
 import { HOD_MENU_ITEMS } from "@/lib/hod-menu";
 import type { StaffMember, MenuOverride } from "@/lib/types";
+import { centeredTextPrompt, centeredConfirm } from "@/lib/centered-ui";
 
 // Same ROTATING manager PIN gate used elsewhere in AdminPage (owner-settable,
 // default 8888 — lib/manager-pin.ts).
@@ -216,9 +217,9 @@ export default function MenuEditor({ currentStaff }: Props) {
       return next;
     });
   };
-  const deleteItem = (ci: number, ii: number) => {
+  const deleteItem = async (ci: number, ii: number) => {
     const item = draft[ci].items[ii];
-    if (!window.confirm(`Delete "${item.n}" from ${draft[ci].cat}?`)) return;
+    if (!(await centeredConfirm("DELETE ITEM", `Delete "${item.n}" from ${draft[ci].cat}?`, "YES", "CANCEL", true))) return;
     setDraft((d) => {
       const next = deepClone(d);
       next[ci].items.splice(ii, 1);
@@ -241,8 +242,8 @@ export default function MenuEditor({ currentStaff }: Props) {
       return next;
     });
   };
-  const renameCategory = (ci: number) => {
-    const next = window.prompt("Rename category", draft[ci].cat);
+  const renameCategory = async (ci: number) => {
+    const next = await centeredTextPrompt("RENAME CATEGORY", "Rename category", { brutalist: true, defaultValue: draft[ci].cat });
     if (next === null) return;
     const trimmed = next.trim();
     if (!trimmed) return;
@@ -252,23 +253,25 @@ export default function MenuEditor({ currentStaff }: Props) {
       return out;
     });
   };
-  const deleteCategory = (ci: number) => {
-    if (!window.confirm(`Delete entire category "${draft[ci].cat}" and its ${draft[ci].items.length} items?`)) return;
+  const deleteCategory = async (ci: number) => {
+    if (!(await centeredConfirm("DELETE CATEGORY", `Delete entire category "${draft[ci].cat}" and its ${draft[ci].items.length} items?`, "YES", "CANCEL", true))) return;
     setDraft((d) => {
       const out = deepClone(d);
       out.splice(ci, 1);
       return out;
     });
   };
-  const addCategory = () => {
-    const name = window.prompt("New category name (e.g. Cigarettes, Hookah, Mocktails)");
+  const addCategory = async () => {
+    const name = await centeredTextPrompt("NEW CATEGORY", "New category name (e.g. Cigarettes, Hookah, Mocktails)", { brutalist: true });
     if (!name) return;
     setDraft((d) => [...d, { cat: name.trim(), items: [] }]);
   };
   const restoreDefaults = async () => {
-    if (!window.confirm(
-      `Restore the default ${VENUE_MENU_TAB_LABELS[tabId]} menu? This wipes the current draft and seeds it from the canonical hardcoded list. You still have to Publish to push it live.`
-    )) return;
+    if (!(await centeredConfirm(
+      "RESTORE DEFAULTS",
+      `Restore the default ${VENUE_MENU_TAB_LABELS[tabId]} menu? This wipes the current draft and seeds it from the canonical hardcoded list. You still have to Publish to push it live.`,
+      "YES", "CANCEL", true
+    ))) return;
     setDraft(deepClone(defaultVenueMenuTab(tabId).categories));
   };
 
@@ -336,12 +339,13 @@ export default function MenuEditor({ currentStaff }: Props) {
   const setBulkDiscount = async () => {
     const targetItems = HOD_MENU_ITEMS;
     const scopeLabel = `ALL ${targetItems.length} menu items`;
-    const input = window.prompt(
+    const input = await centeredTextPrompt(
+      "BULK DISCOUNT",
       `💰 BULK DISCOUNT — apply to ${scopeLabel}\n\n` +
       `Enter percent like "10%" or "20%" (max 50%).\n` +
       `Empty / "0" / "clear" to REMOVE discount from all these items.\n\n` +
       `⚠ This OVERWRITES any existing per-item discounts on these items.`,
-      "10%"
+      { brutalist: true, defaultValue: "10%" }
     );
     if (input === null) return;
     const trimmed = input.trim().toLowerCase();
@@ -356,10 +360,11 @@ export default function MenuEditor({ currentStaff }: Props) {
       if (n > 50) { showNotice("err", "CAPPED AT 50%", "Bulk discount can't exceed 50%."); return; }
       discountPercent = Math.round(n * 100) / 100;
     }
-    const reason = window.prompt(
+    const reason = await centeredTextPrompt(
+      "DISCOUNT REASON",
       `📝 REASON FOR THIS BULK ${clearing ? "CLEAR" : "DISCOUNT"}?\n` +
       `(E.g. HAPPY HOUR 6-9PM, FRIDAY SPECIAL, FESTIVAL, MGMT CALL)`,
-      clearing ? "BULK CLEAR" : "HAPPY HOUR"
+      { brutalist: true, defaultValue: clearing ? "BULK CLEAR" : "HAPPY HOUR" }
     );
     if (reason === null) return;
     if (!(await requireManagerPin(
@@ -438,8 +443,8 @@ export default function MenuEditor({ currentStaff }: Props) {
         {VENUE_MENU_TAB_ORDER.map((t) => (
           <button
             key={t}
-            onClick={() => {
-              if (dirty && !window.confirm("You have unsaved changes. Discard them and switch tabs?")) return;
+            onClick={async () => {
+              if (dirty && !(await centeredConfirm("UNSAVED CHANGES", "You have unsaved changes. Discard them and switch tabs?", "YES", "CANCEL", true))) return;
               // Leaving the tab exits rooftop select mode — otherwise the
               // select-mode name-edit lock would bleed into drink tabs
               // (which have no Exit Select button). Architect-review fix.

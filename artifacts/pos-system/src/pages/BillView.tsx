@@ -13,6 +13,7 @@ import { useStaff } from "@/lib/staff-context";
 import { STAFF_AUTH_ENABLED, serverVerifyManagerPin } from "@/lib/staff-auth";
 import type { POSOrder, PaymentMethod, BillPayment, OrderItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { centeredAlert } from "@/lib/centered-ui";
 
 type DiscountType = "percent" | "flat";
 type SplitMode = "none" | "equal" | "custom";
@@ -236,7 +237,7 @@ export default function BillView() {
 
   const handleThermalBillPrint = async (isDuplicate = false) => {
     if (!order || !activeItems.length) {
-      alert("No items to print");
+      await centeredAlert("NO ITEMS", "No items to print", "error", true);
       return;
     }
     const ok = await printBillThermal({
@@ -260,9 +261,10 @@ export default function BillView() {
       billNumber: billId || undefined,
       isDuplicate,
     });
-    alert(ok
+    await centeredAlert(ok ? "BILL PRINTING" : "PRINT FAILED", ok
       ? "🖨 Bill sent to thermal printer.\nWatch the bill printer for paper."
-      : "❌ Failed to enqueue bill print. Check internet."
+      : "❌ Failed to enqueue bill print. Check internet.",
+      ok ? "success" : "error", true
     );
     if (ok && billId && isDuplicate) {
       await incrementBillPrintCount(billId);

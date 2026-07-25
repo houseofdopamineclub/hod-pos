@@ -5,11 +5,12 @@ import {
   query, orderBy, onSnapshot, serverTimestamp,
 } from "firebase/firestore";
 import { checkManagerPin } from "@/lib/manager-pin";
+import { centeredTextPrompt, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
 
 async function requireManagerPin(reason: string): Promise<boolean> {
-  const pin = window.prompt(`🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`);
+  const pin = await centeredTextPrompt("MANAGER PIN REQUIRED", `🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`, { brutalist: true });
   if (!pin) return false;
-  if (!(await checkManagerPin(pin))) { alert("❌ WRONG MANAGER PIN."); return false; }
+  if (!(await checkManagerPin(pin))) { await centeredAlert("WRONG PIN", "❌ WRONG MANAGER PIN.", "error", true); return false; }
   return true;
 }
 
@@ -159,7 +160,7 @@ export default function KnowledgeBaseAdmin() {
   };
 
   const handleSave = async () => {
-    if (!question.trim() || !answer.trim()) { alert("Question and answer required"); return; }
+    if (!question.trim() || !answer.trim()) { await centeredAlert("MISSING FIELDS", "Question and answer required", "error", true); return; }
     if (!(await requireManagerPin(editingId ? "Update knowledge" : "Add knowledge"))) return;
     setSaving(true);
     try {
@@ -176,7 +177,7 @@ export default function KnowledgeBaseAdmin() {
         });
       }
       resetForm();
-    } catch (e: any) { alert("Error: " + e?.message); }
+    } catch (e: any) { await centeredAlert("ERROR", "Error: " + e?.message, "error", true); }
     setSaving(false);
   };
 
@@ -184,8 +185,8 @@ export default function KnowledgeBaseAdmin() {
   const handleBulkSeed = async () => {
     const existingQuestions = new Set(entries.map((e) => e.question.trim().toLowerCase()));
     const toAdd = STARTER_PACK.filter((s) => !existingQuestions.has(s.q.trim().toLowerCase()));
-    if (toAdd.length === 0) { alert("✅ All starter entries already loaded! Bot KB is fully seeded."); return; }
-    if (!confirm(`Add ${toAdd.length} curated HOD knowledge entries to the bot?\n\n(Duplicates skipped automatically.)`)) return;
+    if (toAdd.length === 0) { await centeredAlert("ALREADY SEEDED", "✅ All starter entries already loaded! Bot KB is fully seeded.", "info", true); return; }
+    if (!(await centeredConfirm("BULK SEED", `Add ${toAdd.length} curated HOD knowledge entries to the bot?\n\n(Duplicates skipped automatically.)`, "YES", "CANCEL", true))) return;
     if (!(await requireManagerPin(`Bulk-add ${toAdd.length} starter entries`))) return;
     setBulkLoading(true);
     let ok = 0, fail = 0;
@@ -199,13 +200,13 @@ export default function KnowledgeBaseAdmin() {
       } catch (e) { console.error("[kb][bulk] add failed:", e); fail++; }
     }
     setBulkLoading(false);
-    alert(`✅ DONE!\n\nAdded: ${ok} entries\n${fail > 0 ? `Failed: ${fail}\n` : ""}Bot will use them on the next message — no redeploy needed.`);
+    await centeredAlert("DONE", `✅ DONE!\n\nAdded: ${ok} entries\n${fail > 0 ? `Failed: ${fail}\n` : ""}Bot will use them on the next message — no redeploy needed.`, "success", true);
   };
 
   const handleDelete = async (id: string, q: string) => {
-    if (!confirm(`Delete "${q}"?`)) return;
+    if (!(await centeredConfirm("DELETE ENTRY", `Delete "${q}"?`, "YES", "CANCEL", true))) return;
     if (!(await requireManagerPin("Delete knowledge"))) return;
-    try { await deleteDoc(doc(db, "posBotKnowledge", id)); } catch (e: any) { alert("Error: " + e?.message); }
+    try { await deleteDoc(doc(db, "posBotKnowledge", id)); } catch (e: any) { await centeredAlert("ERROR", "Error: " + e?.message, "error", true); }
   };
 
   const startEdit = (entry: KnowledgeEntry) => {

@@ -16,7 +16,7 @@ import {
   newPrepaidCapDiag, GST_NIGHT_SCHEMA,
   buildSettledPayMap, applySettledPayFallback, dropVoidedBills, type SettledPayInfo, type SettledPayLookup,
 } from "@/lib/gst-engine";
-import { closeOnBackdrop } from "@/lib/centered-ui";
+import { closeOnBackdrop, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
 
 const GOLD = "#C9A84C";
 const RED = "#EF4444";
@@ -242,7 +242,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   useEffect(() => { load(); }, []);
 
   const loadPast = async () => {
-    if (!dlFrom) { alert("Pick a From date first."); return; }
+    if (!dlFrom) { await centeredAlert("PICK A DATE", "Pick a From date first.", "error", true); return; }
     setPastLoading(true);
     try {
       const start = nightStartMsOf(dlFrom);
@@ -308,9 +308,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         return t >= start && t <= end;
       });
       setExtraEvents([...loaded, ...voidsInWindow]);
-      if (loaded.length === 0) alert("No bills found in that date range.");
+      if (loaded.length === 0) await centeredAlert("NO BILLS", "No bills found in that date range.", "info", true);
     } catch (e: any) {
-      alert("Could not load past bills: " + (e?.message || String(e)));
+      await centeredAlert("LOAD FAILED", "Could not load past bills: " + (e?.message || String(e)), "error", true);
     }
     setPastLoading(false);
   };
@@ -596,9 +596,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     const startMs = istParse(rngFromDate || istDateStr(nightStart), rngFromTime || istTimeStr(nightStart));
     const endMs = istParse(rngToDate || istDateStr(Date.now()), rngToTime || istTimeStr(Date.now()));
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
-      alert("Pick a valid From/To — To must be after From."); return;
+      await centeredAlert("INVALID RANGE", "Pick a valid From/To — To must be after From.", "error", true); return;
     }
-    if (endMs - startMs > 45 * 86_400_000) { alert("Range too big — pick 45 days or less."); return; }
+    if (endMs - startMs > 45 * 86_400_000) { await centeredAlert("RANGE TOO BIG", "Range too big — pick 45 days or less.", "error", true); return; }
     setRangeLoading(true);
     try {
       const [{ bills, kots }, voidEvents] = await Promise.all([
@@ -647,7 +647,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       const lbl = (ms: number) => new Date(ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true });
       setRangeLabel(`${lbl(startMs)} → ${lbl(endMs)}`);
     } catch (e: any) {
-      alert("Could not load that range: " + (e?.message || String(e)));
+      await centeredAlert("LOAD FAILED", "Could not load that range: " + (e?.message || String(e)), "error", true);
     }
     setRangeLoading(false);
   };
@@ -709,13 +709,15 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     // exactly the next night's noon is NOT pulled into this night (exclusive boundary).
     const end = nightStartMsOf(dlTo) + 86_400_000 - 1;
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
-      alert("Please pick a valid date range — 'To' must be on or after 'From'."); return;
+      await centeredAlert("INVALID RANGE", "Please pick a valid date range — 'To' must be on or after 'From'.", "error", true); return;
     }
     const nights = Math.round((end + 1 - start) / 86_400_000);
-    if (nights > 7 && !window.confirm(
+    if (nights > 7 && !(await centeredConfirm(
+      "LARGE DOWNLOAD",
       `This will download ${nights} nights of bills + KOTs straight from the cloud.\n\n` +
-      `Bigger ranges read more data (a small cost). Pick the smallest range you need.\n\nContinue?`
-    )) return;
+      `Bigger ranges read more data (a small cost). Pick the smallest range you need.\n\nContinue?`,
+      "YES", "CANCEL", true
+    ))) return;
 
     setDownloading(true);
     try {
@@ -1067,7 +1069,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (e: any) {
-      alert("Download failed — couldn't read that date range from the cloud.\n\n" + (e?.message || String(e)));
+      await centeredAlert("DOWNLOAD FAILED", "Download failed — couldn't read that date range from the cloud.\n\n" + (e?.message || String(e)), "error", true);
     } finally {
       setDownloading(false);
     }
@@ -1730,8 +1732,16 @@ async function fetchVoidEventsByRange(startMs: number, endMs: number): Promise<A
   }
   const uniq = Array.from(new Set(dates));
   const out: AuditEvent[] = [];
+  // 🆕 2026-07-25 (owner: "past-night voids show 0") — a RELEASED table is
+  // ARCHIVED to `tableHistory` (full copy, voidLog included) and the live
+  // tableReservations doc goes away. Past-night voids therefore live in
+  // tableHistory, not tableReservations — read BOTH (same as Agents Report),
+  // dedupe below in case a doc is momentarily in both during release.
+  const seenVoidKeys = new Set<string>();
+  const seenOvKeys = new Set<string>();
+  for (const colName of ["tableReservations", "tableHistory"]) {
   for (let i = 0; i < uniq.length; i += 10) {
-    const qy = query(collection(db, "tableReservations"), where("date", "in", uniq.slice(i, i + 10)));
+    const qy = query(collection(db, colName), where("date", "in", uniq.slice(i, i + 10)));
     const snap = await getDocs(qy);
     snap.forEach((d) => {
       const data = d.data() as Record<string, unknown>;
@@ -1740,6 +1750,9 @@ async function fetchVoidEventsByRange(startMs: number, endMs: number): Promise<A
       const docPhone = String((data as any).phone || "");
       const voidLog = Array.isArray(data.voidLog) ? data.voidLog as Array<Record<string, unknown>> : [];
       for (const v of voidLog) {
+        const vk = `${v.at}|${v.tableId || tableId}|${v.valueLost ?? v.billTotal}|${v.kind}`;
+        if (seenVoidKeys.has(vk)) continue;
+        seenVoidKeys.add(vk);
         out.push({
           kind: "void",
           at: String(v.at || new Date().toISOString()),
@@ -1764,6 +1777,9 @@ async function fetchVoidEventsByRange(startMs: number, endMs: number): Promise<A
       const docBillNo = String((data as any).invoiceNumber || (data as any).billNumber || "");
       const docCaptain = String((data as any).captainName || "");
       for (const o of ovLog) {
+        const ok = `${o.at}|${tableId}|${o.kind}|${o.valueAfter}`;
+        if (seenOvKeys.has(ok)) continue;
+        seenOvKeys.add(ok);
         out.push({
           kind: "override",
           at: String(o.at || new Date().toISOString()),
@@ -1778,6 +1794,7 @@ async function fetchVoidEventsByRange(startMs: number, endMs: number): Promise<A
         });
       }
     });
+  }
   }
   return out;
 }

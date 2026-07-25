@@ -25,6 +25,7 @@ import {
   recallKDSItem,
   type HodKDSItem,
 } from "@/lib/firestore-hod";
+import { centeredAlert } from "@/lib/centered-ui";
 
 // 🆕 2026-07-02 (Khushi — BAR KDS) — the KDS screen now serves FOUR stations:
 // both kitchens AND both bars. A bar tablet opens this same screen and taps
@@ -397,7 +398,7 @@ export default function KitchenMode() {
       if (row) fireRunnerKOT([row], currentStaff.name);
     } catch (e) {
       console.error("[KDS] bump failed", e);
-      alert("❌ BUMP FAILED — TRY AGAIN. (Paper KOT still works.)");
+      await centeredAlert("BUMP FAILED", "❌ BUMP FAILED — TRY AGAIN. (Paper KOT still works.)", "error", true);
     } finally {
       setBusyIds((p) => {
         const n = new Set(p);
@@ -417,7 +418,7 @@ export default function KitchenMode() {
     try {
       const res = await bumpKDSGroup(ids, currentStaff.name);
       if (res.fail > 0) {
-        alert(`⚠ BUMPED ${res.ok}, FAILED ${res.fail}. RETRY FAILED ONES INDIVIDUALLY.`);
+        await centeredAlert("PARTIAL BUMP", `⚠ BUMPED ${res.ok}, FAILED ${res.fail}. RETRY FAILED ONES INDIVIDUALLY.`, "error", true);
       }
       // Runner chit(s) ONLY for rows that actually bumped; grouped one-per-table.
       const okSet = new Set(res.okIds);

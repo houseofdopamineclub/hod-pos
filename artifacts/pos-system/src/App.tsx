@@ -4,6 +4,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StaffProvider, useStaff } from "@/lib/staff-context";
 import { IdleLockOverlay } from "@/components/SessionOverlays";
+import { centeredAlert } from "@/lib/centered-ui";
 import LoginPage from "@/pages/LoginPage";
 // 🆕 2026-05-27 v3.105 (Khushi) — FloorView (legacy table-grid POS) RETIRED.
 // Root "/" now redirects to /admin which is the new BOSS MODE landing
@@ -125,7 +126,11 @@ if (typeof window !== "undefined") {
     const eff = localStorage.getItem("hod_tablet_floor") || "first";
     const counter2 = localStorage.getItem("hod_bill_counter") === "2";
     const billDest = eff === "ground" ? (counter2 ? "gf_bill2 (COUNTER 2)" : "gf_bill") : eff === "rooftop" ? "rt_bill" : "ff_bill";
-    alert(`✅ This tablet is now set to: ${eff.toUpperCase()} FLOOR${counter2 ? " — BILL COUNTER 2" : ""}\n\nDrinks → ${eff === "ground" ? "gf_bar" : eff === "first" ? "ff_bar" : "rt_bar"}\nBills → ${billDest}`);
+    void centeredAlert(
+      "TABLET FLOOR SET",
+      `This tablet is now set to: ${eff.toUpperCase()} FLOOR${counter2 ? " — BILL COUNTER 2" : ""}\n\nDrinks → ${eff === "ground" ? "gf_bar" : eff === "first" ? "ff_bar" : "rt_bar"}\nBills → ${billDest}`,
+      "success", true,
+    );
   }
 }
 

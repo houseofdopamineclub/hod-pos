@@ -46,6 +46,7 @@ import {
   type AccountSummary, type RunningSummary,
 } from "@/lib/venue-sales";
 import { HOD_MENU_ITEMS } from "@/lib/hod-menu";
+import { centeredTextPrompt, centeredAlert } from "@/lib/centered-ui";
 
 const GOLD = "#C9A84C";
 const RED = "#ef4444";
@@ -194,7 +195,7 @@ function csvEscape(v: any): string {
   return s;
 }
 function downloadCSV(filename: string, rows: Array<Record<string, any>>): void {
-  if (!rows.length) { alert("Nothing to export — no rows in current view."); return; }
+  if (!rows.length) { void centeredAlert("NOTHING TO EXPORT", "Nothing to export — no rows in current view.", "info", true); return; }
   const headers = Object.keys(rows[0]);
   const lines = [headers.join(",")];
   for (const r of rows) lines.push(headers.map((h) => csvEscape(r[h])).join(","));
@@ -699,7 +700,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
   };
 
   const exportAccountSummary = () => {
-    if (!salesData) { alert("Load the report first."); return; }
+    if (!salesData) { void centeredAlert("NO REPORT", "Load the report first.", "info", true); return; }
     const { from, to, sum } = salesData;
     const m2 = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const esc = (v: unknown) => { const str = v == null ? "" : String(v); return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str; };
@@ -1360,7 +1361,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
       }
     }
     if (rows.length === 0) {
-      alert("No KOT items printed yet for this date.\n\nItems only export AFTER captain hits Print KOT (status flips from 'preparing' to 'activated').");
+      void centeredAlert("NO KOT ITEMS", "No KOT items printed yet for this date.\n\nItems only export AFTER captain hits Print KOT (status flips from 'preparing' to 'activated').", "info", true);
       return;
     }
     downloadCSV(`HOD_Items_DigiPos_${today}.csv`, rows);
@@ -1481,7 +1482,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
   // sheet so the operations lead can chase Pine Labs / Razorpay support
   // for missed webhooks and short-settlements.
   const exportReconIssues = () => {
-    if (!reconResult) { alert("Upload a settlement file first."); return; }
+    if (!reconResult) { void centeredAlert("NO FILE", "Upload a settlement file first.", "info", true); return; }
     const rows = reconResult.issues.map((i) => ({
       Date: today,
       Vendor: reconResult.vendor,
@@ -2285,16 +2286,18 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
                           {t.status === "success" ? (
                             <button
                               onClick={async () => {
-                                const pin = window.prompt(
+                                const pin = await centeredTextPrompt(
+                                  "REFUND CHARGE",
                                   `🔒 Refund ₹${Number(t.amount || 0).toLocaleString()} to ${t.cardNetwork || "card"}${t.last4 ? ` ••••${t.last4}` : ""}?\n\nBooking: ${t.bookingRef || "—"}\n\nEnter Manager PIN to authorise:`,
+                                  { brutalist: true },
                                 );
                                 if (!pin) return;
-                                if (!/^\d{4,6}$/.test(pin.trim())) { alert("❌ Manager PIN must be 4–6 digits."); return; }
+                                if (!/^\d{4,6}$/.test(pin.trim())) { await centeredAlert("INVALID PIN", "❌ Manager PIN must be 4–6 digits.", "error", true); return; }
                                 setEdcRefunding(prev => ({ ...prev, [t.id]: true }));
                                 const r = await refundEdcCharge({ txnId: t.id, managerPin: pin.trim() });
                                 setEdcRefunding(prev => { const n = { ...prev }; delete n[t.id]; return n; });
                                 if (r.ok) {
-                                  alert(`✅ Refund dispatched${r.refundId ? ` · ref ${r.refundId}` : ""}. Live status will update in a moment.`);
+                                  await centeredAlert("REFUND DISPATCHED", `✅ Refund dispatched${r.refundId ? ` · ref ${r.refundId}` : ""}. Live status will update in a moment.`, "success", true);
                                 } else {
                                   const reasonMap: Record<string, string> = {
                                     bad_pin: "Manager PIN rejected.",
@@ -2303,7 +2306,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
                                     vendor_error: r.errorMessage || "Vendor rejected the refund.",
                                     error: r.errorMessage || "Unexpected error.",
                                   };
-                                  alert(`❌ Refund failed: ${reasonMap[r.reason || "error"] || r.errorMessage || r.reason || "error"}`);
+                                  await centeredAlert("REFUND FAILED", `❌ Refund failed: ${reasonMap[r.reason || "error"] || r.errorMessage || r.reason || "error"}`, "error", true);
                                 }
                               }}
                               disabled={!!edcRefunding[t.id]}

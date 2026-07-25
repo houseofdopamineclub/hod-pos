@@ -12,6 +12,7 @@ import {
   searchPrintedBills, reprintStoredBill, type StoredBillDoc,
 } from "@/lib/firestore-hod";
 import { checkManagerPin } from "@/lib/manager-pin";
+import { centeredTextPrompt, centeredAlert } from "@/lib/centered-ui";
 
 const SHADOW_MD = "3px 3px 0px #000";
 const SHADOW_SM = "2px 2px 0px #000";
@@ -52,14 +53,14 @@ export default function BillReprintTab({ staffName }: { staffName: string }) {
 
   const doReprint = async (b: StoredBillDoc) => {
     if (printingId) return;
-    const pin = window.prompt(`🔒 MANAGER PIN REQUIRED\n\nREPRINT BILL ${b.billNumber || b.id}\n(${b.customerName || b.tableId} · ${inr(b.amounts.total)})\n\nENTER 4-DIGIT MANAGER PIN:`);
+    const pin = await centeredTextPrompt("REPRINT BILL", `🔒 MANAGER PIN REQUIRED\n\nREPRINT BILL ${b.billNumber || b.id}\n(${b.customerName || b.tableId} · ${inr(b.amounts.total)})\n\nENTER 4-DIGIT MANAGER PIN:`, { brutalist: true });
     if (!pin) return;
-    if (!(await checkManagerPin(pin))) { alert("❌ WRONG MANAGER PIN."); return; }
+    if (!(await checkManagerPin(pin))) { await centeredAlert("WRONG PIN", "❌ WRONG MANAGER PIN.", "error", true); return; }
     setPrintingId(b.id);
     try {
       const ok = await reprintStoredBill(b, staffName);
       if (ok) setPrintedIds((m) => ({ ...m, [b.id]: true }));
-      else alert("❌ Print failed — check the printer and try again.");
+      else await centeredAlert("PRINT FAILED", "❌ Print failed — check the printer and try again.", "error", true);
     } finally {
       setPrintingId(null);
     }

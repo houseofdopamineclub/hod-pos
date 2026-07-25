@@ -11,6 +11,7 @@ import {
   type HodUnparsedBooking,
 } from "@/lib/firestore-hod";
 import { formatINR } from "@/lib/utils-pos";
+import { centeredConfirm, centeredAlert } from "@/lib/centered-ui";
 
 export default function AggregatorPage() {
   const { currentStaff } = useStaff();
@@ -90,15 +91,15 @@ export default function AggregatorPage() {
         staffId: currentStaff.id || "", staffName: currentStaff.name, staffRole: currentStaff.role,
         details: { unparsedId: item.id, source: item.source || "unknown", tableReservationId: ref },
       }).catch(() => {});
-      alert(`✓ ADDED TO TABLES\n\nRef: ${ref}\n${edits.customerName} · ${edits.partySize} pax · ${edits.date} ${edits.arrivalTime}`);
+      await centeredAlert("ADDED TO TABLES", `✓ ADDED TO TABLES\n\nRef: ${ref}\n${edits.customerName} · ${edits.partySize} pax · ${edits.date} ${edits.arrivalTime}`, "success", true);
     } catch (e: any) {
-      alert(`Could not add booking: ${e?.message || e}`);
+      await centeredAlert("ADD FAILED", `Could not add booking: ${e?.message || e}`, "error", true);
     }
   };
 
   const handleDismiss = async (item: HodUnparsedBooking) => {
     if (!currentStaff) return;
-    if (!confirm(`Dismiss this? It will be removed from Needs Review (not added as a booking).`)) return;
+    if (!(await centeredConfirm("DISMISS BOOKING", `Dismiss this? It will be removed from Needs Review (not added as a booking).`, "YES", "CANCEL", true))) return;
     try {
       await dismissUnparsedBooking(item.id, currentStaff.name);
       await logAudit({
@@ -107,7 +108,7 @@ export default function AggregatorPage() {
         details: { unparsedId: item.id, source: item.source || "unknown" },
       }).catch(() => {});
     } catch (e: any) {
-      alert(`Could not dismiss: ${e?.message || e}`);
+      await centeredAlert("DISMISS FAILED", `Could not dismiss: ${e?.message || e}`, "error", true);
     }
   };
 

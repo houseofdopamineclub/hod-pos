@@ -8,13 +8,14 @@ import {
 import { type HodMenuItem, HOD_CATEGORY_LABELS } from "@/lib/hod-menu";
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
 import { checkManagerPin } from "@/lib/manager-pin";
+import { centeredTextPrompt, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
 
 // Same ROTATING manager PIN as the rest of the admin pages (owner-settable,
 // default 8888 — see lib/manager-pin.ts).
 async function requireManagerPin(reason: string): Promise<boolean> {
-  const pin = window.prompt(`🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`);
+  const pin = await centeredTextPrompt("MANAGER PIN REQUIRED", `🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`, { brutalist: true });
   if (!pin) return false;
-  if (!(await checkManagerPin(pin))) { alert("❌ WRONG MANAGER PIN."); return false; }
+  if (!(await checkManagerPin(pin))) { await centeredAlert("WRONG PIN", "❌ WRONG MANAGER PIN.", "error", true); return false; }
   return true;
 }
 
@@ -59,8 +60,8 @@ export default function MenuCRM() {
   };
 
   const handleCreate = async () => {
-    if (!name.trim()) { alert("Category name required"); return; }
-    if (selectedItems.length === 0) { alert("Add at least 1 item"); return; }
+    if (!name.trim()) { await centeredAlert("MISSING NAME", "Category name required", "error", true); return; }
+    if (selectedItems.length === 0) { await centeredAlert("NO ITEMS", "Add at least 1 item", "error", true); return; }
     if (!(await requireManagerPin(`Create category "${name}"`))) return;
     setSaving(true);
     try {
@@ -71,7 +72,7 @@ export default function MenuCRM() {
         isLive: false,
       });
       resetForm();
-    } catch (e: any) { alert("Error: " + e?.message); }
+    } catch (e: any) { await centeredAlert("ERROR", "Error: " + e?.message, "error", true); }
     setSaving(false);
   };
 
@@ -86,20 +87,20 @@ export default function MenuCRM() {
         items: selectedItems,
       });
       resetForm();
-    } catch (e: any) { alert("Error: " + e?.message); }
+    } catch (e: any) { await centeredAlert("ERROR", "Error: " + e?.message, "error", true); }
     setSaving(false);
   };
 
   const handleDelete = async (id: string, catName: string) => {
-    if (!confirm(`Delete "${catName}"?`)) return;
+    if (!(await centeredConfirm("DELETE CATEGORY", `Delete "${catName}"?`, "YES", "CANCEL", true))) return;
     if (!(await requireManagerPin(`Delete category "${catName}"`))) return;
-    try { await deleteMenuCategory(id); } catch (e: any) { alert("Error: " + e?.message); }
+    try { await deleteMenuCategory(id); } catch (e: any) { await centeredAlert("ERROR", "Error: " + e?.message, "error", true); }
   };
 
   const handleToggleLive = async (id: string, current: boolean) => {
     try {
       await toggleMenuCategoryLive(id, !current);
-    } catch (e: any) { alert("Error: " + e?.message); }
+    } catch (e: any) { await centeredAlert("ERROR", "Error: " + e?.message, "error", true); }
   };
 
   // HodMenuItem shape: { id, name, price, category, group, isVeg, isAlcohol, available }

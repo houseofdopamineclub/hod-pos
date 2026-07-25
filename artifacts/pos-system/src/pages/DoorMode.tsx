@@ -199,7 +199,7 @@ const EMAIL_CF_URL = "/api/send-booking-email";
 
 import { ToastAction } from "@/components/ui/toast";
 import { QrScanner } from "@/components/QrScanner";
-import { centeredAlert, centeredPinPrompt, centeredBusy, centeredConfirm, closeOnBackdrop } from "@/lib/centered-ui";
+import { centeredAlert, centeredPinPrompt, centeredBusy, centeredConfirm, centeredTextPrompt, closeOnBackdrop } from "@/lib/centered-ui";
 import { sendWhatsAppTextMessage, openWhatsAppOnDevice } from "@/lib/wa-send";
 
 // 🔄 2026-05-24 (Khushi) — REVERTED per-staff login back to shared name+password.
@@ -964,7 +964,7 @@ function EDCPaymentDialog({
 
   const handleCancel = async () => {
     if (settledRef.current) return;
-    if (!window.confirm("Cancel this card charge? If the customer has already tapped, the charge may still go through and admin will reverse it.")) return;
+    if (!(await centeredConfirm("CANCEL CHARGE", "Cancel this card charge? If the customer has already tapped, the charge may still go through and admin will reverse it.", "YES", "CANCEL", true))) return;
     setCancelling(true);
     settledRef.current = true;
     await cancelEdcCharge(txnId);
@@ -2362,7 +2362,7 @@ async function sendBookingWhatsApp(
   // 🔒 2026-07-15 — fail-closed: self-heal legacy secretless covers, never
   // send an unsigned link (hodclub.in rejects them → dead link for the guest).
   const _secret = await resolveWalletSecret(ref, walletSecret);
-  if (!_secret) { alert(WALLET_LINK_NOT_READY); return; }
+  if (!_secret) { await centeredAlert("WALLET LINK NOT READY", WALLET_LINK_NOT_READY, "error", true); return; }
   const link = mkWalletUrl(ref, _secret);
   const customerName = b.name || "Guest";
   // 🔴 2026-05-21 (Khushi) — category + paid-status aware template routing.
@@ -2386,7 +2386,7 @@ async function sendBookingWhatsApp(
     if (ref) await logNotificationOutcome(ref, result.via === "template"
       ? { status: "sent_template", recipient: phone }
       : { status: "sent_text", recipient: phone });
-    alert(`✅ WHATSAPP SENT TO +91${phone}\n\n(${result.via === "template" ? "Template" : "Text"} delivered to Meta. If guest doesn't see it in 30s, use 📱 to show QR.)`);
+    await centeredAlert("WHATSAPP SENT", `✅ WHATSAPP SENT TO +91${phone}\n\n(${result.via === "template" ? "Template" : "Text"} delivered to Meta. If guest doesn't see it in 30s, use 📱 to show QR.)`, "success", true);
   } else {
     const isTemplateMissing = result.code === 132001 || result.code === 132000 || result.code === 132012 || result.code === 132015;
     const reason = isTemplateMissing
@@ -2395,7 +2395,7 @@ async function sendBookingWhatsApp(
     if (ref) await logNotificationOutcome(ref, { status: "qr_shown", reason, code: result.code });
     // 2026-05-10 (Khushi) — ALWAYS show a popup so door staff knows the
     // outcome. Success → alert above. Failure → QR modal below (feasible fallback).
-    alert(`⚠ WHATSAPP DID NOT SEND\n\n${reason}\n\nShowing QR instead — guest can scan it from your screen.`);
+    await centeredAlert("WHATSAPP DID NOT SEND", `⚠ WHATSAPP DID NOT SEND\n\n${reason}\n\nShowing QR instead — guest can scan it from your screen.`, "error", true);
     onShowQr({ bookingRef: ref, walletUrl: link, customerName, reason });
   }
 }
@@ -2415,7 +2415,7 @@ async function sendGuestlistWhatsApp(
   const glRef = (g as any).ref || g.id;
   // 🔒 2026-07-15 — fail-closed: guestlist wallet links must be signed too.
   const _secret = await resolveWalletSecret(glRef, walletSecret);
-  if (!_secret) { alert(WALLET_LINK_NOT_READY); return; }
+  if (!_secret) { await centeredAlert("WALLET LINK NOT READY", WALLET_LINK_NOT_READY, "error", true); return; }
   const link = mkWalletUrl(glRef, _secret);
   const customerName = g.name || "Guest";
   const eventTitle = g.eventTitle || "Tonight at H.O.D";
@@ -2454,7 +2454,7 @@ async function sendGuestlistWhatsApp(
     await logNotificationOutcome(g.id, result.via === "template"
       ? { status: "sent_template", recipient: phone }
       : { status: "sent_text", recipient: phone });
-    alert(`✅ WHATSAPP SENT TO +91${phone}\n\n(${result.via === "template" ? "Template" : "Text"} delivered to Meta. If guest doesn't see it in 30s, use 📱 to show QR.)`);
+    await centeredAlert("WHATSAPP SENT", `✅ WHATSAPP SENT TO +91${phone}\n\n(${result.via === "template" ? "Template" : "Text"} delivered to Meta. If guest doesn't see it in 30s, use 📱 to show QR.)`, "success", true);
   } else {
     const isTemplateMissing = result.code === 132001 || result.code === 132000 || result.code === 132012 || result.code === 132015;
     const reason = isTemplateMissing
@@ -2462,7 +2462,7 @@ async function sendGuestlistWhatsApp(
       : `Meta WhatsApp: ${result.error || "send failed"}${result.code ? ` (code ${result.code})` : ""}`;
     await logNotificationOutcome(g.id, { status: "qr_shown", reason, code: result.code });
     // 2026-05-10 (Khushi) — failure popup so door staff doesn't think it sent.
-    alert(`⚠ WHATSAPP DID NOT SEND\n\n${reason}\n\nShowing QR instead — guest can scan it from your screen.`);
+    await centeredAlert("WHATSAPP DID NOT SEND", `⚠ WHATSAPP DID NOT SEND\n\n${reason}\n\nShowing QR instead — guest can scan it from your screen.`, "error", true);
     onShowQr({ bookingRef: g.id, walletUrl: link, customerName, reason });
   }
 }
@@ -4425,7 +4425,7 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
           duration: 6000,
         });
       }
-    } catch (e: any) { alert("Failed: " + (e?.message || "")); }
+    } catch (e: any) { await centeredAlert("FAILED", "Failed: " + (e?.message || ""), "error", true); }
     setArrBusy("");
   };
 
@@ -4499,7 +4499,7 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
       if (ref) await logNotificationOutcome(ref, result.via === "template"
         ? { status: "sent_template", recipient: phone }
         : { status: "sent_text", recipient: phone });
-      alert(`✓ WhatsApp ${result.via === "template" ? "template" : "text"} sent to +91${phone}`);
+      await centeredAlert("WHATSAPP SENT", `✓ WhatsApp ${result.via === "template" ? "template" : "text"} sent to +91${phone}`, "success", true);
     } else {
       const isTemplateMissing = result.code === 132001 || result.code === 132000 || result.code === 132012 || result.code === 132015;
       const reason = isTemplateMissing
@@ -4512,7 +4512,7 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
 
   const handleCall = (r: HodTableReservation) => {
     const phone = (r.phone || "").replace(/\D/g, "").slice(-10);
-    if (phone.length !== 10) { alert("No valid phone number on file."); return; }
+    if (phone.length !== 10) { void centeredAlert("NO PHONE", "No valid phone number on file.", "error", true); return; }
     window.location.href = `tel:+91${phone}`;
   };
 
@@ -5166,7 +5166,7 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
                     <button
                       onClick={() => {
                         if (!arrived) {
-                          alert("⚠️ Mark guest as 🚶 Arrived first, THEN activate cover.");
+                          void centeredAlert("MARK ARRIVED FIRST", "⚠️ Mark guest as 🚶 Arrived first, THEN activate cover.", "error", true);
                           return;
                         }
                         const refId = r.bookingRef || r._docId;
@@ -5215,7 +5215,7 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
                 <button
                   onClick={() => {
                     if (arrived) {
-                      alert("🪑 GUEST ALREADY ARRIVED AT THIS TABLE.\n\nReassign locked here — KOTs are tagged to this table.\n\nAsk the CAPTAIN to move the guest from Captain Mode (re-stamps active rounds).");
+                      void centeredAlert("REASSIGN LOCKED", "🪑 GUEST ALREADY ARRIVED AT THIS TABLE.\n\nReassign locked here — KOTs are tagged to this table.\n\nAsk the CAPTAIN to move the guest from Captain Mode (re-stamps active rounds).", "error", true);
                       return;
                     }
                     // 🆕 v3.66 Khushi: keep the detail modal mounted under the
@@ -7359,7 +7359,7 @@ function UnifiedWalkInModal({
       if (!signedUrl) { setActionMsg("⚠ WALLET LINK NOT READY (network) — email not sent. Retry when network is back."); return; }
       let addr = email.trim();
       if (!addr) {
-        addr = (window.prompt("Guest's email address:") || "").trim();
+        addr = (await centeredTextPrompt("GUEST EMAIL", "Guest's email address:", { brutalist: true }) || "").trim();
         if (!addr) return;
         if (!/^\S+@\S+\.\S+$/.test(addr)) { setActionMsg("⚠ That doesn't look like an email address — nothing sent."); return; }
         setEmail(addr);
@@ -7916,7 +7916,7 @@ function AddAggregatorBookingModal({ agentName, onClose, onBack }: { agentName: 
       const ok = await requireDoorManagerPin(
         `Door booking on "${aggregator}" with ${discountPct}% discount\n(default ${implied}% + ${DOOR_DISCOUNT_PIN_DELTA}pp tolerance).\n\nGuest: ${name}\nTable: ${tableId || "(unassigned)"}`);
       if (!ok) return;
-      overrideReason = window.prompt(`Reason for ${discountPct}% discount on this ${aggregator} booking:`)?.trim() || "(no reason given)";
+      overrideReason = (await centeredTextPrompt("DISCOUNT REASON", `Reason for ${discountPct}% discount on this ${aggregator} booking:`, { brutalist: true }))?.trim() || "(no reason given)";
       needOverrideLog = true;
     }
     // Same-day + arrival ≤ now+30 min → arriving NOW → must have a table + unlock menu.
@@ -7947,10 +7947,10 @@ function AddAggregatorBookingModal({ agentName, onClose, onBack }: { agentName: 
             sourceBefore: aggregator, sourceAfter: aggregator,
           });
         } catch (logErr: any) {
-          alert(`⚠ Booking created but audit log FAILED:\n${logErr.message}\n\nNotify a manager so they can record this manually.`);
+          await centeredAlert("AUDIT LOG FAILED", `⚠ Booking created but audit log FAILED:\n${logErr.message}\n\nNotify a manager so they can record this manually.`, "error", true);
         }
       }
-      alert(`✓ Booking added\n\nRef: ${ref}\nDiscount: ${discountPct}%${needOverrideLog ? "\n🔒 Manager-approved override logged." : ""}\nIt will appear in the Tables tab when ${date === today ? "active" : "the date arrives"}.`);
+      await centeredAlert("BOOKING ADDED", `✓ Booking added\n\nRef: ${ref}\nDiscount: ${discountPct}%${needOverrideLog ? "\n🔒 Manager-approved override logged." : ""}\nIt will appear in the Tables tab when ${date === today ? "active" : "the date arrives"}.`, "success", true);
       onClose();
     } catch (e: any) {
       setErr(e?.message || "Failed to add booking");
@@ -8355,7 +8355,7 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
     try { const url = new URL(data); ref = url.searchParams.get("verify") || url.searchParams.get("ref") || url.searchParams.get("wallet") || url.searchParams.get("id") || data; } catch {}
     try {
       const b = await lookupBooking(ref);
-      if (!b) { alert("No booking found for this QR code"); return; }
+      if (!b) { await centeredAlert("NOT FOUND", "No booking found for this QR code", "error", true); return; }
       // 🆕 2026-05-27 v3.100 (Khushi LIVE-NIGHT) — TABLE bookings (TBL-/HODTAB/
       // AGG-) opened the generic BookingDetailModal which showed "CHECK IN
       // GUEST" + "Activate Cover" — wrong for tables (tables have a richer
@@ -8382,7 +8382,7 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
         }
       }
       setScanDetail(b);
-    } catch { alert("Lookup failed"); }
+    } catch { await centeredAlert("LOOKUP FAILED", "Lookup failed", "error", true); }
   };
 
   // 🔴 2026-05-16 (Khushi) — MINI DASHBOARD ON MAIN PAGE.

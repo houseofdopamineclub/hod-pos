@@ -7633,6 +7633,10 @@ export interface StoredBillDoc {
   notes: string;
   time: string;
   createdAtMs: number | null; // epoch ms (null for missing serverTimestamp)
+  /** 🆕 2026-07-25 — the ORIGINAL bill's tablet-floor binding. A reprint must
+   *  go to the SAME printer as the original — the reprinting device (often the
+   *  boss laptop) has no floor binding, and floorTag(null) defaults to FF. */
+  tabletFloor: TabletFloor | null;
 }
 
 function _toStoredBill(id: string, d: Record<string, unknown>): StoredBillDoc {
@@ -7662,6 +7666,17 @@ function _toStoredBill(id: string, d: Record<string, unknown>): StoredBillDoc {
     notes: String(d.notes || ""),
     time: String(d.time || ""),
     createdAtMs: ts && typeof ts.toMillis === "function" ? ts.toMillis() : null,
+    tabletFloor: (d.tabletFloor === "ground" || d.tabletFloor === "first" || d.tabletFloor === "rooftop")
+      ? d.tabletFloor as TabletFloor
+      // Legacy fallback — recover the floor from the stored print destination
+      // (gf_bill / gf_bill2 / ff_bill / rt_bill).
+      : (() => {
+          const dest = Array.isArray(d.destinations) ? String((d.destinations as unknown[])[0] || "") : "";
+          if (dest.startsWith("gf")) return "ground" as TabletFloor;
+          if (dest.startsWith("rt")) return "rooftop" as TabletFloor;
+          if (dest.startsWith("ff")) return "first" as TabletFloor;
+          return null;
+        })(),
   };
 }
 
@@ -7725,6 +7740,9 @@ export async function reprintStoredBill(bill: StoredBillDoc, byStaff: string): P
     roundBill: bill.roundBill,
     approvedBy: bill.approvedBy || undefined,
     notes: bill.notes || undefined,
+    // Route the DUPLICATE to the SAME printer as the original bill — the
+    // reprinting device (boss laptop) has no tablet-floor binding of its own.
+    tabletFloor: bill.tabletFloor,
   });
 }
 

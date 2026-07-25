@@ -20,7 +20,7 @@ import {
 import { db } from "@/lib/firebase";
 import { doc as fsDoc, getDoc as fsGetDoc, collection as fsCollection, query as fsQuery, where as fsWhere, limit as fsLimit, getDocs as fsGetDocs } from "firebase/firestore";
 import { getOperationalNightStr, effectiveExpiryMs, zeroTenderMix, tenderMixTotal, addCoverTender, bucketTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
-import { centeredPinPrompt, centeredAlert, closeOnBackdrop, centeredBusy } from "@/lib/centered-ui";
+import { centeredPinPrompt, centeredAlert, centeredConfirm, centeredTextPrompt, closeOnBackdrop, centeredBusy } from "@/lib/centered-ui";
 import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
 import {
@@ -1033,7 +1033,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     // recharges in ONE tap. Keep a typo-guard confirm above ₹30,000 so a fat-finger
     // (e.g. 5000→50000) can't credit a wallet for cash never collected.
     if (amt > 100000) { showToast("Max recharge is ₹1,00,000 — split a larger amount"); return; }
-    if (amt > 30000 && !confirm(`Recharge ₹${amt.toLocaleString("en-IN")} — confirm you've collected this full amount from the customer?`)) return;
+    if (amt > 30000 && !(await centeredConfirm("CONFIRM RECHARGE", `Recharge ₹${amt.toLocaleString("en-IN")} — confirm you've collected this full amount from the customer?`, "YES", "CANCEL", true))) return;
     let splitArg: { cash?: number; upi?: number; card?: number } | undefined;
     if (rcMethod === "split") {
       const c = parseInt(rcSplit.cash) || 0;
@@ -1069,7 +1069,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       if (k) splitArg.card = k;
     }
     if (amt === lastRcAmt && Date.now() - lastRcTime < 60000) {
-      if (!confirm(`You just recharged ₹${amt} less than a minute ago.\n\nRecharge ₹${amt} again?`)) return;
+      if (!(await centeredConfirm("DUPLICATE RECHARGE?", `You just recharged ₹${amt} less than a minute ago.\n\nRecharge ₹${amt} again?`, "YES", "CANCEL", true))) return;
     }
 
     // 🔴 2026-05-25 (Khushi) — Razorpay tablet-checkout flow REMOVED for
@@ -1235,12 +1235,12 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     const lastRound = pool.reduce((a, b) => (roundMs(b) >= roundMs(a) ? b : a));
     const allItems: HodOrderItem[] = ((lastRound.items || []) as HodOrderItem[]).filter((it) => it && it.qty > 0);
     if (allItems.length === 0) { showToast("Last round has no items — nothing to reprint."); return; }
-    if (!window.confirm("Reprint the LAST bill as a DUPLICATE chit? (Paper jam / torn chit only.)")) return;
+    if (!(await centeredConfirm("REPRINT BILL", "Reprint the LAST bill as a DUPLICATE chit? (Paper jam / torn chit only.)", "YES", "CANCEL", true))) return;
     // 🆕 2026-07-25 (owner) — REPRINT accountability: reason + approver land on
     // the posKOTs duplicate doc → Audit → Duplicate Bills tab. Cancel = abort.
-    const _rpReason = window.prompt("WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)");
+    const _rpReason = await centeredTextPrompt("DUPLICATE REASON", "WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)", { brutalist: true });
     if (!_rpReason || !_rpReason.trim()) return;
-    const _rpApprover = window.prompt("APPROVED BY (manager name):");
+    const _rpApprover = await centeredTextPrompt("APPROVED BY", "APPROVED BY (manager name):", { brutalist: true });
     if (_rpApprover === null) return;
     const reprintReason = _rpReason.trim().slice(0, 200);
     const reprintApprovedBy = (_rpApprover || "").trim().slice(0, 60);
@@ -1602,7 +1602,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       const msg = e?.message || String(e);
       if (msg.startsWith("COOLDOWN:")) {
         const [, secs, by] = msg.split(":");
-        if (confirm(`This wallet was activated ${secs}s ago by ${by}.\n\nActivate again for ₹${total}?`)) {
+        if (await centeredConfirm("ACTIVATE AGAIN?", `This wallet was activated ${secs}s ago by ${by}.\n\nActivate again for ₹${total}?`, "YES", "CANCEL", true)) {
           try {
             // V4 BUGFIX 2026-05-11 — preserve the PENDING-TICK / SCREENSHOT
             // suffix in this retry path too (was a real audit hole — cooldown
@@ -2181,7 +2181,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
               if (editBusy) return;
               const next = preOrderItems.map((x, ix) => ix === i ? { ...x, qty: Math.max(0, (x.qty || 0) + delta) } : x);
               const cleaned = next.filter((x) => (x.qty || 0) > 0);
-              if (cleaned.length === 0 && !confirm("Removing the last item will cancel the customer's order. Continue?")) return;
+              if (cleaned.length === 0 && !(await centeredConfirm("CANCEL ORDER?", "Removing the last item will cancel the customer's order. Continue?", "YES", "CANCEL", true))) return;
               setEditBusy(true);
               try { await updatePreparingRoundItems(cover.id, next, staffName); }
               catch (e: any) { showToast(e?.message || "Edit failed"); }
@@ -2189,10 +2189,10 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             };
             const remove = async () => {
               if (editBusy) return;
-              if (!confirm(`Remove "${it.n}" from customer's order? (out of stock / unavailable)`)) return;
+              if (!(await centeredConfirm("REMOVE ITEM?", `Remove "${it.n}" from customer's order? (out of stock / unavailable)`, "YES", "CANCEL", true))) return;
               const next = preOrderItems.map((x, ix) => ix === i ? { ...x, qty: 0 } : x);
               const cleaned = next.filter((x) => (x.qty || 0) > 0);
-              if (cleaned.length === 0 && !confirm("This was the last item — the entire order will be cancelled. Continue?")) return;
+              if (cleaned.length === 0 && !(await centeredConfirm("CANCEL ORDER?", "This was the last item — the entire order will be cancelled. Continue?", "YES", "CANCEL", true))) return;
               setEditBusy(true);
               try { await updatePreparingRoundItems(cover.id, next, staffName); }
               catch (e: any) { showToast(e?.message || "Remove failed"); }
@@ -3094,8 +3094,8 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             </button>
 
             <button
-              onClick={() => {
-                if (!confirm("Activate WITHOUT screenshot proof?\n\nIf the payment is fake, we may not be able to recover the money. Use only if customer's phone is unavailable.")) return;
+              onClick={async () => {
+                if (!(await centeredConfirm("NO SCREENSHOT?", "Activate WITHOUT screenshot proof?\n\nIf the payment is fake, we may not be able to recover the money. Use only if customer's phone is unavailable.", "YES", "CANCEL", true))) return;
                 setScreenshotPrompt(null);
                 // ssUpiRef stays empty → staff suffix will say NO-SCREENSHOT.
                 setTimeout(() => { doActivate(); }, 50);

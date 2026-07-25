@@ -146,6 +146,81 @@ export function centeredPinPrompt(
   });
 }
 
+// 🆕 2026-07-25 (owner: "no browser popups") — free-text prompt that replaces
+// window.prompt() everywhere in the POS. Same overlay style as the PIN prompt.
+// Resolves the trimmed text on OK / Enter, or null on Cancel / Esc / backdrop.
+export function centeredTextPrompt(
+  title: string,
+  message: string,
+  opts: { placeholder?: string; defaultValue?: string; okLabel?: string; brutalist?: boolean } = {},
+): Promise<string | null> {
+  const brutalist = opts.brutalist ?? false;
+  return new Promise((resolve) => {
+    try {
+      if (typeof document === "undefined") {
+        resolve(window.prompt(`${title}\n\n${message}`, opts.defaultValue || ""));
+        return;
+      }
+      const overlay = _mountOverlay(brutalist);
+      const box = document.createElement("div");
+      box.style.cssText = brutalist
+        ? [
+            `background:${_BRUT.surface}`, `border:2px solid ${_BRUT.ink}`, "border-radius:8px",
+            "padding:22px", "width:100%", "max-width:420px", "text-align:center",
+          ].join(";")
+        : [
+            `background:${BG}`, `border:1.5px solid ${GOLD}`, "border-radius:18px",
+            "padding:22px", "width:100%", "max-width:420px",
+            "box-shadow:0 24px 48px rgba(0,0,0,.7)", "text-align:center",
+          ].join(";");
+      const esc = (s: string) => s.replace(/</g, "&lt;");
+      box.innerHTML = brutalist
+        ? `
+        <div style="font-family:${_BRUT.font};font-size:18px;font-weight:900;color:${_BRUT.ink};margin-bottom:8px">${esc(title)}</div>
+        <div style="font-size:13px;color:${_BRUT.muted};margin-bottom:14px;line-height:1.45;white-space:pre-line">${esc(message)}</div>
+        <input id="hod-txt-input" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="" data-form-type="other"
+          placeholder="${esc(opts.placeholder || "")}"
+          style="width:100%;padding:13px;border-radius:6px;background:${_BRUT.white};border:2px solid ${_BRUT.ink};color:${_BRUT.ink};font-size:15px;outline:none;box-sizing:border-box;font-weight:700" />
+        <div style="display:flex;gap:8px;margin-top:12px">
+          <button id="hod-txt-cancel" style="flex:1;padding:12px;border-radius:6px;background:${_BRUT.white};border:2px solid ${_BRUT.ink};color:${_BRUT.ink};font-size:14px;font-weight:800;cursor:pointer">CANCEL</button>
+          <button id="hod-txt-ok" style="flex:1;padding:12px;border-radius:6px;background:${_BRUT.pink};border:2px solid ${_BRUT.ink};color:${_BRUT.ink};font-size:14px;font-weight:900;cursor:pointer">${esc(opts.okLabel || "OK ➜")}</button>
+        </div>
+      `
+        : `
+        <div style="font-family:'Playfair Display',serif;font-size:18px;font-weight:900;color:${GOLD};margin-bottom:8px">${esc(title)}</div>
+        <div style="font-size:13px;color:rgba(242,235,211,.78);margin-bottom:14px;line-height:1.45;white-space:pre-line">${esc(message)}</div>
+        <input id="hod-txt-input" type="text" autocomplete="off" data-lpignore="true" data-1p-ignore="" data-form-type="other"
+          placeholder="${esc(opts.placeholder || "")}"
+          style="width:100%;padding:13px;border-radius:10px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);color:${IVORY};font-size:15px;outline:none;box-sizing:border-box;font-weight:700" />
+        <div style="display:flex;gap:8px;margin-top:12px">
+          <button id="hod-txt-cancel" style="flex:1;padding:12px;border-radius:10px;background:transparent;border:1px solid rgba(255,255,255,.18);color:rgba(242,235,211,.7);font-size:14px;font-weight:800;cursor:pointer">CANCEL</button>
+          <button id="hod-txt-ok" style="flex:1;padding:12px;border-radius:10px;background:${GOLD};border:none;color:${BG};font-size:14px;font-weight:900;cursor:pointer">${esc(opts.okLabel || "OK ➜")}</button>
+        </div>
+      `;
+      overlay.appendChild(box);
+      const input = box.querySelector("#hod-txt-input") as HTMLInputElement;
+      if (opts.defaultValue) input.value = opts.defaultValue;
+      const ok = box.querySelector("#hod-txt-ok") as HTMLButtonElement;
+      const cancel = box.querySelector("#hod-txt-cancel") as HTMLButtonElement;
+      setTimeout(() => input.focus(), 50);
+      const close = (val: string | null) => {
+        try { document.body.removeChild(overlay); } catch {}
+        resolve(val);
+      };
+      ok.onclick = () => close((input.value || "").trim());
+      cancel.onclick = () => close(null);
+      overlay.addEventListener("click", (e) => { if (e.target === overlay) close(null); });
+      input.addEventListener("keydown", (e: KeyboardEvent) => {
+        if (e.key === "Enter") close((input.value || "").trim());
+        else if (e.key === "Escape") close(null);
+      });
+    } catch {
+      try { resolve(window.prompt(`${title}\n\n${message}`, opts.defaultValue || "")); }
+      catch { resolve(null); }
+    }
+  });
+}
+
 export function centeredAlert(
   title: string,
   message: string,
