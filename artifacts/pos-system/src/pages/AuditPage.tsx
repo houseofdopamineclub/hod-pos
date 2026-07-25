@@ -1806,8 +1806,17 @@ async function fetchRecentReservationAuditEvents(): Promise<AuditEvent[]> {
     const d = new Date(); d.setDate(d.getDate() - i);
     dates.push(d.toISOString().split("T")[0]);
   }
+  // ⚠️ 2026-07-25 — releasing a table ARCHIVES the doc (voidLog included) to
+  // `tableHistory` and wipes the live tableReservations doc. A table that is
+  // voided and then released tonight would vanish from the live Audit pills
+  // unless we read BOTH collections (same fix as fetchVoidEventsByRange).
+  // Dedupe because a doc can transiently exist in both.
+  const seenVoidKeys = new Set<string>();
+  const seenSeKeys = new Set<string>();
+  const seenOvKeys = new Set<string>();
+  for (const colName of ["tableReservations", "tableHistory"]) {
   const q = query(
-    collection(db, "tableReservations"),
+    collection(db, colName),
     where("date", "in", dates.slice(0, 10)),
   );
   const snap = await getDocs(q);
@@ -1820,6 +1829,9 @@ async function fetchRecentReservationAuditEvents(): Promise<AuditEvent[]> {
     for (const v of voidLog) {
       const dollars = Number(v.valueLost ?? v.billTotal) || 0;
       const vk = String(v.kind || "items-void") as "bill-void" | "items-void";
+      const vkKey = `${v.at}|${String(v.tableId || tableId)}|${dollars}|${vk}`;
+      if (seenVoidKeys.has(vkKey)) continue;
+      seenVoidKeys.add(vkKey);
       out.push({
         kind: "void",
         at: String(v.at || new Date().toISOString()),
@@ -1837,6 +1849,9 @@ async function fetchRecentReservationAuditEvents(): Promise<AuditEvent[]> {
     }
     const seLog = Array.isArray(data.silentEditLog) ? data.silentEditLog as Array<Record<string, unknown>> : [];
     for (const s of seLog) {
+      const sk = `${s.at}|${String(s.tableId || tableId)}|${Number(s.valueRemoved) || 0}`;
+      if (seenSeKeys.has(sk)) continue;
+      seenSeKeys.add(sk);
       out.push({
         kind: "silent-edit",
         at: String(s.at || new Date().toISOString()),
@@ -1856,6 +1871,9 @@ async function fetchRecentReservationAuditEvents(): Promise<AuditEvent[]> {
     const docBillNo = String((data as any).invoiceNumber || (data as any).billNumber || "");
     const docCaptain = String((data as any).captainName || "");
     for (const o of ovLog) {
+      const ok = `${o.at}|${tableId}|${o.kind}|${o.valueAfter}`;
+      if (seenOvKeys.has(ok)) continue;
+      seenOvKeys.add(ok);
       out.push({
         kind: "override",
         at: String(o.at || new Date().toISOString()),
@@ -1870,5 +1888,6 @@ async function fetchRecentReservationAuditEvents(): Promise<AuditEvent[]> {
       });
     }
   });
+  }
   return out;
 }
