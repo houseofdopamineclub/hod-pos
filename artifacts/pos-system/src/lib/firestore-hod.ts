@@ -1,5 +1,5 @@
 import {
-  collection, doc, getDoc, getDocs, setDoc, updateDoc, addDoc, deleteDoc,
+  collection, doc, getDoc, getDocs, getDocsFromServer, setDoc, updateDoc, addDoc, deleteDoc,
   onSnapshot, query, where, orderBy, limit, increment, arrayUnion,
   serverTimestamp, runTransaction, Timestamp, deleteField, writeBatch, type Unsubscribe,
 } from "firebase/firestore";
@@ -4413,6 +4413,12 @@ export interface RangeBillRow {
   /** 🆕 2026-07-16 (owner: CASH & CARRY v2) — TRUE per-round bar bill; the GST
    *  engine must never reprint-collapse these (each is a real invoice). */
   roundBill?: boolean;
+  /** 🆕 2026-07-25 — reprint accountability (Duplicate Bills tab). */
+  reprintReason?: string;
+  reprintApprovedBy?: string;
+  /** 🆕 2026-07-25 — customer VIEW copy printed before settle. NOT an invoice;
+   *  money readers (GST engine, Sales fallback) must skip these rows. */
+  prePayment?: boolean;
 }
 export interface RangeKotRow {
   at: string; tableId: string; customerName: string; staff: string;
@@ -4463,6 +4469,9 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           paymentMethod: data.paymentMethod ? String(data.paymentMethod) : "",
           isDuplicate: Boolean(data.isDuplicate),
           roundBill: Boolean(data.roundBill),
+          prePayment: Boolean(data.prePayment),
+          reprintReason: data.reprintReason ? String(data.reprintReason) : undefined,
+          reprintApprovedBy: data.reprintApprovedBy ? String(data.reprintApprovedBy) : undefined,
           gstin: data.gstin ? String(data.gstin) : "",
           items,
           subtotal: Number(amt.subtotal) || 0,
@@ -4596,6 +4605,12 @@ export interface BillAuditRow {
    *  Present when the bill was settled with a split payment or when the KOT
    *  print record carries a tenders array. Omitted for single-mode or older bills. */
   tenders?: Array<{ method: string; amount: number }>;
+  /** 🆕 2026-07-25 — reprint accountability: reason + approver captured at
+   *  reprint time (Duplicate Bills tab). Blank on originals / older rows. */
+  reprintReason?: string;
+  reprintApprovedBy?: string;
+  /** 🆕 2026-07-25 — customer VIEW copy printed before settle (badge only). */
+  prePayment?: boolean;
 }
 /** Latest round's placedBy with a REAL staff name — skips the legacy generic
  *  literals ("Captain"/"Staff"/…) and customer self-orders (no placedBy).
@@ -7507,6 +7522,11 @@ export async function printBill(data: {
   tenders?: Array<{ method: string; amount: number }>;
   billNumber?: string;
   isDuplicate?: boolean;
+  /** 🆕 2026-07-25 (owner) — REPRINT accountability: why the duplicate was
+   *  printed + who approved it. Captured by a popup at reprint time and shown
+   *  on the Audit → Duplicate Bills tab. Display/audit only, never money. */
+  reprintReason?: string;
+  reprintApprovedBy?: string;
   /** 🆕 2026-07-17 (owner: false-DUPLICATE fix) — items changed since the last
    *  print, so this bill supersedes the earlier paper. Live Monitor shows an
    *  amber REVISED BILL event (leakage-relevant: old paper shows the old total). */
@@ -7525,6 +7545,11 @@ export async function printBill(data: {
    *  The GST engine must NEVER reprint-collapse round bills that share a
    *  legacy fallback baseRef (ref-1/ref-2) — each is a real invoice. */
   roundBill?: boolean;
+  /** 🆕 2026-07-25 (owner) — PRE-PAYMENT bill: a customer VIEW copy printed
+   *  BEFORE settling (shows the discount + payable). NOT a tax invoice — no
+   *  invoice serial, and every money reader (GST engine, Sales fallback)
+   *  must EXCLUDE prePayment docs. Audit shows them with a badge. */
+  prePayment?: boolean;
 }): Promise<boolean> {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
@@ -7555,8 +7580,11 @@ export async function printBill(data: {
       tenders: Array.isArray(data.tenders) && data.tenders.length > 0 ? data.tenders : null,
       billNumber: data.billNumber || null,
       isDuplicate: !!data.isDuplicate,
+      reprintReason: data.reprintReason || null,
+      reprintApprovedBy: data.reprintApprovedBy || null,
       revisedBill: !!data.revised,
       roundBill: !!data.roundBill,
+      prePayment: !!data.prePayment,
       gstin: "29AARFH2309E1ZC",
       time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
       tabletFloor: tabletFloor || null,
@@ -7573,6 +7601,131 @@ export async function printBill(data: {
     console.error("[printBill] failed", e);
     return false;
   }
+}
+
+// ───────────────────────────────────────────────────────────────────
+// 🧾 BILL REPRINT (Boss Mode → Bill Reprint tab)
+// Search past printed bills in `posKOTs` (kind:"bill") by the invoice
+// serial printed on the paper (stored as `billNumber`, e.g.
+// HOD/2026-27/00123). SERVER reads only — the persistent local cache
+// can silently return partial sets (see memory: money reports).
+// NOTE: posKOTs bill docs before 2026-07-13 were purged — older bills
+// cannot be found/reprinted.
+// ───────────────────────────────────────────────────────────────────
+export interface StoredBillDoc {
+  id: string;
+  billNumber: string;
+  tableId: string;
+  floorLabel: string;
+  customerName: string;
+  partySize: number | null;
+  staff: string;
+  items: Array<{ n: string; p: number; qty: number; t?: "food" | "drink"; alc?: boolean }>;
+  amounts: { subtotal: number; serviceCharge: number; cgst: number; sgst: number; discount: number; roundOff: number; total: number; happyHourDiscount?: number; discountPct?: number };
+  paymentMethod: string;
+  tenders: Array<{ method: string; amount: number }> | null;
+  isDuplicate: boolean;
+  /** TRUE per-round bar bill (CASH & CARRY v2) — must survive a reprint, or
+   *  the GST dedupe key changes (RB| vs non-RB) and the duplicate counts as
+   *  an EXTRA invoice. */
+  roundBill: boolean;
+  approvedBy: string;
+  notes: string;
+  time: string;
+  createdAtMs: number | null; // epoch ms (null for missing serverTimestamp)
+}
+
+function _toStoredBill(id: string, d: Record<string, unknown>): StoredBillDoc {
+  const ts = d.createdAt as { toMillis?: () => number } | null | undefined;
+  return {
+    id,
+    billNumber: String(d.billNumber || ""),
+    tableId: String(d.tableId || ""),
+    floorLabel: String(d.floorLabel || ""),
+    customerName: String(d.customerName || ""),
+    partySize: typeof d.partySize === "number" ? d.partySize : null,
+    staff: String(d.staff || ""),
+    items: Array.isArray(d.items)
+      ? (d.items as Array<Record<string, unknown>>).map((i) => ({
+          n: String(i.n || ""), p: Number(i.p || 0), qty: Number(i.qty || 0),
+          ...(i.t === "drink" || i.t === "food" ? { t: i.t as "food" | "drink" } : {}),
+          ...(typeof i.alc === "boolean" ? { alc: i.alc } : {}),
+        }))
+      : [],
+    amounts: (d.amounts as StoredBillDoc["amounts"]) || { subtotal: 0, serviceCharge: 0, cgst: 0, sgst: 0, discount: 0, roundOff: 0, total: 0 },
+    paymentMethod: String(d.paymentMethod || ""),
+    tenders: Array.isArray(d.tenders) && (d.tenders as unknown[]).length > 0
+      ? (d.tenders as Array<{ method: string; amount: number }>) : null,
+    isDuplicate: !!d.isDuplicate,
+    roundBill: !!d.roundBill,
+    approvedBy: String(d.approvedBy || ""),
+    notes: String(d.notes || ""),
+    time: String(d.time || ""),
+    createdAtMs: ts && typeof ts.toMillis === "function" ? ts.toMillis() : null,
+  };
+}
+
+/** Find printed bills whose stored billNumber matches the query (exact,
+ *  case/whitespace tolerant). Tries the raw input, trimmed-uppercase, and —
+ *  when the user typed only the numeric tail (e.g. "123" or "00123") — the
+ *  full HOD/<fy>/NNNNN serial for the current + previous fiscal year. */
+export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDoc[]> {
+  const q0 = String(rawQuery || "").trim();
+  if (!q0) return [];
+  const candidates = new Set<string>([q0, q0.toUpperCase()]);
+  const numTail = q0.match(/^\d{1,5}$/);
+  if (numTail) {
+    const now = new Date();
+    // Indian fiscal year: Apr–Mar. e.g. July 2026 → 2026-27; Feb 2026 → 2025-26.
+    const fyStart = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const pad = q0.padStart(5, "0");
+    for (const y of [fyStart, fyStart - 1]) {
+      candidates.add(`HOD/${y}-${String((y + 1) % 100).padStart(2, "0")}/${pad}`);
+    }
+  }
+  const results = new Map<string, StoredBillDoc>();
+  for (const cand of candidates) {
+    try {
+      const snap = await getDocsFromServer(query(
+        collection(db, "posKOTs"),
+        where("kind", "==", "bill"),
+        where("billNumber", "==", cand),
+      ));
+      snap.forEach((docSnap) => {
+        results.set(docSnap.id, _toStoredBill(docSnap.id, docSnap.data() as Record<string, unknown>));
+      });
+    } catch (e) {
+      console.error("[searchPrintedBills] query failed for", cand, e);
+      throw e; // surface — a silent [] would look like "bill not found"
+    }
+  }
+  return Array.from(results.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+}
+
+/** Reprint a stored bill on THIS tablet's bill printer. Always flagged
+ *  DUPLICATE so the paper can't be mistaken for a fresh invoice. */
+export async function reprintStoredBill(bill: StoredBillDoc, byStaff: string): Promise<boolean> {
+  if (!bill.billNumber) {
+    // No invoice serial on the source doc — reprint would enter the invoice
+    // stream un-addressable. Log loudly; still print (paper copy is the goal).
+    console.warn("[reprintStoredBill] source bill has NO billNumber", bill.id);
+  }
+  return printBill({
+    tableId: bill.tableId,
+    floorLabel: bill.floorLabel || undefined,
+    customerName: bill.customerName || undefined,
+    partySize: bill.partySize || undefined,
+    staff: byStaff,
+    items: bill.items,
+    amounts: bill.amounts,
+    paymentMethod: bill.paymentMethod || undefined,
+    tenders: bill.tenders || undefined,
+    billNumber: bill.billNumber || undefined,
+    isDuplicate: true,
+    roundBill: bill.roundBill,
+    approvedBy: bill.approvedBy || undefined,
+    notes: bill.notes || undefined,
+  });
 }
 
 export async function syncMenuAvailability(menuItemId: string, outOfStock: boolean, staffName?: string): Promise<void> {

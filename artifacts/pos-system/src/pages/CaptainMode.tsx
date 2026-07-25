@@ -1759,6 +1759,50 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // after finalAmount — so the aggregator-net base can subtract the wallet.)
   const [showWalletScan, setShowWalletScan] = useState(false);
   const [undoBusy, setUndoBusy] = useState<string | null>(null);
+  // 🆕 2026-07-25 (owner) — PRE-PAYMENT customer view bill (see button below).
+  const [prePayBusy, setPrePayBusy] = useState(false);
+  const handlePrePaymentPrint = async () => {
+    if (prePayBusy) return;
+    // Zero-tolerance discount gate — SAME rule as Confirm Payment: any non-zero
+    // in-house discount needs a Manager OTP/PIN before the discounted paper
+    // exists. Aggregator platform discounts bypass by design (preset by app).
+    if (discountPct > 0 && payMethod !== "aggregator" && discountApprovedPct !== discountPct) {
+      const ok = await requireManagerApproval(
+        `Print PRE-PAYMENT bill with ${discountPct}% discount\n` +
+        `(value: ₹${discountAmt} off ₹${Math.round(discBreakdown.subtotal)})\n\n` +
+        `Any non-zero discount needs a Manager OTP/PIN before the paper prints.`,
+        { by: captainName, tableId: reservation.tableId, discountPct, amount: Math.round(discBreakdown.subtotal) },
+      );
+      if (!ok) { setError("Manager approval required to print a discounted pre-payment bill."); return; }
+      setDiscountApprovedPct(discountPct); // Confirm Payment won't re-prompt for the SAME %
+    }
+    setPrePayBusy(true);
+    try {
+      const floor: TabletFloor = tableFloorForId(reservation.tableId);
+      const noteParts = ["PRE-PAYMENT — NOT A TAX INVOICE — NOT SETTLED"];
+      if (walletPaidSoFar > 0) noteParts.push(`Wallet redeemed ₹${Math.round(walletPaidSoFar)} — BALANCE TO PAY ₹${Math.round(payable)}`);
+      if (payMethod === "aggregator" && (aggEditDiscount || 0) > 0) noteParts.push(`${effAggShort} ${aggEditDiscount}% platform discount applied`);
+      const ok = await printBill({
+        tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+        customerName: reservation.customerName, partySize: (reservation as any).partySize,
+        staff: captainName,
+        items: allItems.filter((it) => it && (it.qty || 0) > 0).map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc })),
+        amounts: { subtotal: Math.round(discBreakdown.subtotal), serviceCharge: scAmt, cgst: discBreakdown.cgst, sgst: discBreakdown.sgst,
+          discount: discountAmt, roundOff: 0, total: finalAmount, discountPct: effDiscountPct },
+        paymentMethod: "PRE-PAYMENT (NOT SETTLED)",
+        notes: noteParts.join(" · "),
+        // NO billNumber, NO isDuplicate — this is not an invoice; prePayment
+        // keeps it out of GST/Sales and badges it in Audit.
+        prePayment: true,
+        tabletFloor: floor,
+      });
+      if (!ok) setError("⚠ Pre-payment bill may not have printed — check the printer.");
+    } catch {
+      setError("⚠ Pre-payment bill print failed — check the printer.");
+    } finally {
+      setPrePayBusy(false);
+    }
+  };
   // 🆕 2026-06-25 / 2026-07-07 — if a wallet redemption lands while OWNERS is
   // selected, drop back to a normal method (owners can't mix with wallet)
   // so confirm() can't get stuck on the "undo wallet" error.
@@ -1980,6 +2024,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               approvedBy: compApprovedBy.trim(),
               notes: `Owner: ${ownerName}`,
               billNumber: sBillNumber, isDuplicate: sIsDuplicate, tabletFloor: floor,
+              reprintReason: sIsDuplicate ? "auto chit at settle (system)" : undefined,
             }).catch((e) => console.warn("[owners settle print] failed", e));
           }
         } catch { /* best-effort — settlement already saved */ }
@@ -2108,6 +2153,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               approvedBy: compApprovedBy.trim(),
               notes: compReason.trim(),
               billNumber: ncBillNumber, isDuplicate: ncIsDuplicate,
+              reprintReason: ncIsDuplicate ? "auto chit at settle (system)" : undefined,
               tabletFloor: tableFloorForId(reservation.tableId),
             }).catch((e) => console.warn("[nc comp settle print] failed", e));
           }
@@ -2224,6 +2270,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               approvedBy: billDueApprover,
               notes: billDueNote,
               billNumber: sBillNumber, isDuplicate: sIsDuplicate, tabletFloor: floor,
+              reprintReason: sIsDuplicate ? "auto chit at settle (system)" : undefined,
             }).catch((e) => console.warn("[billdue settle print] failed", e));
           }
         } catch { /* best-effort — bill-due tab already saved */ }
@@ -2588,6 +2635,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             paymentMethod: methodLabel,
             tenders: printTenders.length > 0 ? printTenders : undefined,
             billNumber: sBillNumber, isDuplicate: sIsDuplicate, revised: sRevised, tabletFloor: floor,
+            reprintReason: sIsDuplicate ? "settle receipt printed again (system)" : undefined,
           }).catch((e) => console.warn("[settle auto-print] bill print failed", e));
         }
       } catch { /* best-effort — settlement is already saved, printer is secondary */ }
@@ -2698,6 +2746,19 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             <span style={{ fontWeight: 900, color: "#000" }}>{payMethod === "owner" ? "Items Value (to Owners tab)" : "Final Amount"}</span>
             <span style={{ fontWeight: 900, color: "#000" }}>{formatINR(payMethod === "owner" ? Math.round(discBreakdown.subtotal) : finalAmount)}</span>
           </div>
+          {/* 🆕 2026-07-25 (owner) — PRE-PAYMENT customer view bill: prints the
+              bill EXACTLY as it will settle (discount + payable) BEFORE payment.
+              Paper only — no invoice serial, stamped NOT A TAX INVOICE, excluded
+              from GST/Sales, logged to posKOTs (Audit shows a PRE-PAYMENT badge).
+              Same zero-tolerance rule: an in-house discount needs Manager PIN
+              BEFORE this paper leaves the printer. */}
+          {payMethod !== "owner" && payMethod !== "nccomp" && payMethod !== "billdue" && (
+            <button disabled={prePayBusy} onClick={handlePrePaymentPrint}
+              style={{ width: "100%", marginTop: 10, padding: 11, borderRadius: 10, fontSize: 14, fontWeight: 900, cursor: "pointer",
+                background: "#fff", border: "2px dashed #000", color: "#000", letterSpacing: 0.3, opacity: prePayBusy ? 0.6 : 1 }}>
+              {prePayBusy ? "PRINTING…" : "🖨 PRINT PRE-PAYMENT BILL (customer view)"}
+            </button>
+          )}
         </div>
 
         {/* ── 2026-05-15 — Khushi: Captain × Cover wallet redemption ── */}
@@ -4379,6 +4440,19 @@ async function printSettledBillShared(r: HodTableReservation, captainName: strin
   const floor: TabletFloor = tableFloorForId(r.tableId);
   const billBase = r._docId.slice(-6).toUpperCase();
   const prevCount = r.billPrintCount || 0;
+  // 🆕 2026-07-25 (owner) — REPRINT accountability: a duplicate print must
+  // carry WHY it was reprinted + WHO approved it (shown on Audit → Duplicate
+  // Bills). Cancel on either prompt = no print, nothing recorded.
+  let reprintReason = "";
+  let reprintApprovedBy = "";
+  if (prevCount > 0) {
+    const reason = window.prompt(`🖨 REPRINT BILL — ${r.tableId}\n\nThis bill was already printed. WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)`);
+    if (!reason || !reason.trim()) return;
+    const approver = window.prompt("APPROVED BY (manager name):");
+    if (approver === null) return;
+    reprintReason = reason.trim().slice(0, 200);
+    reprintApprovedBy = (approver || "").trim().slice(0, 60);
+  }
   const aggName = (r as any).aggregator || (r as any).source || "inhouse";
   const { billNumber, isDuplicate } = await resolveTableInvoiceNumber(
     r._docId, (r as any).invoiceNumber,
@@ -4418,6 +4492,8 @@ async function printSettledBillShared(r: HodTableReservation, captainName: strin
     paymentMethod: r.paymentMode ? r.paymentMode.toUpperCase() : "PAID",
     tenders: tenders.length > 0 ? tenders : undefined,
     billNumber, isDuplicate, tabletFloor: floor,
+    reprintReason: reprintReason || undefined,
+    reprintApprovedBy: reprintApprovedBy || undefined,
   });
   if (printedOk) {
     await centeredAlert("🖨 SETTLED BILL SENT TO PRINTER", `${r.tableId || ""} · ₹${Math.round(model.billed)} · ${isDuplicate ? "DUPLICATE copy" : "Invoice " + billNumber}`, "success", true);
@@ -5064,6 +5140,20 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       // canonical order is the backend bill-print log, and no money depends on it.
       const billBaseC = r._docId.slice(-6).toUpperCase();
       const prevCountC = r.billPrintCount || 0;
+      // 🆕 2026-07-25 (owner) — REPRINT accountability on the manual PRINT BILL
+      // path: a bill already printed (and NOT revised — items unchanged) needs a
+      // reason + approver before a duplicate leaves the printer. Cancel = abort
+      // (nothing recorded — this runs BEFORE resolve/recordBillPrint).
+      let reprintReasonC = "";
+      let reprintApprovedByC = "";
+      if (prevCountC > 0 && !(r as any).billStale) {
+        const reason = window.prompt(`🖨 REPRINT BILL — ${r.tableId}\n\nThis bill was already printed. WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)`);
+        if (!reason || !reason.trim()) { setBusy(""); return; }
+        const approver = window.prompt("APPROVED BY (manager name):");
+        if (approver === null) { setBusy(""); return; }
+        reprintReasonC = reason.trim().slice(0, 200);
+        reprintApprovedByC = (approver || "").trim().slice(0, 60);
+      }
       // 🆕 2026-06-28 — sequential GST invoice number (assign-once/reuse);
       // DUPLICATE flag is the authoritative txn result, fail-open to local.
       // 🆕 2026-07-17 — printKind "preview" + billStale hint: a re-print AFTER
@@ -5090,6 +5180,8 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
           discount: snap.discountAmt, roundOff: 0, total: snap.finalAmount, discountPct: snap.discountPct },
         paymentMethod: (r as any).paymentMethod || (snap.aggName !== "inhouse" ? snap.aggName : undefined),
         billNumber: optBillNumberC, isDuplicate: optIsDuplicateC, revised: optRevisedC, tabletFloor: snap.floor,
+        reprintReason: reprintReasonC || undefined,
+        reprintApprovedBy: reprintApprovedByC || undefined,
       }).then((ok) => {
         if (!ok) setKotNotice({ kind: "warn", title: "⚠ Bill may not have printed", lines: ["Check the printer or tap 🖨 PRINT BILL again."] });
       }).catch(() => {

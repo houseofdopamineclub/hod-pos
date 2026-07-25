@@ -1236,6 +1236,14 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     const allItems: HodOrderItem[] = ((lastRound.items || []) as HodOrderItem[]).filter((it) => it && it.qty > 0);
     if (allItems.length === 0) { showToast("Last round has no items — nothing to reprint."); return; }
     if (!window.confirm("Reprint the LAST bill as a DUPLICATE chit? (Paper jam / torn chit only.)")) return;
+    // 🆕 2026-07-25 (owner) — REPRINT accountability: reason + approver land on
+    // the posKOTs duplicate doc → Audit → Duplicate Bills tab. Cancel = abort.
+    const _rpReason = window.prompt("WHY is a duplicate needed?\n(e.g. paper jam, customer copy, torn chit)");
+    if (!_rpReason || !_rpReason.trim()) return;
+    const _rpApprover = window.prompt("APPROVED BY (manager name):");
+    if (_rpApprover === null) return;
+    const reprintReason = _rpReason.trim().slice(0, 200);
+    const reprintApprovedBy = (_rpApprover || "").trim().slice(0, 60);
     // Per-round scOn/discountPct stamps honored so the duplicate totals exactly
     // match the original round bill (mixed-SC nights stay correct).
     const amts = computeCumulativeBreakdownFromRounds([lastRound] as any, barDiscPct, scOn);
@@ -1275,6 +1283,8 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
         amounts: { subtotal: amts.subtotal, serviceCharge: amts.serviceCharge, cgst: amts.cgst, sgst: amts.sgst, discount: amts.discount, roundOff: amts.roundOff, total: finalAmount, discountPct: barDiscPct },
         billNumber: printNumber,
         isDuplicate: true,
+        reprintReason,
+        reprintApprovedBy: reprintApprovedBy || undefined,
         // 🆕 2026-07-16 — the duplicate INHERITS the roundBill identity of the
         // bill it re-prints so GST dedup lands both on the SAME key.
         roundBill: !!lastLog?.roundBill,

@@ -35,6 +35,7 @@ import DigitorySync from "./DigitorySync";
 import MenuLogTab from "./MenuLogTab";
 import AuditPage from "./AuditPage";
 import DoorCoversPage from "./DoorCoversPage";
+import BillReprintTab from "./BillReprintTab";
 
 // ROTATING Manager PIN (owner-settable in Boss → Staff, default 8888 —
 // lib/manager-pin.ts).
@@ -465,7 +466,7 @@ const SHADOW_SM = "2px 2px 0px #000";
 export default function AdminPage() {
   const { currentStaff, allStaff, hasRole, logout } = useStaff();
   const [, navigate] = useLocation();
-  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "door-covers" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
+  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
   const [doorPricing, setDoorPricing] = useState<DoorPricingSettings>({ priceOverrideEnabled: false });
   const [doorPricingSaving, setDoorPricingSaving] = useState(false);
   const [tablePricing, setTablePricing] = useState<TablePricingSettings>({
@@ -835,6 +836,7 @@ export default function AdminPage() {
               { id: "agents",       label: "👥 Agents" },
               { id: "audit",        label: "🛡 Audit" },
               { id: "door-covers",  label: "🚪 Door Covers" },
+              { id: "bill-reprint", label: "🧾 Bill Reprint" },
             ],
             [
               // 🆕 2026-07-12 — 🎟 Events tab MOVED to its own EVENTS mode
@@ -886,6 +888,7 @@ export default function AdminPage() {
         {tab === "agents"       && <AgentsReport />}
         {tab === "audit"        && <AuditPage embedded />}
         {tab === "door-covers"  && <DoorCoversPage embedded />}
+        {tab === "bill-reprint" && <BillReprintTab staffName={currentStaff?.name || "admin"} />}
         {tab === "locks"        && <CaptainLocksTab adminName={currentStaff?.name || "admin"} />}
         {tab === "bot-knowledge"&& <KnowledgeBaseAdmin />}
         {tab === "digitory-sync"&& <DigitorySync currentStaff={currentStaff} />}

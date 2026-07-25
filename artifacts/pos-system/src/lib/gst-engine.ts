@@ -920,7 +920,7 @@ export async function fetchGstRange(fromYmd: string, toYmd: string): Promise<Gst
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     throw new Error("Invalid date range");
   }
-  const [{ bills, kots }, ncRows, coverPayByRef, settledPay] = await Promise.all([
+  const [{ bills: rawBills, kots }, ncRows, coverPayByRef, settledPay] = await Promise.all([
     getBillKotPrintsByRange(start, end),
     fetchNcForRange(fromYmd, toYmd).catch(() => [] as BillDueDoc[]),
     buildCoverPayMap(fromYmd, toYmd),
@@ -928,6 +928,11 @@ export async function fetchGstRange(fromYmd: string, toYmd: string): Promise<Gst
       (): SettledPayLookup => ({ map: new Map<string, SettledPayInfo>(), voided: new Set<string>() })
     ),
   ]);
+  // 🆕 2026-07-25 (owner) — PRE-PAYMENT customer view copies are paper only:
+  // no invoice serial, no money collected yet. NEVER let them into the GST
+  // register (a no-billNumber row would otherwise surface as an "Unknown"
+  // invoice). The real settled bill that follows carries the actual invoice.
+  const bills = rawBills.filter((b) => !b.prePayment);
   const { invoices, reprintCount, ncCrossRefCount } = buildGstInvoices(bills, ncRows);
   applySettledPayFallback(invoices, settledPay.map);
   dropVoidedBills(invoices, settledPay.voided);

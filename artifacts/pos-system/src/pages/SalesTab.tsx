@@ -328,7 +328,10 @@ export default function SalesTab() {
           const [ny, nm, nd] = night.split("-").map(Number);
           return Date.UTC(ny, nm - 1, nd, 5, 30, 0);
         };
-        const { bills: kotBills } = await getBillKotPrintsByRange(nightToMs(s), nightToMs(e) + 86_400_000);
+        // 🆕 2026-07-25 — PRE-PAYMENT view copies are not money; skip them here
+        // (same exclusion as the GST register) so the fallback never books them.
+        const { bills: kotBillsRaw } = await getBillKotPrintsByRange(nightToMs(s), nightToMs(e) + 86_400_000);
+        const kotBills = kotBillsRaw.filter((b) => !b.prePayment);
         const seenInv = new Set(tickets.map((t) => t.ticketNo));
         // 🆕 2026-07-12 (owner — "T3 KAVYA TEST ₹263 phantom Cash") — NC
         // CROSS-REFERENCE, mirroring the GST register's exclusion: when a table

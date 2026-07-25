@@ -175,6 +175,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           ...b,
           paymentMethod: b.paymentMethod || kb?.paymentMethod || "",
           tenders: enrichedTenders,
+          reprintReason: b.reprintReason || kb?.reprintReason,
+          reprintApprovedBy: b.reprintApprovedBy || kb?.reprintApprovedBy,
+          prePayment: b.prePayment || kb?.prePayment,
         };
         out.push({ kind: "bill", at: b.at, row: enrichedRow, tenders: enrichedTenders, floorLabel: kb?.floorLabel || "" });
       }
@@ -212,6 +215,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           tax: (kb.cgst || 0) + (kb.sgst || 0),
           captain: kb.staff, paymentMethod: kb.paymentMethod,
           tenders: kb.tenders,
+          reprintReason: kb.reprintReason, reprintApprovedBy: kb.reprintApprovedBy,
+          prePayment: kb.prePayment,
         };
         out.push({ kind: "bill", at: kb.at, row: syntheticRow, tenders: kb.tenders, floorLabel: kb.floorLabel || "" });
       }
@@ -242,7 +247,13 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     try {
       const start = nightStartMsOf(dlFrom);
       const end = nightStartMsOf(dlTo || dlFrom) + 86_400_000 - 1;
-      const { bills } = await getBillKotPrintsByRange(start, end);
+      // 🆕 2026-07-25 (owner: "voids show 0 for past nights") — Load Bills also
+      // pulls the void events for the same window so the Void Items / Void
+      // Bills tabs work for ANY loaded date, not just tonight.
+      const [{ bills }, pastVoids] = await Promise.all([
+        getBillKotPrintsByRange(start, end),
+        fetchVoidEventsByRange(start, end).catch(() => [] as AuditEvent[]),
+      ]);
       const money = (n: number) => Math.round(n * 100) / 100;
       // 🛡 2026-07-09 — posKOTs may contain TWO entries for the same bill when
       // the NC-comp settle fires a second printBill() call (initial print + the
@@ -287,9 +298,16 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           serviceCharge: money(b.serviceCharge),
           tax: money((b.cgst || 0) + (b.sgst || 0)),
           captain: b.staff, paymentMethod: b.paymentMethod,
+          reprintReason: b.reprintReason, reprintApprovedBy: b.reprintApprovedBy,
+          prePayment: b.prePayment,
         },
       }));
-      setExtraEvents(loaded);
+      const voidsInWindow = pastVoids.filter((v) => {
+        if (v.kind !== "void") return false;
+        const t = new Date(v.at).getTime();
+        return t >= start && t <= end;
+      });
+      setExtraEvents([...loaded, ...voidsInWindow]);
       if (loaded.length === 0) alert("No bills found in that date range.");
     } catch (e: any) {
       alert("Could not load past bills: " + (e?.message || String(e)));
@@ -477,10 +495,13 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       if (ev.kind === "kot" && !ev.isDuplicate) {
         const g = grp(keyOf(ev.tableId, ev.at));
         g.kotVal += itemsVal(ev.items); g.kots.push(ev);
-      } else if (ev.kind === "bill" && !ev.row.isDuplicate) {
+      } else if (ev.kind === "bill" && !ev.row.isDuplicate && !ev.row.prePayment) {
         // ALL bill prints count as coverage — including NC comp / owner /
         // BILL DUE receipts (excluded from the Bills tab, but they ARE a
         // legitimate exit for the items; leakage = NO paper at all).
+        // 🆕 2026-07-25 — PRE-PAYMENT view copies are NOT coverage: a table
+        // that printed the customer-view paper but never settled must still
+        // show as leakage (that paper collects money without a settle).
         const g = grp(keyOf(ev.row.ref, ev.at));
         const v = itemsVal(ev.row.items);
         const inv = ev.row.invoiceNumber || ev.row.billNumber || "";
@@ -613,6 +634,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             serviceCharge: money(b.serviceCharge),
             tax: money((b.cgst || 0) + (b.sgst || 0)),
             captain: b.staff, paymentMethod: b.paymentMethod,
+            reprintReason: b.reprintReason, reprintApprovedBy: b.reprintApprovedBy,
+            prePayment: b.prePayment,
           },
         });
       }
@@ -636,23 +659,31 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     // Bills/Duplicates tabs so any bill number from any date can be found
     // without downloading a CSV. Skipped in custom-range mode (the range fetch
     // already covers its own window) and inside tonight's window (already live).
-    const extraFiltered = !rangeEvents && extraEvents.length > 0 && (filter === "bills" || filter === "duplicates")
+    const extraFiltered = !rangeEvents && extraEvents.length > 0 && (filter === "bills" || filter === "duplicates" || filter === "void-items" || filter === "void-bills")
       ? extraEvents.filter((ev) => {
           if (new Date(ev.at).getTime() >= nightStart) return false;
           if (filter === "bills" && !(isRealBill(ev))) return false;
           if (filter === "duplicates" && !isDupBill(ev)) return false;
+          // 🆕 2026-07-25 — loaded past voids surface on their tabs too.
+          if (filter === "void-items" && !isVoidItems(ev)) return false;
+          if (filter === "void-bills" && !isVoidBills(ev)) return false;
           return matchesCat(ev) && matchesFloor(ev) && matchesBillSrc(ev) && (!q || auditSearchText(ev).includes(q));
         })
       : [];
     return [...main, ...extraFiltered].sort((a, b) => (a.at < b.at ? 1 : -1));
   }, [baseEvents, extraEvents, rangeEvents, filter, nightStart, q, kotCat, audFloor, billSrc]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 🆕 2026-07-25 — tab counters include the loaded past events (Load Bills)
+  // exactly like the lists do, so a count of 0 never hides loaded past rows.
+  const extraPast = !rangeEvents
+    ? extraEvents.filter((ev) => new Date(ev.at).getTime() < nightStart)
+    : [];
   const counts = {
     kots: baseEvents.filter((e) => e.kind === "kot").length,
-    bills: baseEvents.filter(isRealBill).length,
-    voidItems: baseEvents.filter(isVoidItems).length,
-    voidBills: baseEvents.filter(isVoidBills).length,
-    duplicates: baseEvents.filter(isDupBill).length,
+    bills: baseEvents.filter(isRealBill).length + extraPast.filter(isRealBill).length,
+    voidItems: baseEvents.filter(isVoidItems).length + extraPast.filter(isVoidItems).length,
+    voidBills: baseEvents.filter(isVoidBills).length + extraPast.filter(isVoidBills).length,
+    duplicates: baseEvents.filter(isDupBill).length + extraPast.filter(isDupBill).length,
     sc: baseEvents.filter(isScEvent).length,
     leakage: leakRows.length,
   };
@@ -688,10 +719,13 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
 
     setDownloading(true);
     try {
-      const [{ bills, kots }, ncRows] = await Promise.all([
+      const [{ bills: rawBills, kots }, ncRows] = await Promise.all([
         getBillKotPrintsByRange(start, end),
         fetchNcForRange(dlFrom, dlTo).catch(() => [] as BillDueDoc[]),
       ]);
+      // 🆕 2026-07-25 — PRE-PAYMENT view copies are not invoices; keep them out
+      // of the tax-register CSV (same exclusion as gst-engine fetchGstRange).
+      const bills = rawBills.filter((b) => !b.prePayment);
 
       // 🆕 2026-07-15 (CA reconciliation, Jul-14 night: Prepaid ₹123,896 vs door
       // ₹123,500) — the HODENT "Prepaid = total − tenders" INFERENCE can overstate
@@ -1446,6 +1480,12 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
               ? `${fmt(ev.row.at)} · printed by ${ev.row.by || "unknown"}${ev.row.captain && ev.row.captain !== ev.row.by ? ` · punched by ${ev.row.captain}` : ""}${ev.row.printIndex > 1 ? ` · reprint #${ev.row.printIndex}` : ""}`
               : ev.kind === "kot" ? `${fmt(ev.at)} · punched by ${ev.punchedBy || ev.staff || "unknown"}${ev.punchedBy && ev.punchedBy !== ev.staff ? ` · sent by ${ev.staff}` : ""} · ${ev.destinations.join(", ")}` : ""}
           </div>
+          {isBill && ev.row.isDuplicate && (ev.row.reprintReason || ev.row.reprintApprovedBy) && (
+            <div style={{ marginTop: 6, fontSize: 12, color: RED, fontWeight: 700 }}>
+              📝 Reprint reason: {ev.row.reprintReason || "not recorded"}
+              {ev.row.reprintApprovedBy && <> · approved by <strong>{ev.row.reprintApprovedBy}</strong></>}
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -1478,6 +1518,8 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
             <span style={{ fontFamily: "monospace", fontSize: 14, fontWeight: 900, color: accent }}>{r.invoiceNumber || r.billNumber}</span>
             {isDup && <span style={{ background: "#FFF0EE", color: RED, fontSize: 10, fontWeight: 900, padding: "2px 6px", border: `1px solid ${RED}`, letterSpacing: .5 }}>DUPLICATE</span>}
+            {/* 🆕 2026-07-25 — customer VIEW copy printed before settle: paper only, no invoice, excluded from GST/Sales. */}
+            {r.prePayment && <span style={{ background: "#FFF7E0", color: "#92400E", fontSize: 10, fontWeight: 900, padding: "2px 6px", border: "1px solid #92400E", letterSpacing: .5 }}>PRE-PAYMENT · NOT SETTLED</span>}
             <span style={{ background: r.source === "wallet" ? "#EFF6FF" : "#F5F0FF", color: r.source === "wallet" ? BLUE : PURPLE, fontSize: 10, fontWeight: 800, padding: "2px 6px", textTransform: "uppercase", border: `1px solid ${r.source === "wallet" ? BLUE : PURPLE}` }}>{r.source}</span>
           </div>
           <div style={{ fontSize: 13, color: "#000", fontWeight: 700, marginBottom: 2 }}>
@@ -1490,6 +1532,15 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
             {r.captain && (isDup || r.captain !== r.by) && <> · 👤 punched by <strong style={{ color: "#000" }}>{r.captain}</strong></>}
             {r.itemCount > 0 && ` · ${r.itemCount} items`}
           </div>
+          {/* 🆕 2026-07-25 (owner) — reprint accountability on the DUPLICATE row:
+              reason + approver captured by the reprint popup. Older duplicates
+              (before this change) have no reason on record. */}
+          {isDup && (r.reprintReason || r.reprintApprovedBy) && (
+            <div style={{ fontSize: 12, color: RED, fontWeight: 700, marginTop: 3 }}>
+              📝 {r.reprintReason || "no reason recorded"}
+              {r.reprintApprovedBy && <> · approved by <strong>{r.reprintApprovedBy}</strong></>}
+            </div>
+          )}
         </div>
         <div style={{ textAlign: "right", display: "flex", flexDirection: "column", justifyContent: "center" }}>
           <div style={{ fontSize: 18, fontWeight: 900, color: accent }}>₹{r.total.toLocaleString("en-IN")}</div>
