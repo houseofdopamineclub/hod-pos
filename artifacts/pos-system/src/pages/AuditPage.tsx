@@ -49,7 +49,10 @@ type AuditEvent =
       roundNum: number; itemCount: number; roundTotal: number; destinations: string[];
       isDuplicate: boolean; customerName?: string; items: HodOrderItem[]; punchedBy?: string;
       /** 🆕 2026-07-22 — floor label from the posKOTs doc (floor filter). */
-      floorLabel?: string }
+      floorLabel?: string;
+      /** 🆕 2026-07-26 — per-destination print-claim status ("did the paper
+       *  actually come out at that printer?") for KOT diagnostics. */
+      prints?: Record<string, { status: string; claimedBy: string | null; printedBy: string | null; printedAt: string | null; attempts: number; lastError: string | null }> }
   | { kind: "void"; at: string; tableId: string; by: string; roundNum: number;
       voided: Array<{ n: string; qty: number; p: number }>; valueLost: number; reason?: string;
       voidKind?: "bill-void" | "items-void"; customerName?: string; customerPhone?: string;
@@ -231,6 +234,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           destinations: k.destinations, isDuplicate: k.isDuplicate,
           customerName: k.customerName, items: k.items, punchedBy: k.punchedBy,
           floorLabel: k.floorLabel || "",
+          prints: k.prints,
         });
       }
       out.push(...reservationEvents);
@@ -1480,7 +1484,14 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
           <div style={{ marginTop: 12, fontSize: 11, color: "#555" }}>
             {isBill
               ? `${fmt(ev.row.at)} · printed by ${ev.row.by || "unknown"}${ev.row.captain && ev.row.captain !== ev.row.by ? ` · punched by ${ev.row.captain}` : ""}${ev.row.printIndex > 1 ? ` · reprint #${ev.row.printIndex}` : ""}`
-              : ev.kind === "kot" ? `${fmt(ev.at)} · punched by ${ev.punchedBy || ev.staff || "unknown"}${ev.punchedBy && ev.punchedBy !== ev.staff ? ` · sent by ${ev.staff}` : ""} · ${ev.destinations.join(", ")}` : ""}
+              : ev.kind === "kot" ? `${fmt(ev.at)} · punched by ${ev.punchedBy || ev.staff || "unknown"}${ev.punchedBy && ev.punchedBy !== ev.staff ? ` · sent by ${ev.staff}` : ""} · ${ev.destinations.map((d) => {
+                  // 🆕 2026-07-26 — show each printer's claim status + who
+                  // claimed it, so "KOT never came out" is diagnosable here.
+                  const p = ev.prints?.[d];
+                  if (!p) return d;
+                  const ok = p.status === "printed" || p.status === "done";
+                  return `${d} ${ok ? "✓ printed" : `⚠ ${p.status}${p.attempts ? ` ×${p.attempts}` : ""}`}${p.claimedBy ? ` (${p.claimedBy})` : ""}${p.lastError ? ` — ${p.lastError}` : ""}`;
+                }).join(" · ")}` : ""}
           </div>
           {isBill && ev.row.isDuplicate && (ev.row.reprintReason || ev.row.reprintApprovedBy) && (
             <div style={{ marginTop: 6, fontSize: 12, color: RED, fontWeight: 700 }}>
@@ -1564,9 +1575,25 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
         <div style={{ minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
             <span style={{ background: "#EFF6FF", color: BLUE, fontSize: 10, fontWeight: 900, padding: "2px 6px", border: `1px solid ${BLUE}`, letterSpacing: .5 }}>KOT</span>
-            {ev.destinations.map((d) => (
-              <span key={d} style={{ background: "#F4F4F0", color: "#555", fontSize: 10, fontWeight: 700, padding: "2px 6px", border: "1px solid #ccc" }}>{d}</span>
-            ))}
+            {ev.destinations.map((d) => {
+              // 🆕 2026-07-26 (owner: "Pritam's KOT never came out at the bar")
+              // — colour each destination chip by its print-claim status so a
+              // stuck ticket is visible at a glance: ✓ printed (green),
+              // ⚠ pending/failed (red + attempts), grey = no status (old rows).
+              const p = ev.prints?.[d];
+              const printed = p?.status === "printed" || p?.status === "done";
+              const stuck = !!p && !printed;
+              return (
+                <span key={d} style={{
+                  background: printed ? "#EBF9F1" : stuck ? "#FFF0EE" : "#F4F4F0",
+                  color: printed ? "#1B7B44" : stuck ? RED : "#555",
+                  fontSize: 10, fontWeight: 700, padding: "2px 6px",
+                  border: `1px solid ${printed ? "#1B7B44" : stuck ? RED : "#ccc"}`,
+                }}>
+                  {d}{printed ? " ✓" : stuck ? ` ⚠ ${p.status.toUpperCase()}${p.attempts ? ` ×${p.attempts}` : ""}` : ""}
+                </span>
+              );
+            })}
             {ev.isDuplicate && <span style={{ background: "#FFF0EE", color: RED, fontSize: 10, fontWeight: 900, padding: "2px 6px", border: `1px solid ${RED}` }}>REPRINT</span>}
           </div>
           <div style={{ fontSize: 13, color: "#000", fontWeight: 700, marginBottom: 2 }}>

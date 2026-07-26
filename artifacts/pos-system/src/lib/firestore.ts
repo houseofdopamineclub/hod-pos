@@ -630,6 +630,48 @@ export function subscribeToAggregatorOrders(
 // FAIL-OPEN: cache cold/unavailable → item routes to the MAIN kitchen exactly
 // as before this feature (paper is never lost, worst case a runner walks it up).
 const _rtKitchenSlugs = new Set<string>();
+// 🆕 2026-07-26 (owner: "rooftop KOT goes to main kitchen unless KDS is on") —
+// the fail-open above was firing in real service: any KOT punched before the
+// menu-overrides snapshot delivered (fresh app open, WiFi blip, backgrounded
+// tab) routed rooftop items to the MAIN kitchen. Two hardening layers:
+//  1. localStorage mirror — the slug set is persisted on every snapshot and
+//     seeded back at module load, so an app restart starts WARM, not cold.
+//  2. ensureRtKitchenRouting() — printKOT awaits this (2.5s cap) before
+//     tagging; if the cache has NEVER been filled it does a one-time direct
+//     fetch. Fail-open stays: fetch fails → main kitchen, paper never lost.
+const RT_SLUGS_LS_KEY = "hod_rt_kitchen_slugs_v1";
+let _rtSlugsLoaded = false; // true once snapshot OR direct fetch has filled it
+try {
+  const raw = localStorage.getItem(RT_SLUGS_LS_KEY);
+  if (raw) {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const s of parsed) if (typeof s === "string" && s) _rtKitchenSlugs.add(s);
+    }
+  }
+} catch { /* fail-open */ }
+function _persistRtSlugs(): void {
+  try { localStorage.setItem(RT_SLUGS_LS_KEY, JSON.stringify(Array.from(_rtKitchenSlugs))); } catch { /* fail-open */ }
+}
+let _rtEnsureInflight: Promise<void> | null = null;
+export function ensureRtKitchenRouting(): Promise<void> {
+  if (_rtSlugsLoaded) return Promise.resolve();
+  if (_rtEnsureInflight) return _rtEnsureInflight;
+  _rtEnsureInflight = (async () => {
+    try {
+      const snap = await getDocs(collection(db, MENU_OVERRIDES_COL));
+      _rtKitchenSlugs.clear();
+      snap.docs.forEach((d) => {
+        const data = d.data() as MenuOverride;
+        if (data.rtKitchen) _rtKitchenSlugs.add(data.menuItemId || d.id);
+      });
+      _rtSlugsLoaded = true;
+      _persistRtSlugs();
+    } catch { /* fail-open: localStorage seed (if any) still applies */ }
+    finally { _rtEnsureInflight = null; }
+  })();
+  return _rtEnsureInflight;
+}
 export function isRtKitchenItem(itemName: string): boolean {
   return _rtKitchenSlugs.has(menuOverrideKey(itemName));
 }
@@ -653,6 +695,8 @@ export function subscribeToMenuOverrides(
     // last known set (fail-open; a blip shouldn't flip routing mid-service).
     _rtKitchenSlugs.clear();
     for (const s of rtSlugs) _rtKitchenSlugs.add(s);
+    _rtSlugsLoaded = true;
+    _persistRtSlugs();
     cb(result);
   }, () => { cb({}); });
 }

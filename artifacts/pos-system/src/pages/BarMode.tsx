@@ -1410,6 +1410,16 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       // 🆕 2026-06-30 — stamp the bartender's per-round SC toggle + discount onto
       // the round so a mixed-SC tab (some rounds SC-on, some off) totals correctly.
       const result = await activateCoverOrder(cover.id, allItems, total, staffArg, { scOn, discountPct: barDiscPct, note: roundNote.trim() });
+      // ⚡ 2026-07-26 (owner: "Saturday night PRINT KOT+BILL takes 30s") — kick
+      // off the invoice-serial allocation the INSTANT the activation commits,
+      // so it overlaps the KOT enqueue / KDS mirror / state sync below instead
+      // of starting cold inside the bill block. Allocated ONLY after a
+      // successful activation (a bill WILL be attempted), so a failed/cooldown
+      // activation can never burn a GST serial. Fail-open: error → "" →
+      // legacy ref-N number, exactly as before.
+      const allocPromiseB: Promise<string> | null = alsoBill
+        ? allocateInvoiceNumber().catch(() => "")
+        : null;
       sessionStorage.setItem(cooldownKey, new Date().toISOString());
       setCart({});
       // V3 2026-05-11 BUGFIX — sync local cv state IMMEDIATELY after activate
@@ -1515,8 +1525,13 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
           {
             let allocatedB = "";
             try {
+              // ⚡ 2026-07-26 — the allocation started right after the
+              // activation committed (allocPromiseB above), so it has already
+              // been running in parallel with the KOT enqueue. Same 5s cap as
+              // before (a shorter cap would raise the odds of the record txn
+              // allocating a SECOND serial while this one is still in flight).
               allocatedB = await Promise.race([
-                allocateInvoiceNumber(),
+                allocPromiseB ?? allocateInvoiceNumber().catch(() => ""),
                 new Promise<string>((res) => setTimeout(() => res(""), 5000)),
               ]);
             } catch { allocatedB = ""; }

@@ -20,7 +20,7 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 // 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — synchronous lookup against
 // the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
 // Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
-import { isRtKitchenItem, vegForMenuItem } from "./firestore";
+import { isRtKitchenItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
 
 // 🆕 2026-05-27 v3.94 — SHARED SUBSCRIPTION CACHE (Khushi LIVE-NIGHT: 13M
 // reads / 305 listeners observed 2026-05-27 ~2PM). DoorMode alone mounts
@@ -4342,6 +4342,11 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
   punchedBy?: string;
   /** 🆕 2026-07-22 — floor label from the posKOTs doc (Audit floor filter). */
   floorLabel?: string;
+  /** 🆕 2026-07-26 (owner: "Pritam's KOT never came out at the bar") — the
+   *  per-destination print-claim slots written by the floor print-server PCs.
+   *  Lets the Audit KOTs tab show PRINTED ✓ vs STUCK PENDING ⚠ per printer,
+   *  so a "KOT didn't trigger" complaint is diagnosable from the tablet. */
+  prints?: Record<string, { status: string; claimedBy: string | null; printedBy: string | null; printedAt: string | null; attempts: number; lastError: string | null }>;
 }>> {
   const q = query(
     collection(db, "posKOTs"),
@@ -4354,6 +4359,7 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
     roundNum: number; itemCount: number; roundTotal: number; time: string;
     destinations: string[]; createdAt: number; isDuplicate: boolean;
     items: HodOrderItem[]; punchedBy?: string; floorLabel?: string;
+    prints?: Record<string, { status: string; claimedBy: string | null; printedBy: string | null; printedAt: string | null; attempts: number; lastError: string | null }>;
   }> = [];
   snap.forEach((d) => {
     const data = d.data() as Record<string, unknown>;
@@ -4384,6 +4390,24 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
       items,
       punchedBy: data.punchedBy ? String(data.punchedBy) : undefined,
       floorLabel: data.floorLabel ? String(data.floorLabel) : undefined,
+      prints: (() => {
+        const raw = data.prints as Record<string, Record<string, unknown>> | undefined;
+        if (!raw || typeof raw !== "object") return undefined;
+        const out: NonNullable<(typeof rows)[0]["prints"]> = {};
+        for (const [dest, p] of Object.entries(raw)) {
+          if (!p || typeof p !== "object") continue;
+          const at = p.printedAt as { toDate?: () => Date } | string | null | undefined;
+          out[dest] = {
+            status: String(p.status || "pending"),
+            claimedBy: p.claimedBy ? String(p.claimedBy) : null,
+            printedBy: p.printedBy ? String(p.printedBy) : null,
+            printedAt: at && typeof at === "object" && at.toDate ? at.toDate().toISOString() : (typeof at === "string" ? at : null),
+            attempts: Number(p.attempts) || 0,
+            lastError: p.lastError ? String(p.lastError) : null,
+          };
+        }
+        return Object.keys(out).length ? out : undefined;
+      })(),
     });
   });
   return rows;
@@ -7261,6 +7285,18 @@ export async function printKOT(data: {
 }): Promise<boolean> {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
+    // 🆕 2026-07-26 (owner: rooftop KOTs landing at main kitchen) — make sure
+    // the rooftop-kitchen routing set is loaded BEFORE tagging destinations.
+    // 2.5s cap so a dead network can never delay the KOT; fail-open → main
+    // kitchen exactly as before.
+    if ((data.items || []).some((it) => it.t === "food")) {
+      try {
+        await Promise.race([
+          ensureRtKitchenRouting(),
+          new Promise<void>((res) => setTimeout(res, 2500)),
+        ]);
+      } catch { /* fail-open */ }
+    }
     // Tag every item with a destination.
     // 🆕 2026-07-02 (Khushi — "kitchen chit says [NV] for VEG dishes") — BACKFILL
     // a missing veg flag at print time from the effective menu (zero reads).
@@ -8540,6 +8576,14 @@ export async function writeKDSItemsFromKOT(input: {
       return isFood || includeDrinks;
     });
     if (rows.length === 0) return 0;
+    // 🆕 2026-07-26 — same routing warm-up as printKOT so KDS station tags
+    // (main vs rt) can never disagree with the paper chit on a cold cache.
+    try {
+      await Promise.race([
+        ensureRtKitchenRouting(),
+        new Promise<void>((res) => setTimeout(res, 2500)),
+      ]);
+    } catch { /* fail-open */ }
     const opNight = getOperationalNightStr();
     const idBase = input.reservationId || input.coverDocId || `${input.tableId}_${Date.now()}`;
     const nonce = input.idNonce ? `_${input.idNonce.replace(/[^a-z0-9]/gi, "")}` : "";
