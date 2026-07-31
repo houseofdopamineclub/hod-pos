@@ -7814,7 +7814,14 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
   // to the 40 most recent below. If NC volume ever explodes, add a night-key
   // equality filter here before anything else.
   const looksLikeName = /[a-z]/i.test(q0) && !/^(HOD|NC\d)/i.test(q0);
-  if (results.size === 0 && (looksLikeName || q0.toUpperCase() === "NC")) {
+  // 🆕 2026-07-31 (round 2) — ANY query starting with "NC" also reaches this
+  // fallback. Owner typed a number off the paper (e.g. "NC3031010") that
+  // matches no serial the app ever generated, got a dead "no bill found" and
+  // no way forward. Now: try a digits-contains match against stored NC bill
+  // numbers, and if even that finds nothing, list ALL recent NC bills so the
+  // boss can pick the right one by eye (name/amount/date).
+  const ncQuery = /^nc/i.test(q0);
+  if (results.size === 0 && (looksLikeName || ncQuery)) {
     try {
       const snap = await getDocsFromServer(query(
         collection(db, "posKOTs"),
@@ -7822,13 +7829,22 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
         where("tableId", "==", "NC"),
       ));
       const term = q0.toLowerCase();
-      snap.forEach((docSnap) => {
-        const d = docSnap.data() as Record<string, unknown>;
-        const hay = `${String(d.customerName || "")} ${String(d.approvedBy || "")} ${String(d.billNumber || "")}`.toLowerCase();
-        if (q0.toUpperCase() === "NC" || hay.includes(term)) {
-          results.set(docSnap.id, _toStoredBill(docSnap.id, d));
+      const qDigits = q0.replace(/\D/g, "");
+      const all: Array<[string, Record<string, unknown>]> = [];
+      snap.forEach((docSnap) => { all.push([docSnap.id, docSnap.data() as Record<string, unknown>]); });
+      for (const [id, d] of all) {
+        const bn = String(d.billNumber || "");
+        const hay = `${String(d.customerName || "")} ${String(d.approvedBy || "")} ${bn}`.toLowerCase();
+        if (q0.toUpperCase() === "NC" || hay.includes(term) ||
+            (qDigits.length >= 3 && bn.replace(/\D/g, "").includes(qDigits))) {
+          results.set(id, _toStoredBill(id, d));
         }
-      });
+      }
+      // NC-style query and STILL nothing → show every recent NC bill instead
+      // of a dead end (final sort+slice(40) below keeps it manageable).
+      if (ncQuery && results.size === 0) {
+        for (const [id, d] of all) results.set(id, _toStoredBill(id, d));
+      }
     } catch (e) {
       console.error("[searchPrintedBills] NC fallback query failed", e);
       throw e;

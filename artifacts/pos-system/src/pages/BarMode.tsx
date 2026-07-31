@@ -5305,13 +5305,17 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       }).catch(() => {});
 
       // 🆕 2026-07-31 (Khushi: "NC food orders are not reflecting in KDS") —
-      // mirror NC FOOD items to the kitchen screen, exactly like every other
-      // punch path (paper KOT above stays authoritative; this is best-effort).
+      // mirror NC items to the KDS, exactly like every other punch path (the
+      // paper KOT above stays authoritative; this is best-effort).
+      // 🔴 2026-07-31 round 2 (Khushi: NC water bottle missing on FF BAR) —
+      // ALSO pass tabletFloor so DRINKS reach this tablet's bar station
+      // (writeKDSItemsFromKOT drops drinks when tabletFloor is absent). Food
+      // still auto-routes to the main/rooftop kitchen. Floor falls back to
+      // "ground" when the tablet has no saved floor — same rule as bar prints.
       // idNonce = the NC token: NC rows have no reservationId, so without a
       // nonce two NC entries in the same millisecond-window could collide on
-      // the fallback doc id. Drinks stay off KDS here (bartender punches his
-      // own drinks — same rule as the bar walk-in path).
-      if (kotItems.some((it) => (it.t || "").toLowerCase() === "food")) {
+      // the fallback doc id.
+      if (kotItems.length > 0) {
         writeKDSItemsFromKOT({
           tableId: "NC",
           tableLabel: "NC",
@@ -5322,6 +5326,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           items: kotItems,
           roundNote: ncNote.trim(),
           idNonce: String(token),
+          tabletFloor: getTabletFloor() === "first" ? "first" : "ground",
         }).catch((e) => console.warn("[KDS] NC write failed", e));
       }
 

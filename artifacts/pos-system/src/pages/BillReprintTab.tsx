@@ -72,13 +72,14 @@ export default function BillReprintTab({ staffName }: { staffName: string }) {
         <div className="text-sm font-black mb-1">🧾 REPRINT A PAST BILL</div>
         <div className="text-xs font-medium mb-3" style={{ color: "#444" }}>
           Type the bill number printed on the paper — full (HOD/2026-27/00123) or just the digits (123).
+          <b> NC &amp; BILL DUE bills:</b> type the NC number, the guest&apos;s name, or just <b>NC</b> to list all recent NC bills.
           Reprints are marked <b>DUPLICATE</b>. Bills before 13 Jul 2026 are not available.
         </div>
         <div className="flex gap-2">
           <input
             type="text" value={q} onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") void runSearch(); }}
-            placeholder="Bill number… e.g. HOD/2026-27/00123 or 123"
+            placeholder="Bill number, NC number, guest name, or NC…"
             className="flex-1 px-4 py-2 text-sm font-bold"
             style={BOX}
           />
