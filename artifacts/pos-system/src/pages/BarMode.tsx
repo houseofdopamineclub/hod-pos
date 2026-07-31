@@ -424,7 +424,9 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   const [subCategory, setSubCategory] = useState<string>("");
   const [searchTerm, setSearchTerm] = useState("");
   const [rcAmt, setRcAmt] = useState("");
-  const [rcMethod, setRcMethod] = useState<"cash" | "upi" | "card" | "split">("cash");
+  // 🔴 2026-07-31 (staff request) — NO default tender on recharges either.
+  // Cash used to be preselected; busy bartenders logged UPI/card money as cash.
+  const [rcMethod, setRcMethod] = useState<"" | "cash" | "upi" | "card" | "split">("");
   const [rcSplit, setRcSplit] = useState<{ cash: string; upi: string; card: string }>({ cash: "", upi: "", card: "" });
   const [rcBusy, setRcBusy] = useState(false);
   const [actBusy, setActBusy] = useState(false);
@@ -1033,6 +1035,11 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     // recharges in ONE tap. Keep a typo-guard confirm above ₹30,000 so a fat-finger
     // (e.g. 5000→50000) can't credit a wallet for cash never collected.
     if (amt > 100000) { showToast("Max recharge is ₹1,00,000 — split a larger amount"); return; }
+    // 🔴 2026-07-31 (staff request) — a tender must be DELIBERATELY chosen
+    // (cash is no longer preselected), and CASH always double-checks that the
+    // physical money was actually collected before anything is written.
+    if (!rcMethod) { await centeredAlert("SELECT PAYMENT METHOD", "Tap how the guest paid — Cash, UPI, Card, or Split — before confirming.", "error", true); return; }
+    if (rcMethod === "cash" && !(await centeredConfirm("💵 COLLECT CASH", `Have you actually collected ₹${amt.toLocaleString("en-IN")} in CASH from the guest?`, "YES — CASH COLLECTED", "NOT YET", true))) return;
     if (amt > 30000 && !(await centeredConfirm("CONFIRM RECHARGE", `Recharge ₹${amt.toLocaleString("en-IN")} — confirm you've collected this full amount from the customer?`, "YES", "CANCEL", true))) return;
     let splitArg: { cash?: number; upi?: number; card?: number } | undefined;
     if (rcMethod === "split") {
@@ -5296,6 +5303,27 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
         token,
         roundNote: ncNote.trim(),
       }).catch(() => {});
+
+      // 🆕 2026-07-31 (Khushi: "NC food orders are not reflecting in KDS") —
+      // mirror NC FOOD items to the kitchen screen, exactly like every other
+      // punch path (paper KOT above stays authoritative; this is best-effort).
+      // idNonce = the NC token: NC rows have no reservationId, so without a
+      // nonce two NC entries in the same millisecond-window could collide on
+      // the fallback doc id. Drinks stay off KDS here (bartender punches his
+      // own drinks — same rule as the bar walk-in path).
+      if (kotItems.some((it) => (it.t || "").toLowerCase() === "food")) {
+        writeKDSItemsFromKOT({
+          tableId: "NC",
+          tableLabel: "NC",
+          floorLabel: kind === "owner" ? "NC · OWNER" : kind === "ladies" ? "NC · LADIES" : `NC · ${role}`,
+          customerName: name.trim(),
+          staff: staffName,
+          roundNum: 1,
+          items: kotItems,
+          roundNote: ncNote.trim(),
+          idNonce: String(token),
+        }).catch((e) => console.warn("[KDS] NC write failed", e));
+      }
 
       // 🆕 2026-07-02 (Khushi LIVE) — NC BILL PRINT. Bill items carry t + alc
       // (drinks default alcohol → GST-exempt, mirrors computeNcBill) so the GST

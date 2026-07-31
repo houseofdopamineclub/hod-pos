@@ -44,8 +44,8 @@
 //    screen, never breaks the POS.
 //  • Bill-voided tables → tagged separately (the void itself is the loss event).
 
-import type { HodTableReservation, HodOrderItem, HodTabRound } from "./firestore-hod";
-import { isTableReservationSettled } from "./door-tables";
+import type { HodTableReservation, HodOrderItem, HodTabRound } from "./firestore-hod.ts";
+import { isTableReservationSettled } from "./door-tables.ts";
 
 export const TALLY_MINOR_THRESHOLD = 500;   // <₹500 leakage → 🟠 MINOR
 export const TALLY_LEAK_THRESHOLD = 500;    // ≥₹500 leakage → 🔴 LEAKAGE

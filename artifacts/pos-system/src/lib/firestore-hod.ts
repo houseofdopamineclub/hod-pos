@@ -7282,7 +7282,7 @@ export async function printKOT(data: {
    *  `staff` when absent (same person in the common flow). */
   punchedBy?: string;
   punchedAt?: string;
-}): Promise<boolean> {
+}): Promise<string | null> {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
     // 🆕 2026-07-26 (owner: rooftop KOTs landing at main kitchen) — make sure
@@ -7324,7 +7324,7 @@ export async function printKOT(data: {
     for (const d of destinations) {
       prints[d] = { status: "pending", claimedBy: null, printedAt: null, attempts: 0 };
     }
-    await addDoc(collection(db, "posKOTs"), {
+    const kotRef = await addDoc(collection(db, "posKOTs"), {
       tableId: data.tableId,
       floorLabel: data.floorLabel || null,
       customerName: data.customerName || null,
@@ -7346,10 +7346,58 @@ export async function printKOT(data: {
       punchedAt: data.punchedAt || null,
       createdAt: serverTimestamp(),
     });
-    return true; // Firestore SDK queues offline writes — always succeeds locally
+    // 🆕 2026-07-31 (Task: stuck-KOT alert) — return the posKOTs doc id so the
+    // punching tablet can one-shot probe print status ~90s later (see
+    // getStuckKotDestinations). Truthy string keeps every existing `if (!ok)`
+    // caller working unchanged; null on failure keeps the falsy branch.
+    return kotRef.id; // Firestore SDK queues offline writes — always succeeds locally
   } catch (e) {
     console.error("[printKOT] failed", e);
-    return false;
+    return null;
+  }
+}
+
+/** 🆕 2026-07-31 — STUCK-KOT probe (Pritam SMK5 incident 2026-07-26: two drink
+ *  KOTs reached the cloud tagged ff_bar but the bar PC never claimed them —
+ *  drinks were never made and nobody knew until the next day's audit).
+ *  ONE-SHOT getDoc (same zero-listener cost model as getRunnerKOTPrintStatus):
+ *  the tablet that punched the KOT calls this once after
+ *  KOT_STUCK_ALERT_DELAY_MS; any destination whose prints slot is still not
+ *  "printed" comes back so the UI can raise a loud in-the-moment warning.
+ *  Fail-open: any probe error returns null and NO alert fires (a flaky network
+ *  must never cry wolf at a busy captain). */
+export const KOT_STUCK_ALERT_DELAY_MS = 90_000;
+/** Human label for a cloud-print destination tag (matches print-server config). */
+export function kotDestLabel(dest: string): string {
+  const map: Record<string, string> = {
+    kitchen: "2F KITCHEN", rt_kitchen: "ROOFTOP KITCHEN",
+    gf_bar: "GF BAR", ff_bar: "FF BAR", rt_bar: "RT BAR",
+    gf_bill: "GF BILL PRINTER", gf_bill2: "GF BILL PRINTER 2",
+    ff_bill: "FF BILL PRINTER", rt_bill: "RT BILL PRINTER",
+  };
+  return map[dest] || dest.toUpperCase();
+}
+export async function getStuckKotDestinations(docId: string): Promise<Array<{
+  dest: string; label: string; status: string; claimedBy: string | null; lastError: string | null;
+}> | null> {
+  try {
+    const snap = await getDoc(doc(db, "posKOTs", docId));
+    if (!snap.exists()) return null;
+    const d = snap.data() as Record<string, unknown>;
+    const prints = (d.prints || {}) as Record<string, { status?: string; claimedBy?: string | null; lastError?: string | null }>;
+    const stuck: Array<{ dest: string; label: string; status: string; claimedBy: string | null; lastError: string | null }> = [];
+    for (const [dest, p] of Object.entries(prints)) {
+      const status = p?.status || "pending";
+      if (status === "printed") continue;
+      stuck.push({
+        dest, label: kotDestLabel(dest), status,
+        claimedBy: p?.claimedBy || null,
+        lastError: (p?.lastError as string) || null,
+      });
+    }
+    return stuck;
+  } catch {
+    return null; // fail-open — no alert on probe failure
   }
 }
 
@@ -7732,6 +7780,12 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
     const pad = q0.padStart(5, "0");
     for (const y of [fyStart, fyStart - 1]) {
       candidates.add(`HOD/${y}-${String((y + 1) % 100).padStart(2, "0")}/${pad}`);
+      // 🆕 2026-07-31 (Khushi: "reprint NC / due bills") — NC register serials
+      // are `NC<fyCompact><seq≥3 digits>` (allocateNcInvoiceNumber). A digit
+      // query must also try those, else NC bills can never be found by number.
+      const fyCompact = String(y).slice(2) + String((y + 1) % 100).padStart(2, "0");
+      candidates.add(`NC${fyCompact}${q0.padStart(3, "0")}`);
+      if (q0.length > 3) candidates.add(`NC${fyCompact}${q0}`);
     }
   }
   const results = new Map<string, StoredBillDoc>();
@@ -7750,7 +7804,37 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
       throw e; // surface — a silent [] would look like "bill not found"
     }
   }
-  return Array.from(results.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  // 🆕 2026-07-31 — NC / BILL DUE bills often have no HOD serial (interim due
+  // slips are serialless; NC papers carry an NC register number the guest may
+  // not quote). Fallback: when the query LOOKS like a name (has letters) or
+  // is literally "NC", pull the NC tab's recent printed bills and match by
+  // guest name / approver client-side. Two equality filters — no index needed.
+  // Cost note: this only ever returns NC-tab bills (a handful per night — comp/
+  // owner/ladies/billdue slips), so the fetch stays small; results are capped
+  // to the 40 most recent below. If NC volume ever explodes, add a night-key
+  // equality filter here before anything else.
+  const looksLikeName = /[a-z]/i.test(q0) && !/^(HOD|NC\d)/i.test(q0);
+  if (results.size === 0 && (looksLikeName || q0.toUpperCase() === "NC")) {
+    try {
+      const snap = await getDocsFromServer(query(
+        collection(db, "posKOTs"),
+        where("kind", "==", "bill"),
+        where("tableId", "==", "NC"),
+      ));
+      const term = q0.toLowerCase();
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const hay = `${String(d.customerName || "")} ${String(d.approvedBy || "")} ${String(d.billNumber || "")}`.toLowerCase();
+        if (q0.toUpperCase() === "NC" || hay.includes(term)) {
+          results.set(docSnap.id, _toStoredBill(docSnap.id, d));
+        }
+      });
+    } catch (e) {
+      console.error("[searchPrintedBills] NC fallback query failed", e);
+      throw e;
+    }
+  }
+  return Array.from(results.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)).slice(0, 40);
 }
 
 /** Reprint a stored bill on THIS tablet's bill printer. Always flagged
@@ -9068,7 +9152,15 @@ export async function deleteDigitoryMapping(hodSlug: string): Promise<void> {
 // pie. Fetches are ONE-SHOT and on-demand only (zero standing read cost).
 // ════════════════════════════════════════════════════════════════════════
 
-export type FixablePayMethod = "cash" | "upi" | "card";
+export type FixableBaseMethod = "cash" | "upi" | "card";
+// 🆕 2026-07-31 (Khushi: busy-hour wrong settles) — TABLE bills may also be
+// relabelled to a food-app tender. Values deliberately contain the keyword the
+// reporting layer's isInhouse()/aggPlatformOf() regexes match (zomato|swiggy|
+// eazydiner) so a relabelled bill is reclassified as aggregator money, exactly
+// like a genuine in-house app settle. Cover recharges & bar rounds stay
+// cash/upi/card only (their tx types feed wallet-money aggregations that have
+// no aggregator bucket).
+export type FixablePayMethod = FixableBaseMethod | "zomato" | "swiggy-dineout" | "eazydiner";
 
 export interface FixableCoverTxRow {
   kind: "cover";
@@ -9291,14 +9383,17 @@ export async function fetchFixablePayments(nights: string[]): Promise<{ rows: Fi
   return { rows, partial: failedSources > 0 };
 }
 
-const FIX_METHOD_LABEL: Record<FixablePayMethod, string> = { cash: "Cash", upi: "UPI", card: "Card" };
+const FIX_METHOD_LABEL: Record<FixablePayMethod, string> = {
+  cash: "Cash", upi: "UPI", card: "Card",
+  zomato: "Zomato", "swiggy-dineout": "Swiggy", eazydiner: "EazyDiner",
+};
 
 /** Relabel ONE cover topup transaction's method. Amount untouched. Race-safe
  *  (runTransaction re-reads the live transactions[]). Throws with a readable
  *  message if the tx vanished / was already fixed under this identity. */
 export async function fixCoverTopupMethod(opts: {
   coverId: string; txTimestamp: string; txType: string;
-  newMethod: FixablePayMethod; by: string;
+  newMethod: FixableBaseMethod; by: string;
 }): Promise<void> {
   const { coverId, txTimestamp, txType, newMethod, by } = opts;
   if (!FIXABLE_TX_RE.test(txType)) throw new Error("This transaction's method can't be changed here.");
@@ -9357,8 +9452,17 @@ export async function fixTablePaymentMode(opts: {
     }
     const oldSplits = Array.isArray(r.paymentSplits) && r.paymentSplits.length
       ? JSON.stringify(r.paymentSplits) : "";
+    // 🆕 2026-07-31 — app-tender relabels must ALSO stamp `aggregator`, because
+    // the reporting layer's isInhouse() classifies by r.aggregator/r.source —
+    // not by paymentMode. Without it a "cash → zomato" fix would stay counted
+    // as in-house money and the tender would fall into the "other" bucket.
+    // Amount stays exactly as collected (platform discount 0 — the venue
+    // received the full figure). NOTE: an app relabel is ONE-WAY — aggregator
+    // settles are excluded from this tool by design.
+    const isAggTarget = newMethod !== "cash" && newMethod !== "upi" && newMethod !== "card";
     txn.update(ref, {
       paymentMode: newMethod,
+      ...(isAggTarget ? { aggregator: newMethod } : {}),
       paymentSplits: deleteField(),
       paymentModeFixedFrom: (r.paymentModeFixedFrom as string) || (oldSplits ? `${oldMode} ${oldSplits}` : oldMode),
       paymentModeFixedBy: by,
@@ -9385,7 +9489,7 @@ export async function fixTablePaymentMode(opts: {
  *  invalidation like the other fixers. */
 export async function fixBarRoundPaymentMode(opts: {
   coverId: string; billNumber: string; txTimestamp: string; txType: string;
-  newMethod: FixablePayMethod; by: string;
+  newMethod: FixableBaseMethod; by: string;
 }): Promise<void> {
   const { coverId, billNumber, txTimestamp, txType, newMethod, by } = opts;
   if (!FIXABLE_TX_RE.test(txType)) throw new Error("This transaction's method can't be changed here.");

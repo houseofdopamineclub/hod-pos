@@ -47,6 +47,10 @@ import {
   // (off/on) and rate switch (10%→5%/restore) is stamped LIVE on the bill
   // screen so the Boss "Service Charges" audit tab shows who did what & when.
   appendScAuditEntry,
+  // 🆕 2026-07-31 — STUCK-KOT alert (Pritam SMK5 2026-07-26): one-shot probe
+  // ~90s after a KOT fires; any destination still un-printed raises a loud
+  // on-tablet warning so the bar/kitchen printer gets checked IN THE MOMENT.
+  getStuckKotDestinations, KOT_STUCK_ALERT_DELAY_MS,
 } from "@/lib/firestore-hod";
 // 🆕 2026-05-20 (Khushi) — Floor-plan dashboard replaces the list view. The
 // HOD_TABLES const is ported from hodclub-patched/index.html so what captain
@@ -258,6 +262,36 @@ function showAppAlert(message: string, title?: string) {
   const okBtn = document.getElementById("hod-app-alert-ok");
   if (okBtn) okBtn.addEventListener("click", close);
   document.addEventListener("keydown", onKey);
+}
+
+// 🆕 2026-07-31 — STUCK-KOT ALERT (Pritam SMK5 2026-07-26: two ff_bar drink
+// KOTs reached the cloud but the bar PC never printed them — drinks never
+// made). After a KOT fires, wait ~90s then ONE-SHOT probe its posKOTs doc
+// (single getDoc — zero extra listener cost, same model as the runner-chit
+// check). Any destination whose prints slot is still not "printed" raises a
+// loud DOM alert (showAppAlert survives modal close/unmount, so the warning
+// lands even if the captain has moved on). Fail-open: probe errors alert
+// nothing — a flaky network must never cry wolf.
+function scheduleStuckKotAlert(
+  kotIdPromise: Promise<string | null>,
+  roundNum: number,
+  tableId: string,
+  customerName?: string,
+) {
+  kotIdPromise.then((kotId) => {
+    if (!kotId) return; // print write failed — the immediate notice already fired
+    window.setTimeout(async () => {
+      const stuck = await getStuckKotDestinations(kotId);
+      if (!stuck || stuck.length === 0) return;
+      const who = customerName ? ` (${customerName})` : "";
+      const lines = stuck.map((s) => {
+        const printer = /BAR/i.test(s.label) ? "bar printer" : /KITCHEN/i.test(s.label) ? "kitchen printer" : "printer";
+        const extra = s.claimedBy ? ` Claimed by ${s.claimedBy}${s.lastError ? ` — ${s.lastError}` : ""} but not printed.` : " No print PC has picked it up.";
+        return `${s.label} has NOT printed R${roundNum} for ${tableId}${who} — check the ${printer}.${extra}`;
+      });
+      showAppAlert(lines.join("\n"), "🚨 KOT STUCK — NOT PRINTED");
+    }, KOT_STUCK_ALERT_DELAY_MS);
+  }).catch(() => { /* fail-open */ });
 }
 
 function clampCaptainDiscount(raw: number): number | null {
@@ -977,6 +1011,10 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
             // 🆕 2026-07-02 — edit-delta chit: the editing captain IS the puncher
             // of the added items, punched right now.
             punchedBy: captainName, punchedAt: new Date().toISOString(),
+          }).then((kotId) => {
+            // 🆕 2026-07-31 — stuck-KOT probe for the edit-delta chit too.
+            scheduleStuckKotAlert(Promise.resolve(kotId), round.roundNum, tableId, customerName);
+            return kotId;
           }).catch(() => {});
           // 🆕 2026-07-02 (Khushi — BAR KDS): drinks now mirror to the table-
           // floor's bar screen too, so fire for ANY added item (fn routes each).
@@ -1596,7 +1634,10 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // captain's name + employee id so it can be settled later via salary deduction.
   const { currentStaff } = useStaff();
 
-  const [payMethod, setPayMethod] = useState<string>(isAggregator ? "aggregator" : "cash");
+  // 🔴 2026-07-31 (staff request) — NO default tender. Cash used to be
+  // preselected, so busy captains settled everything as CASH by accident.
+  // The captain must now deliberately pick a mode; Confirm blocks until then.
+  const [payMethod, setPayMethod] = useState<string>(isAggregator ? "aggregator" : "");
   // 🆕 2026-06-30 (Khushi) — when an IN-HOUSE bill is settled via an app tender
   // (Zomato/Swiggy/EazyDiner) we set payMethod="aggregator" AND stash the chosen
   // platform here. For aggregator BOOKINGS this stays "" (the platform comes from
@@ -1808,7 +1849,9 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // so confirm() can't get stuck on the "undo wallet" error.
   useEffect(() => {
     if (walletPaidSoFar > 0 && (payMethod === "owner" || payMethod === "billdue" || payMethod === "nccomp")) {
-      setPayMethod(isAggregator ? "aggregator" : "cash");
+      // 🔴 2026-07-31 — drop back to UNSELECTED (not cash): the captain must
+      // re-pick the tender deliberately; cash is never implied anymore.
+      setPayMethod(isAggregator ? "aggregator" : "");
     }
   }, [walletPaidSoFar, payMethod, isAggregator]);
   const [walletErr, setWalletErr] = useState("");
@@ -1923,6 +1966,13 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   };
 
   const confirm = async () => {
+    // 🔴 2026-07-31 (staff request) — a fresh-money settle MUST have an
+    // explicitly chosen tender. "" only happens when the captain never tapped
+    // a mode (cash is no longer preselected).
+    if (!splitMode && !payMethod && payable > 0) {
+      setError("Select how the guest paid — Cash, Card, UPI, or a food app — before confirming.");
+      return;
+    }
     if (finalAmount <= 0) { setError("Invalid amount"); return; }
     // 🆕 2026-07-02 (Khushi) — defense-in-depth for the WALLET-SCAN-ONLY tier:
     // even if the UI is bypassed, a non-full-settle captain can only close a
@@ -3180,7 +3230,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         {fullSettle && walletPaidSoFar === 0 && (
           <div style={{ marginBottom: 16 }}>
             <button onClick={() => {
-                if (payMethod === "owner") { setPayMethod(isAggregator ? "aggregator" : "cash"); setError(""); return; }
+                if (payMethod === "owner") { setPayMethod(isAggregator ? "aggregator" : ""); setError(""); return; }
                 setPayMethod("owner"); setSplitMode(false); setError("");
               }}
               style={{ width: "100%", padding: 12, borderRadius: 12, fontSize: 15, fontWeight: 900, cursor: "pointer",
@@ -3227,7 +3277,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           return (
             <div style={{ marginBottom: 16 }}>
               <button onClick={async () => {
-                  if (payMethod === "nccomp") { setPayMethod(isAggregator ? "aggregator" : "cash"); setError(""); return; }
+                  if (payMethod === "nccomp") { setPayMethod(isAggregator ? "aggregator" : ""); setError(""); return; }
                   if (!ncChk.ok) {
                     const msg =
                       `NC COMP CANNOT BE LOGGED ABOVE ₹${NC_COMP_CAP.toLocaleString("en-IN")}.\n\n` +
@@ -3284,7 +3334,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         {fullSettle && walletPaidSoFar === 0 && (
           <div style={{ marginBottom: 16 }}>
             <button onClick={() => {
-                if (payMethod === "billdue") { setPayMethod(isAggregator ? "aggregator" : "cash"); setError(""); return; }
+                if (payMethod === "billdue") { setPayMethod(isAggregator ? "aggregator" : ""); setError(""); return; }
                 setPayMethod("billdue"); setSplitMode(false); setError("");
               }}
               style={{ width: "100%", padding: 12, borderRadius: 12, fontSize: 15, fontWeight: 900, cursor: "pointer",
@@ -3333,7 +3383,15 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             // ₹{payable} was physically collected from the customer BEFORE
             // closing the bill. Plain wallet-only and no-wallet flows skip
             // the prompt — only mixed wallet+cash needs the double-check.
-            if (payable > 0 && walletPaidSoFar > 0) { setShowCollectConfirm(true); return; }
+            // 🆕 2026-07-31 (staff request) — CASH settles ALWAYS double-check
+            // ("did you actually collect ₹X in cash?") — wrong-mode settles
+            // were mostly accidental cash taps during rush hours. No mode
+            // selected → block with a clear message instead of settling.
+            if (!splitMode && !payMethod && payable > 0) {
+              setError("Select how the guest paid — Cash, Card, UPI, or a food app — before confirming.");
+              return;
+            }
+            if (payable > 0 && (walletPaidSoFar > 0 || (!splitMode && payMethod === "cash"))) { setShowCollectConfirm(true); return; }
             confirm();
           }} disabled={saving}
           style={{ width: "100%", padding: 14, borderRadius: 12, background: "#23A094", border: "2px solid #000", color: "#fff", fontSize: 18, fontWeight: 900, cursor: "pointer", marginBottom: 10 }}>
@@ -3379,15 +3437,17 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
                 {formatINR(payable)}
               </div>
               <div style={{ fontSize: 13, color: "#6B6B6B", fontWeight: 600, marginTop: 8 }}>
-                via {splitMode ? "SPLIT" : (payMethod || "cash").toUpperCase()}
+                via {splitMode ? "SPLIT" : (payMethod || "—").toUpperCase()}
               </div>
             </div>
 
+            {walletPaidSoFar > 0 && (
             <div style={{ padding: "10px 12px", marginBottom: 14, borderRadius: 8,
               background: "#E6F5F2", border: "1px solid #23A094",
               fontSize: 13, color: "#6B6B6B", fontWeight: 600, textAlign: "center" }}>
               Wallet already covered <span style={{ color: "#23A094", fontWeight: 900 }}>{formatINR(walletPaidSoFar)}</span>
             </div>
+            )}
 
             <div style={{ fontSize: 16, color: "#000", fontWeight: 700, lineHeight: 1.5, marginBottom: 18, textAlign: "center" }}>
               Have you actually collected <span style={{ color: "#000", fontWeight: 900 }}>{formatINR(payable)}</span> from the customer?
@@ -4841,18 +4901,21 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         .catch((e) => console.warn("[serve] markRoundActivated failed", e));
     }
     // Fire the chit in the background; only a genuine async failure pops a notice.
-    printKOT({
+    const kotP = printKOT({
       tableId: r.tableId, floorLabel: r.floorLabel, customerName: r.customerName,
       customerPhone: (r as any).customerPhone || (r as any).phone,
       bookingRef: r.bookingRef, reservationId: r._docId,
       staff: captainName, roundNum: round.roundNum, items: round.items, roundTotal: round.roundTotal,
       tabletFloor: tableFloor, roundNote: round.note,
       punchedBy: round.placedBy || captainName, punchedAt: round.placedAt,
-    }).then((ok) => {
+    });
+    kotP.then((ok) => {
       if (!ok) setKotNotice({ kind: "warn", title: "⚠ KOT may not have printed", lines: ["Check the printer or tap PRINT KOT again.", `Table floor: ${floorName}`] });
     }).catch(() => {
       setKotNotice({ kind: "warn", title: "⚠ KOT may not have printed", lines: ["Check the printer or tap PRINT KOT again.", `Table floor: ${floorName}`] });
     });
+    // 🆕 2026-07-31 — stuck-KOT probe: alert if any destination never prints.
+    scheduleStuckKotAlert(kotP, round.roundNum, r.tableId, r.customerName);
     // 🍳🍸 KDS — mirror food to the kitchen screen AND (🆕 2026-07-02 BAR KDS)
     // drinks to the table-floor's bar screen. Best-effort; paper KOT already
     // fired so chef/bartender has a fallback if this write fails.
@@ -4929,18 +4992,21 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       sentCount++;
       if ((round.items || []).some((it) => it.t === "food")) anyFood = true;
       if ((round.items || []).some((it) => it.t !== "food")) anyDrink = true;
-      printKOT({
+      const kotP = printKOT({
         tableId: r.tableId, floorLabel: r.floorLabel, customerName: r.customerName,
         customerPhone: (r as any).customerPhone || (r as any).phone,
         bookingRef: r.bookingRef, reservationId: r._docId,
         staff: captainName, roundNum: round.roundNum, items: round.items, roundTotal: round.roundTotal,
         tabletFloor: tableFloor, roundNote: round.note,
         punchedBy: round.placedBy || captainName, punchedAt: round.placedAt,
-      }).then((ok) => {
+      });
+      kotP.then((ok) => {
         if (!ok) setKotNotice({ kind: "warn", title: "⚠ KOT may not have printed", lines: [`Round ${round.roundNum} — retry that round if needed.`, `Table floor: ${floorName}`] });
       }).catch(() => {
         setKotNotice({ kind: "warn", title: "⚠ KOT may not have printed", lines: [`Round ${round.roundNum} — retry that round if needed.`, `Table floor: ${floorName}`] });
       });
+      // 🆕 2026-07-31 — stuck-KOT probe per round (SEND ALL).
+      scheduleStuckKotAlert(kotP, round.roundNum, r.tableId, r.customerName);
       // 🍳🍸 KDS — mirror food to the kitchen screen AND (🆕 2026-07-02 BAR
       // KDS) drinks to the table-floor's bar screen (best-effort; paper KOT
       // already fired).

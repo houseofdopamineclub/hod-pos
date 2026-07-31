@@ -16,8 +16,8 @@
 // ROLLING WINDOW: always 3 FREE proxies visible + every booked one (PROXY 1
 // booked → 1,2,3,4 …), all 10 unlock when every real table on the floor is
 // red. See doorVisibleProxySet below.
-import { ALL_TABLES } from "./tables-config";
-import type { HodTableReservation } from "./firestore-hod";
+import { ALL_TABLES } from "./tables-config.ts";
+import type { HodTableReservation } from "./firestore-hod.ts";
 
 const _px = (code: string) => Array.from({ length: 10 }, (_, i) => `${code}-PX${i + 1}`);
 

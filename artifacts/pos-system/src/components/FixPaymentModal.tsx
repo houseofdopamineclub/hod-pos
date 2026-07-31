@@ -16,7 +16,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchFixablePayments, fixCoverTopupMethod, fixTablePaymentMode, fixBarRoundPaymentMode,
-  type FixablePayMethod, type FixablePayRow,
+  type FixablePayMethod, type FixableBaseMethod, type FixablePayRow,
 } from "@/lib/firestore-hod";
 import { logAudit } from "@/lib/firestore";
 import { getOperationalNightStr } from "@/lib/utils-pos";
@@ -26,7 +26,17 @@ import {
 } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
 
-const METHOD_LABEL: Record<FixablePayMethod, string> = { cash: "💵 CASH", upi: "📱 UPI", card: "💳 CARD" };
+const METHOD_LABEL: Record<FixablePayMethod, string> = {
+  cash: "💵 CASH", upi: "📱 UPI", card: "💳 CARD",
+  zomato: "🍅 ZOMATO", "swiggy-dineout": "🛵 SWIGGY", eazydiner: "🍽 EAZYDINER",
+};
+const BASE_METHODS: FixableBaseMethod[] = ["cash", "upi", "card"];
+// App tenders are TABLE-BILL only: cover recharges / bar rounds feed wallet-money
+// aggregations that have no aggregator bucket (relabelling one to Zomato would
+// corrupt the Sales Report tender split).
+const AGG_METHODS: FixablePayMethod[] = ["zomato", "swiggy-dineout", "eazydiner"];
+const isBaseMethod = (m: FixablePayMethod): m is FixableBaseMethod =>
+  m === "cash" || m === "upi" || m === "card";
 
 function prevNightOf(night: string): string {
   const [y, m, d] = night.split("-").map(Number);
@@ -168,7 +178,13 @@ export default function FixPaymentModal({ staffName, onClose }: {
         return;
       }
       const fromLabel = rowModeLabel(sel);
+      if (sel.kind !== "table" && !isBaseMethod(newMethod)) {
+        setErr("App tenders can only be set on table bills.");
+        setBusy(false);
+        return;
+      }
       if (sel.kind === "cover") {
+        if (!isBaseMethod(newMethod)) throw new Error("unreachable");
         await fixCoverTopupMethod({
           coverId: sel.coverId, txTimestamp: sel.txTimestamp, txType: sel.txType,
           newMethod, by: staffName,
@@ -177,6 +193,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
         // BAR cash & carry round bill — one atomic fix: the topup tx, the
         // cover's first-writer paymentMode/tenders (when they're this
         // round's), AND the posKOTs invoice the GST report reads.
+        if (!isBaseMethod(newMethod)) throw new Error("unreachable");
         await fixBarRoundPaymentMode({
           coverId: sel.coverId, billNumber: sel.billNumber,
           txTimestamp: sel.txTimestamp, txType: sel.txType,
@@ -208,7 +225,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
       // Past night → force Boss→Sales to recompute that night's tender pie.
       if (sel.night < tonight) await invalidateNightSummary(sel.night);
       const amt = rowAmount(sel);
-      setDoneMsg(`₹${amt.toLocaleString("en-IN")} relabelled ${fromLabel} → ${newMethod.toUpperCase()}${sel.night < tonight ? " (last night's report will recompute)" : ""}`);
+      setDoneMsg(`₹${amt.toLocaleString("en-IN")} relabelled ${fromLabel} → ${METHOD_LABEL[newMethod].replace(/^\S+\s/, "")}${sel.night < tonight ? " (last night's report will recompute)" : ""}`);
       setStep("done");
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Couldn't apply the fix — try again.");
@@ -324,7 +341,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
             </div>
             <div style={{ fontSize: 12, fontWeight: 800, color: "#000", marginBottom: 8 }}>It was ACTUALLY paid by:</div>
             <div style={{ display: "flex", gap: 8 }}>
-              {(["cash", "upi", "card"] as FixablePayMethod[]).map((m) => {
+              {BASE_METHODS.map((m) => {
                 const isCurrent = currentSingleMethod(sel) === m;
                 const active = newMethod === m;
                 return (
@@ -339,6 +356,29 @@ export default function FixPaymentModal({ staffName, onClose }: {
                 );
               })}
             </div>
+            {/* 🆕 2026-07-31 (Khushi) — food-app tenders, TABLE BILLS only. */}
+            {sel.kind === "table" && (
+              <>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#6B6B6B", marginTop: 10, marginBottom: 6 }}>
+                  …or the guest actually paid via a food app:
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  {AGG_METHODS.map((m) => {
+                    const active = newMethod === m;
+                    return (
+                      <button key={m}
+                        onClick={() => { setNewMethod(m); setErr(""); }}
+                        style={{ flex: 1, padding: "14px 8px", borderRadius: 10, border: "2px solid #000",
+                          background: active ? "#000" : "#fff",
+                          color: active ? "#FF90E8" : "#000",
+                          fontSize: 13, fontWeight: 900, cursor: "pointer" }}>
+                        {METHOD_LABEL[m]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
             <div style={{ fontSize: 11, fontWeight: 700, color: "#6B6B6B", marginTop: 8 }}>
               ⚠️ Only the label changes — the amount collected stays exactly the same.
             </div>
@@ -356,7 +396,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
         {step === "approve" && sel && newMethod && (
           <>
             <div style={{ padding: "12px 14px", borderRadius: 10, background: "#FFF7CC", border: "2px solid #000", marginBottom: 12, fontSize: 12, fontWeight: 800, color: "#000" }}>
-              Relabel ₹{rowAmount(sel).toLocaleString("en-IN")}: {rowModeLabel(sel)} → {newMethod.toUpperCase()}
+              Relabel ₹{rowAmount(sel).toLocaleString("en-IN")}: {rowModeLabel(sel)} → {METHOD_LABEL[newMethod].replace(/^\S+\s/, "")}
             </div>
             <div style={{ fontSize: 12, fontWeight: 700, color: "#6B6B6B", marginBottom: 8 }}>
               {busy && !otpId ? "Sending WhatsApp code to the managers…"
