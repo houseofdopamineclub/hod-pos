@@ -1492,7 +1492,14 @@ function NcDashboard({
       const night = d.operationalNight || "";
       if (night !== lastNight) { lastNight = night; seq = 0; }
       seq++;
-      const billNo = `NC${getNightId(night)}${String(seq).padStart(3, "0")}`;
+      // 🆕 2026-07-31 (owner: "CSV bill numbers don't match the NC tab") —
+      // prefer the REAL register serial stamped at log time (ncInvoiceNumber,
+      // NC2627…, same number printed on the paper and shown in the NC tab /
+      // Bill Reprint). The synthetic night-based number (NC<dd><dd><seq>) is
+      // only a fallback for entries logged before 16 Jul 2026, when the real
+      // serial didn't exist yet.
+      const realNo = (d as BillDueDoc & { ncInvoiceNumber?: string | null }).ncInvoiceNumber;
+      const billNo = realNo || `NC${getNightId(night)}${String(seq).padStart(3, "0")}`;
       const caSec = d.createdAt?.seconds ?? null;
       const caMs = caSec ? caSec * 1000 : null;
       const dateStr = caMs
