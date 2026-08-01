@@ -4978,6 +4978,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   // the invoice is built from the destination table at settle, so it lands
   // right automatically.
   const [transferIdx, setTransferIdx] = useState<number | null>(null);
+  const [transferFloor, setTransferFloor] = useState<TabletFloor>("first");
   const handleTransferRound = async (roundIdx: number, dest: HodTableReservation) => {
     if (busy) return;
     const round = (r.tabRounds || [])[roundIdx];
@@ -6167,6 +6168,16 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                           ✏️ Edit Order
                         </button>
                       )}
+                      {/* 🆕 2026-08-01 (owner) — compact TRANSFER chip, same
+                          size/style as Edit Order (the full-width dashed bar
+                          "looked odd"). Opens the floor-tabbed table picker. */}
+                      {!coverOnly && !billSettled && !isPastDate && (rd.items || []).length > 0 && (
+                        <button onClick={() => { setTransferFloor(tableFloorForId(r.tableId)); setTransferIdx(transferIdx === idx ? null : idx); }}
+                          title="Transfer this round to another table"
+                          style={{ padding: "5px 10px", borderRadius: 6, background: transferIdx === idx ? "#000" : "#fff", border: "1px solid #000", color: transferIdx === idx ? "#fff" : "#000", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "'Manrope','Space Grotesk',sans-serif", letterSpacing: .4, textTransform: "uppercase", lineHeight: 1 }}>
+                          ⇄ Transfer
+                        </button>
+                      )}
                       {/* 🔴 2026-06-30 (Khushi) — VOID ITEMS button REMOVED. Voiding
                           a printed item is already handled inside ✏️ EDIT ORDER
                           (manager-approved removal), so the separate VOID ITEMS
@@ -6267,42 +6278,64 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                   {/* 🆕 2026-08-01 (owner) — TRANSFER a punched round to another
                       table ("punched FD5, meant FD16"). Manager-gated; the KOT
                       record is re-pointed, never re-printed (no duplicate KOT). */}
-                  {!coverOnly && !billSettled && !isPastDate && (rd.items || []).length > 0 && (
+                  {transferIdx === idx && !coverOnly && !billSettled && !isPastDate && (rd.items || []).length > 0 && (
                     <div style={{ marginTop: 8 }}>
-                      {transferIdx === idx ? (
-                        <div style={{ border: "2px solid #000", borderRadius: 10, padding: 10, background: "#FFF8E1" }}>
-                          <div style={{ fontSize: 13, fontWeight: 900, marginBottom: 6, textTransform: "uppercase", letterSpacing: ".4px" }}>
-                            Transfer R{rd.roundNum || idx + 1} to which table?
-                          </div>
-                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                            {allReservations
-                              .filter((x) => x._docId && x._docId !== r._docId && String(x.tableId || "").trim()
-                                && String((x as { status?: string }).status || "").toLowerCase() !== "cancelled"
-                                && String((x as { status?: string }).status || "").toLowerCase() !== "voided"
-                                && String((x as { status?: string }).status || "").toLowerCase() !== "released"
-                                && !(x as { voided?: boolean }).voided
-                                && String(x.paymentStatus || "").toLowerCase() !== "paid"
-                                && !(x as { isGroupHold?: boolean }).isGroupHold)
-                              .sort((a, b) => String(a.tableId).localeCompare(String(b.tableId)))
-                              .map((x) => (
-                                <button key={x._docId} onClick={() => handleTransferRound(idx, x)}
-                                  disabled={busy === `transfer-${idx}`}
-                                  style={{ padding: "7px 10px", borderRadius: 8, background: "#fff", border: "2px solid #000", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>
-                                  {x.tableId}{x.customerName ? ` · ${String(x.customerName).slice(0, 12)}` : ""}
+                      {(() => {
+                        // 🆕 2026-08-01 (owner) — floor-tabbed destination picker.
+                        // All live tables side by side was "very confusing as to
+                        // which table this is from" — now DINING / GROUND /
+                        // ROOFTOP tabs, opening on the current table's floor.
+                        const openTables = allReservations
+                          .filter((x) => x._docId && x._docId !== r._docId && String(x.tableId || "").trim()
+                            && String((x as { status?: string }).status || "").toLowerCase() !== "cancelled"
+                            && String((x as { status?: string }).status || "").toLowerCase() !== "voided"
+                            && String((x as { status?: string }).status || "").toLowerCase() !== "released"
+                            && !(x as { voided?: boolean }).voided
+                            && String(x.paymentStatus || "").toLowerCase() !== "paid"
+                            && !(x as { isGroupHold?: boolean }).isGroupHold);
+                        const floorTabs: Array<{ key: TabletFloor; label: string }> = [
+                          { key: "first", label: "DINING" },
+                          { key: "ground", label: "GROUND" },
+                          { key: "rooftop", label: "ROOFTOP" },
+                        ];
+                        const floorTables = openTables
+                          .filter((x) => tableFloorForId(x.tableId) === transferFloor)
+                          .sort((a, b) => String(a.tableId).localeCompare(String(b.tableId), undefined, { numeric: true }));
+                        return (
+                          <div style={{ border: "2px solid #000", borderRadius: 10, padding: 10, background: "#FFF8E1" }}>
+                            <div style={{ fontSize: 13, fontWeight: 900, marginBottom: 8, textTransform: "uppercase", letterSpacing: ".4px" }}>
+                              Transfer R{rd.roundNum || idx + 1} to which table?
+                            </div>
+                            <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                              {floorTabs.map((t) => (
+                                <button key={t.key} onClick={() => setTransferFloor(t.key)}
+                                  style={{ flex: 1, padding: "7px 0", borderRadius: 8, border: "2px solid #000", cursor: "pointer", fontSize: 12, fontWeight: 900, letterSpacing: ".4px", background: transferFloor === t.key ? "#000" : "#fff", color: transferFloor === t.key ? "#fff" : "#000" }}>
+                                  {t.label}
                                 </button>
                               ))}
+                            </div>
+                            {floorTables.length === 0 ? (
+                              <div style={{ fontSize: 13, fontWeight: 700, color: "#555", padding: "6px 2px" }}>
+                                No open tables on this floor.
+                              </div>
+                            ) : (
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                {floorTables.map((x) => (
+                                  <button key={x._docId} onClick={() => handleTransferRound(idx, x)}
+                                    disabled={busy === `transfer-${idx}`}
+                                    style={{ padding: "7px 10px", borderRadius: 8, background: "#fff", border: "2px solid #000", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>
+                                    {x.tableId}{x.customerName ? ` · ${String(x.customerName).slice(0, 12)}` : ""}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            <button onClick={() => setTransferIdx(null)}
+                              style={{ marginTop: 8, width: "100%", padding: 7, borderRadius: 8, background: "#fff", border: "2px solid #000", fontSize: 12, fontWeight: 800, cursor: "pointer", textTransform: "uppercase" }}>
+                              Cancel
+                            </button>
                           </div>
-                          <button onClick={() => setTransferIdx(null)}
-                            style={{ marginTop: 8, width: "100%", padding: 7, borderRadius: 8, background: "#fff", border: "2px solid #000", fontSize: 12, fontWeight: 800, cursor: "pointer", textTransform: "uppercase" }}>
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button onClick={() => setTransferIdx(idx)} disabled={!!busy}
-                          style={{ width: "100%", padding: 8, borderRadius: 8, background: "#fff", border: "2px dashed #000", color: "#000", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "'Manrope','Space Grotesk',sans-serif", letterSpacing: ".4px", textTransform: "uppercase" }}>
-                          ⇄ Transfer to another table
-                        </button>
-                      )}
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
