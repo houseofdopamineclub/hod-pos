@@ -24,7 +24,7 @@
 // This module must import ONLY ./firebase (no firestore-hod) to avoid a
 // require cycle — firestore-hod's printBill imports from here.
 // ════════════════════════════════════════════════════════════════════════
-import { collection, doc, setDoc, Timestamp } from "firebase/firestore";
+import { collection, doc, getDoc, setDoc, Timestamp } from "firebase/firestore";
 import { db } from "./firebase";
 
 const LS_KEY = "hod.posBillJournal.v1";
@@ -70,6 +70,16 @@ export function pendingPosBillJournalCount(): number {
 
 export function mintPosBillDocId(): string {
   return `pb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 🆕 2026-08-01 (TVIP7 self-order incident) — KOT docs ride the SAME journal.
+ *  A ~2-min rules-deny/network window on 31 Jul swallowed a self-order bar KOT
+ *  forever (addDoc rejected → nothing retried → no chit, ever). KOT payloads
+ *  now use durableWritePosBill with a pk_ doc id: journal-first, idempotent
+ *  setDoc, 30s/on-online retries — a blocked KOT prints minutes late instead
+ *  of never. Distinct prefix keeps pb_/pk_ docs distinguishable in audits. */
+export function mintPosKotDocId(): string {
+  return `pk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 /** Journal the payload durably. Returns true when it survives a reload. */
@@ -136,6 +146,19 @@ export async function flushPosBillJournal(): Promise<void> {
     for (const rec of list) {
       const attempt: JournaledPosBill = { ...rec, attempts: (rec.attempts || 0) + 1 };
       try {
+        // 🆕 2026-08-01 (review) — RETRIES must be existence-aware. If the
+        // original write actually COMMITTED but the client saw an error
+        // (flaky-network ambiguity), a blind setDoc retry would reset
+        // prints.status back to "pending" on a doc the print PC may have
+        // already claimed/printed → DOUBLE CHIT. Doc exists → the intent is
+        // fulfilled; clear the journal entry and touch nothing.
+        // getDoc failing (still offline) throws into the catch → retried later.
+        const existing = await getDoc(doc(collection(db, "posKOTs"), rec.docId));
+        if (existing.exists()) {
+          clearJournaledPosBill(rec.docId);
+          console.info("[pos-bill-journal] doc already committed — journal entry cleared", rec.docId);
+          continue;
+        }
         await commitPosBill(attempt);
         clearJournaledPosBill(rec.docId);
         console.info("[pos-bill-journal] recovered bill doc", rec.docId);

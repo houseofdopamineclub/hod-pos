@@ -21,7 +21,7 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 // the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
 // Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
 import { isRtKitchenItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
-import { durableWritePosBill } from "./pos-bill-journal";
+import { durableWritePosBill, mintPosKotDocId } from "./pos-bill-journal";
 
 // 🆕 2026-05-27 v3.94 — SHARED SUBSCRIPTION CACHE (Khushi LIVE-NIGHT: 13M
 // reads / 305 listeners observed 2026-05-27 ~2PM). DoorMode alone mounts
@@ -7330,7 +7330,18 @@ export async function printKOT(data: {
     for (const d of destinations) {
       prints[d] = { status: "pending", claimedBy: null, printedAt: null, attempts: 0 };
     }
-    const kotRef = await addDoc(collection(db, "posKOTs"), {
+    // 🆕 2026-08-01 (TVIP7 self-order incident, 31 Jul ~7:59 PM) — a ~2-minute
+    // rules-deny/network window rejected the old fire-and-forget addDoc and the
+    // KOT was lost FOREVER (no chit at the bar, no retry). KOT docs now ride the
+    // same write-ahead journal as GST bill docs: journal-first with a
+    // deterministic pk_ id, idempotent setDoc, 30s/on-online retries — a blocked
+    // KOT prints minutes late instead of never. createdAt keeps the MINT time so
+    // a recovered KOT stays in the right night. Returns the doc id when the doc
+    // is written OR durably journaled (paper WILL come); null only on true loss.
+    // NOTE: deliberately NO `kind` field — KOT docs have always been "everything
+    // without kind" (see getRecentKotPrints / the print-server formatter switch);
+    // stamping one could re-route chits on an old print-server build.
+    const kotPayload: Record<string, unknown> = {
       tableId: data.tableId,
       floorLabel: data.floorLabel || null,
       customerName: data.customerName || null,
@@ -7350,13 +7361,20 @@ export async function printKOT(data: {
       roundNote: (data.roundNote || "").toString().trim().slice(0, 120) || null,
       punchedBy: (data.punchedBy || "").toString().trim().slice(0, 60) || null,
       punchedAt: data.punchedAt || null,
-      createdAt: serverTimestamp(),
-    });
+      // createdAt added by the journal (Timestamp.fromDate(mint time)).
+    };
+    const kotDocId = mintPosKotDocId();
+    const res = await durableWritePosBill(kotPayload, kotDocId);
     // 🆕 2026-07-31 (Task: stuck-KOT alert) — return the posKOTs doc id so the
     // punching tablet can one-shot probe print status ~90s later (see
     // getStuckKotDestinations). Truthy string keeps every existing `if (!ok)`
     // caller working unchanged; null on failure keeps the falsy branch.
-    return kotRef.id; // Firestore SDK queues offline writes — always succeeds locally
+    // journaled-but-unwritten counts as SUCCESS (the flusher WILL land it and
+    // the chit prints late); the 90s probe sees a missing doc and raises the
+    // "hasn't reached the printer system" alarm so staff verbally cover the gap.
+    if (res.written || res.journaled) return kotDocId;
+    console.error("[printKOT] failed — write rejected AND journal not durable");
+    return null;
   } catch (e) {
     console.error("[printKOT] failed", e);
     return null;
@@ -7388,7 +7406,14 @@ export async function getStuckKotDestinations(docId: string): Promise<Array<{
 }> | null> {
   try {
     const snap = await getDoc(doc(db, "posKOTs", docId));
-    if (!snap.exists()) return null;
+    // 🆕 2026-08-01 (TVIP7 self-order incident) — printKOT now returns a
+    // journaled doc id even when the initial write was rejected. A doc that
+    // STILL doesn't exist 90s later means the KOT never reached the printer
+    // system at all (deny/network window) — that must alert LOUDLY, not pass
+    // silently. Sentinel dest "__unsent__" lets the UI word it correctly.
+    if (!snap.exists()) {
+      return [{ dest: "__unsent__", label: "PRINTER SYSTEM", status: "unsent", claimedBy: null, lastError: null }];
+    }
     const d = snap.data() as Record<string, unknown>;
     const prints = (d.prints || {}) as Record<string, { status?: string; claimedBy?: string | null; lastError?: string | null }>;
     const stuck: Array<{ dest: string; label: string; status: string; claimedBy: string | null; lastError: string | null }> = [];

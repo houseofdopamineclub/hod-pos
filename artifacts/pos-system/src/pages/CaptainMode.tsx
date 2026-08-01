@@ -285,6 +285,13 @@ function scheduleStuckKotAlert(
       if (!stuck || stuck.length === 0) return;
       const who = customerName ? ` (${customerName})` : "";
       const lines = stuck.map((s) => {
+        // 🆕 2026-08-01 (TVIP7 self-order incident) — "__unsent__" means the KOT
+        // doc STILL hasn't reached the cloud (deny/network window). The journal
+        // will keep retrying and it will print late — but the captain must know
+        // NOW so the bar/kitchen gets told verbally instead of nobody noticing.
+        if (s.dest === "__unsent__") {
+          return `R${roundNum} for ${tableId}${who} has NOT reached the printer system (network problem). It will print automatically when the connection returns — TELL the bar/kitchen the order verbally NOW.`;
+        }
         const printer = /BAR/i.test(s.label) ? "bar printer" : /KITCHEN/i.test(s.label) ? "kitchen printer" : "printer";
         const extra = s.claimedBy ? ` Claimed by ${s.claimedBy}${s.lastError ? ` — ${s.lastError}` : ""} but not printed.` : " No print PC has picked it up.";
         return `${s.label} has NOT printed R${roundNum} for ${tableId}${who} — check the ${printer}.${extra}`;
@@ -1803,7 +1810,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // 🆕 2026-07-25 (owner) — PRE-PAYMENT customer view bill (see button below).
   const [prePayBusy, setPrePayBusy] = useState(false);
   const handlePrePaymentPrint = async () => {
-    if (prePayBusy) return;
+    if (prePayBusy || splitBillBusy) return; // reciprocal guard — no overlapping print flows
     // Zero-tolerance discount gate — SAME rule as Confirm Payment: any non-zero
     // in-house discount needs a Manager OTP/PIN before the discounted paper
     // exists. Aggregator platform discounts bypass by design (preset by app).
@@ -1842,6 +1849,73 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
       setError("⚠ Pre-payment bill print failed — check the printer.");
     } finally {
       setPrePayBusy(false);
+    }
+  };
+  // 🆕 2026-08-01 (owner: guests ask to split food vs drinks at the end) —
+  // SPLIT BILL. Prints TWO customer-view papers — one FOOD, one DRINKS
+  // (cigarettes/hookah ride the DRINKS paper) — each with its own subtotal,
+  // SC and GST computed by the SAME engine as the real bill. Both papers are
+  // prePayment (paper only: no invoice serial, excluded from GST/Sales,
+  // PRE-PAYMENT badge in Audit). The OFFICIAL bill stays ONE invoice for the
+  // full amount at Confirm Payment — nothing to merge, payment is one total
+  // by design. Same zero-tolerance discount gate as every other paper.
+  const [splitBillBusy, setSplitBillBusy] = useState(false);
+  const handleSplitBillPrint = async () => {
+    if (splitBillBusy || prePayBusy) return;
+    const liveItems = allItems.filter((it) => it && (it.qty || 0) > 0);
+    const foodItems = liveItems.filter((it) => (it.t || "drink") === "food");
+    const drinkItems = liveItems.filter((it) => (it.t || "drink") !== "food");
+    if (foodItems.length === 0 || drinkItems.length === 0) {
+      setError(foodItems.length === 0
+        ? "Nothing to split — this tab has no food items (print the normal bill)."
+        : "Nothing to split — this tab has no drink items (print the normal bill).");
+      return;
+    }
+    if (discountPct > 0 && payMethod !== "aggregator" && discountApprovedPct !== discountPct) {
+      const ok = await requireManagerApproval(
+        `Print SPLIT BILLS (food + drinks) with ${discountPct}% discount\n` +
+        `(value: ₹${discountAmt} off ₹${Math.round(discBreakdown.subtotal)})\n\n` +
+        `Any non-zero discount needs a Manager OTP/PIN before the papers print.`,
+        { by: captainName, tableId: reservation.tableId, discountPct, amount: Math.round(discBreakdown.subtotal) },
+      );
+      if (!ok) { setError("Manager approval required to print discounted split bills."); return; }
+      setDiscountApprovedPct(discountPct);
+    }
+    setSplitBillBusy(true);
+    try {
+      const floor: TabletFloor = tableFloorForId(reservation.tableId);
+      // Each paper's SC/GST come from the same engine on ITS OWN items, so the
+      // food paper taxes food and the drinks paper exempts alcohol correctly.
+      // Whole-rupee rounding happens per paper → the two papers can differ
+      // from the official total by ₹1-2; the footer states the official total
+      // so there is never an argument at the till.
+      const parts: Array<{ label: string; slot: string; items: typeof liveItems }> = [
+        { label: "FOOD", slot: "1 of 2", items: foodItems },
+        { label: "DRINKS", slot: "2 of 2", items: drinkItems },
+      ];
+      let failed = 0;
+      for (const part of parts) {
+        const bd = computeHodBreakdownAdjusted(part.items, effDiscountPct, serviceCharge, scRatePct / 100);
+        const ok = await printBill({
+          tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+          customerName: reservation.customerName, partySize: (reservation as any).partySize,
+          staff: captainName,
+          items: part.items.map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc })),
+          amounts: { subtotal: Math.round(bd.subtotal), serviceCharge: bd.serviceCharge, cgst: bd.cgst, sgst: bd.sgst,
+            discount: Math.round(bd.discount), roundOff: bd.roundOff, total: bd.grandTotal, discountPct: effDiscountPct },
+          paymentMethod: "PRE-PAYMENT (NOT SETTLED)",
+          notes: `SPLIT BILL ${part.slot} — ${part.label} · NOT A TAX INVOICE · Combined bill total ₹${finalAmount} payable at once`,
+          // No billNumber — paper only; the ONE official invoice prints at settle.
+          prePayment: true,
+          tabletFloor: floor,
+        });
+        if (!ok) failed++;
+      }
+      if (failed > 0) setError("⚠ A split bill paper may not have printed — check the printer.");
+    } catch {
+      setError("⚠ Split bill print failed — check the printer.");
+    } finally {
+      setSplitBillBusy(false);
     }
   };
   // 🆕 2026-06-25 / 2026-07-07 — if a wallet redemption lands while OWNERS is
@@ -2805,10 +2879,21 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               Same zero-tolerance rule: an in-house discount needs Manager PIN
               BEFORE this paper leaves the printer. */}
           {payMethod !== "owner" && payMethod !== "nccomp" && payMethod !== "billdue" && (
-            <button disabled={prePayBusy} onClick={handlePrePaymentPrint}
+            <button disabled={prePayBusy || splitBillBusy} onClick={handlePrePaymentPrint}
               style={{ width: "100%", marginTop: 10, padding: 11, borderRadius: 10, fontSize: 14, fontWeight: 900, cursor: "pointer",
-                background: "#fff", border: "2px dashed #000", color: "#000", letterSpacing: 0.3, opacity: prePayBusy ? 0.6 : 1 }}>
+                background: "#fff", border: "2px dashed #000", color: "#000", letterSpacing: 0.3, opacity: (prePayBusy || splitBillBusy) ? 0.6 : 1 }}>
               {prePayBusy ? "PRINTING…" : "🖨 PRINT PRE-PAYMENT BILL (customer view)"}
+            </button>
+          )}
+          {/* 🆕 2026-08-01 (owner) — SPLIT BILL: two customer-view papers
+              (FOOD + DRINKS), each with its own SC/GST from the same engine.
+              Paper only — the official invoice stays ONE bill at settle;
+              guest pays the combined total at once. */}
+          {payMethod !== "owner" && payMethod !== "nccomp" && payMethod !== "billdue" && (
+            <button disabled={splitBillBusy || prePayBusy} onClick={handleSplitBillPrint}
+              style={{ width: "100%", marginTop: 8, padding: 11, borderRadius: 10, fontSize: 14, fontWeight: 900, cursor: "pointer",
+                background: "#FBF3D6", border: "2px dashed #000", color: "#000", letterSpacing: 0.3, opacity: (splitBillBusy || prePayBusy) ? 0.6 : 1 }}>
+              {splitBillBusy ? "PRINTING…" : "🧾 SPLIT BILL — FOOD + DRINKS (2 papers)"}
             </button>
           )}
         </div>
