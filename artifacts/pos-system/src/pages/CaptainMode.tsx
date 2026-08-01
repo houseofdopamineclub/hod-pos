@@ -301,6 +301,36 @@ function scheduleStuckKotAlert(
   }).catch(() => { /* fail-open */ });
 }
 
+// 🆕 2026-08-01 (owner: "bills delayed on ground floor under huge traffic") —
+// same 90s watchdog as KOTs, but for the SETTLED BILL paper. If the bill doc
+// still hasn't been claimed+printed by a print PC 90s after settle, the
+// captain hears about it loudly instead of the guest waiting at the door.
+// Single getDoc — zero extra listener cost. Fail-open like the KOT probe.
+function scheduleStuckBillAlert(
+  billDocId: string,
+  tableId: string,
+  billNumber?: string | null,
+  customerName?: string,
+) {
+  if (!billDocId) return;
+  window.setTimeout(async () => {
+    try {
+      const stuck = await getStuckKotDestinations(billDocId);
+      if (!stuck || stuck.length === 0) return;
+      const who = customerName ? ` (${customerName})` : "";
+      const tag = billNumber ? `Invoice ${billNumber}` : "the bill";
+      const lines = stuck.map((s) => {
+        if (s.dest === "__unsent__") {
+          return `${tag} for ${tableId}${who} has NOT reached the printer system (network problem). It will print automatically when the connection returns — reprint from Audit if the guest is waiting.`;
+        }
+        const extra = s.claimedBy ? ` Claimed by ${s.claimedBy}${s.lastError ? ` — ${s.lastError}` : ""} but not printed.` : " No print PC has picked it up.";
+        return `${s.label} has NOT printed ${tag} for ${tableId}${who} — check the bill printer.${extra}`;
+      });
+      showAppAlert(lines.join("\n"), "🚨 BILL STUCK — NOT PRINTED");
+    } catch { /* fail-open */ }
+  }, KOT_STUCK_ALERT_DELAY_MS);
+}
+
 function clampCaptainDiscount(raw: number): number | null {
   const n = Math.max(0, Math.floor(Number(raw) || 0));
   if (n > CAPTAIN_DISCOUNT_MAX) {
@@ -4645,6 +4675,10 @@ async function printSettledBillShared(r: HodTableReservation, captainName: strin
     reprintApprovedBy: reprintApprovedBy || undefined,
   });
   if (printedOk) {
+    // 🆕 2026-08-01 — 90s watchdog on the settled bill paper (same as KOTs).
+    if (typeof printedOk === "string") {
+      scheduleStuckBillAlert(printedOk, r.tableId, billNumber, r.customerName);
+    }
     await centeredAlert("🖨 SETTLED BILL SENT TO PRINTER", `${r.tableId || ""} · ₹${Math.round(model.billed)} · ${isDuplicate ? "DUPLICATE copy" : "Invoice " + billNumber}`, "success", true);
   } else {
     await centeredAlert("BILL MAY NOT HAVE PRINTED", "Check the printer and try again.", "error", true);

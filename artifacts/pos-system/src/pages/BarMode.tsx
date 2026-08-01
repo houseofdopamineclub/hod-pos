@@ -5356,7 +5356,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       // internally and returns FALSE), so a bare .catch(()=>{}) hid every
       // failure. Surface a warning on the success panel instead so the
       // bartender KNOWS the paper bill didn't queue (KOT is separate).
-      const billBestEffort = (p: Promise<boolean>) => {
+      const billBestEffort = (p: Promise<string | false>) => {
         p.then((ok) => {
           if (!ok) setLoggedInfo((prev) => (prev ? { ...prev, billWarn: true } : prev));
         }).catch(() => {

@@ -7665,7 +7665,11 @@ export async function printBill(data: {
    *  invoice serial, and every money reader (GST engine, Sales fallback)
    *  must EXCLUDE prePayment docs. Audit shows them with a badge. */
   prePayment?: boolean;
-}): Promise<boolean> {
+  // 🆕 2026-08-01 — returns the posKOTs DOC ID (truthy string, so every
+  // existing `if (!ok)` check keeps working) when the bill was written OR
+  // journaled, false on true failure. The doc id feeds the 90s bill-stuck
+  // watchdog (same probe as KOTs) so a bill that never prints alerts loudly.
+}): Promise<string | false> {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
     const dest = floorTag(tabletFloor, "bill");
@@ -7685,7 +7689,7 @@ export async function printBill(data: {
     // the doc always lands eventually; deterministic doc id means a retry can
     // never create a second invoice. `createdAt` is added inside with the
     // ORIGINAL mint time so a late recovery stays in the right GST window.
-    const { written, journaled } = await durableWritePosBill({
+    const { written, journaled, docId } = await durableWritePosBill({
       kind: "bill",
       tableId: data.tableId,
       floorLabel: data.floorLabel || null,
@@ -7721,7 +7725,7 @@ export async function printBill(data: {
     // journaled-but-not-yet-written still counts as success: the doc WILL
     // land via the flusher (and the paper will print when it does). Returning
     // false here would push staff to tap PRINT BILL again → double invoice.
-    return written || journaled;
+    return (written || journaled) ? docId : false;
   } catch (e) {
     console.error("[printBill] failed", e);
     return false;
@@ -7950,7 +7954,7 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
 
 /** Reprint a stored bill on THIS tablet's bill printer. Always flagged
  *  DUPLICATE so the paper can't be mistaken for a fresh invoice. */
-export async function reprintStoredBill(bill: StoredBillDoc, byStaff: string): Promise<boolean> {
+export async function reprintStoredBill(bill: StoredBillDoc, byStaff: string): Promise<string | false> {
   if (!bill.billNumber) {
     // No invoice serial on the source doc — reprint would enter the invoice
     // stream un-addressable. Log loudly; still print (paper copy is the goal).
