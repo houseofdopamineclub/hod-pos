@@ -676,8 +676,48 @@ export function isRtKitchenItem(itemName: string): boolean {
   return _rtKitchenSlugs.has(menuOverrideKey(itemName));
 }
 
+// 🆕 2026-08-01 (owner: "1.2M reads on Friday") — SHARED overrides listener.
+// Query Insights showed /posMenuOverrides as the #1 read hog (117k/day):
+// this subscription was mounted inside the order popups (AddOrderModal /
+// EditOrderModal / Bar cart), so EVERY popup open re-opened a listener on the
+// WHOLE collection and re-billed every doc. Now: ONE collection listener per
+// tablet, started on first use and kept warm for the whole session (deltas
+// are ~free); later subscribers get the cached result instantly. API is
+// unchanged — the returned unsubscribe only detaches the callback. The
+// underlying listener deliberately stays alive: tearing it down on zero subs
+// would re-bill the full collection on the next popup open, which is exactly
+// the bug this fixes.
+// On listener ERROR: keep the last known cache for everyone (fail-open, same
+// philosophy as rtKitchen routing) and re-establish the listener after a 15s
+// backoff so a terminal error (auth/rules edge) doesn't leave the session
+// stale until reload.
+let _ovCache: Record<string, MenuOverride> | null = null;
+let _ovSubs: Array<(o: Record<string, MenuOverride>) => void> = [];
+let _ovStarted = false;
+function _startOvListener(): void {
+  _subscribeToMenuOverridesRaw((result) => {
+    _ovCache = result;
+    for (const f of _ovSubs) { try { f(result); } catch { /* ignore */ } }
+  }, () => {
+    // error — keep cache, retry with backoff (only while someone still cares)
+    window.setTimeout(() => { if (_ovSubs.length > 0) _startOvListener(); else _ovStarted = false; }, 15000);
+  });
+}
 export function subscribeToMenuOverrides(
   cb: (overrides: Record<string, MenuOverride>) => void
+): Unsubscribe {
+  _ovSubs.push(cb);
+  if (_ovCache) { try { cb(_ovCache); } catch { /* ignore */ } }
+  if (!_ovStarted) {
+    _ovStarted = true;
+    _startOvListener();
+  }
+  return () => { _ovSubs = _ovSubs.filter((f) => f !== cb); };
+}
+
+function _subscribeToMenuOverridesRaw(
+  cb: (overrides: Record<string, MenuOverride>) => void,
+  onError?: () => void,
 ): Unsubscribe {
   return onSnapshot(collection(db, MENU_OVERRIDES_COL), (snap) => {
     const result: Record<string, MenuOverride> = {};
@@ -698,7 +738,7 @@ export function subscribeToMenuOverrides(
     _rtSlugsLoaded = true;
     _persistRtSlugs();
     cb(result);
-  }, () => { cb({}); });
+  }, () => { if (onError) onError(); else cb({}); });
 }
 
 /**

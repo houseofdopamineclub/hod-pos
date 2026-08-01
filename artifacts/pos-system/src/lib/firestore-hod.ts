@@ -8137,13 +8137,44 @@ export function subscribeToMenuCategories(cb: (categories: MenuCategory[]) => vo
   }, () => cb([]));
 }
 
-export function subscribeToLiveMenuCategories(cb: (categories: MenuCategory[]) => void): Unsubscribe {
+// 🆕 2026-08-01 (owner: "1.2M reads on Friday") — SHARED live-categories
+// listener, same fix as subscribeToMenuOverrides in firestore.ts: this was
+// mounted inside the order popups too, re-billing the whole menuCategories
+// collection on every popup open. ONE listener per tablet, kept warm for the
+// session; later subscribers get the cached result instantly. API unchanged —
+// unsubscribe only detaches the callback.
+// On listener ERROR: keep the last known cache for everyone (fail-open —
+// categories fail-open to "show full menu" only when there was never data)
+// and re-establish after a 15s backoff so a terminal error doesn't leave the
+// session stale until reload.
+let _lmcCache: MenuCategory[] | null = null;
+let _lmcSubs: Array<(c: MenuCategory[]) => void> = [];
+let _lmcStarted = false;
+function _startLmcListener(): void {
   // No composite index needed: filter live + sort client-side.
   const q = query(collection(db, MENU_CATEGORIES_COL), orderBy("name"));
-  return onSnapshot(q, (snap) => {
+  onSnapshot(q, (snap) => {
     const all = snap.docs.map((d) => ({ id: d.id, ...d.data() } as MenuCategory));
-    cb(all.filter((c) => c.isLive));
-  }, () => cb([]));
+    _lmcCache = all.filter((c) => c.isLive);
+    for (const f of _lmcSubs) { try { f(_lmcCache); } catch { /* ignore */ } }
+  }, () => {
+    // error — keep last known cache for ALL subscribers; if we never had data,
+    // emit [] once so callers fail-open to the full menu. Retry with backoff.
+    if (_lmcCache === null) {
+      _lmcCache = [];
+      for (const f of _lmcSubs) { try { f([]); } catch { /* ignore */ } }
+    }
+    window.setTimeout(() => { if (_lmcSubs.length > 0) _startLmcListener(); else _lmcStarted = false; }, 15000);
+  });
+}
+export function subscribeToLiveMenuCategories(cb: (categories: MenuCategory[]) => void): Unsubscribe {
+  _lmcSubs.push(cb);
+  if (_lmcCache) { try { cb(_lmcCache); } catch { /* ignore */ } }
+  if (!_lmcStarted) {
+    _lmcStarted = true;
+    _startLmcListener();
+  }
+  return () => { _lmcSubs = _lmcSubs.filter((f) => f !== cb); };
 }
 
 /**
