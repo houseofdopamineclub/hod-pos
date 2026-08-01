@@ -35,6 +35,7 @@ import {
 // record write-ahead journal: persists every round-bill record on-device
 // before the Firestore txn, retries until confirmed, idempotent via printId.
 import { mintPrintId, journalBillRecord, clearJournaledBill, flushBillJournal, startBillJournalFlusher, subscribeBillJournal } from "@/lib/bill-journal";
+import { startPosBillJournalFlusher } from "@/lib/pos-bill-journal";
 // 🔄 2026-05-25 (Khushi) — WaiterCallBanner removed from BarMode. Bartender
 // should ONLY see food-ready KDS popups (already wired below), NOT
 // floor-customer "Call Waiter" pings — those are for captains only.
@@ -430,6 +431,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   const [rcSplit, setRcSplit] = useState<{ cash: string; upi: string; card: string }>({ cash: "", upi: "", card: "" });
   const [rcBusy, setRcBusy] = useState(false);
   const [actBusy, setActBusy] = useState(false);
+  const actBusyRef = useRef(false); // 🆕 2026-07-31 — synchronous double-tap lock for doActivate
   // 🆕 2026-07-06 (Khushi PARK & NEXT) — busy flag for parking the cart.
   const [parkBusy, setParkBusy] = useState(false);
   const [billBusy, setBillBusy] = useState(false);
@@ -448,6 +450,11 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
   // pending tx the bartender is being asked to back up with a phone screenshot.
   const [screenshotPrompt, setScreenshotPrompt] = useState<null | {
     paymentId: string; expectedAmount: number;
+    // 🆕 2026-08-01 — the ORIGINAL doActivate args, so the modal's re-trigger
+    // resumes the SAME flow. Before this, a PRINT KOT+BILL tap intercepted by
+    // the screenshot modal resumed as doActivate() → KOT-only: wallet debited
+    // with NO invoice ever written (one of the 31-Jul GST-gap paths).
+    resume?: { alsoBill: boolean; balanceOverride?: number; tendersOverride?: Array<{ method: string; amount: number }>; pendingDirectOverride?: number };
   }>(null);
   const [ssUpiRef, setSsUpiRef] = useState("");
   const [ssPhoneSeen, setSsPhoneSeen] = useState("");
@@ -1336,7 +1343,19 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     }
   };
 
-  const doActivate = async (alsoBill: boolean = false, balanceOverride?: number, tendersOverride?: Array<{ method: string; amount: number }>, pendingDirectOverride?: number) => {
+  // 🆕 2026-08-01 — forceActivate: internal flag used ONLY by the confirmed
+  // COOLDOWN retry. It re-runs the ENTIRE flow (KOT + KDS + bill) with
+  // force:true. Before this, the retry was a stripped inline copy that
+  // debited the wallet but printed NO KOT and NO bill — on 31 Jul that left
+  // ₹3,980 of HODENT504142's wallet with no KOT and no invoice anywhere.
+  const doActivate = async (alsoBill: boolean = false, balanceOverride?: number, tendersOverride?: Array<{ method: string; amount: number }>, pendingDirectOverride?: number, forceActivate: boolean = false) => {
+    // 🆕 2026-07-31 (review) — SYNCHRONOUS re-entrancy lock. actBusy state
+    // updates async, so a rapid double-tap could enter doActivate twice in the
+    // same frame → two activations (and with force:true on the confirm retry,
+    // a real double charge). The ref flips instantly; second tap is a no-op.
+    if (actBusyRef.current) return false;
+    actBusyRef.current = true;
+    try {
     const allItems: HodOrderItem[] = [];
     // Carry tax class `t` end-to-end so wallet debit matches what the customer was shown.
     preOrderItems.forEach((it) => allItems.push({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc, v: it.v }));
@@ -1391,6 +1410,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       setScreenshotPrompt({
         paymentId: pendingOnlineTopUp?.paymentId || "",
         expectedAmount: pendingOnlineTopUp?.amount || 0,
+        resume: { alsoBill, balanceOverride, tendersOverride, pendingDirectOverride },
       });
       setSsUpiRef("");
       setSsPhoneSeen((cv as any).phone || (cv as any).customerPhone || "");
@@ -1416,7 +1436,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     try {
       // 🆕 2026-06-30 — stamp the bartender's per-round SC toggle + discount onto
       // the round so a mixed-SC tab (some rounds SC-on, some off) totals correctly.
-      const result = await activateCoverOrder(cover.id, allItems, total, staffArg, { scOn, discountPct: barDiscPct, note: roundNote.trim() });
+      const result = await activateCoverOrder(cover.id, allItems, total, staffArg, { scOn, discountPct: barDiscPct, note: roundNote.trim(), ...(forceActivate ? { force: true } : {}) });
       // ⚡ 2026-07-26 (owner: "Saturday night PRINT KOT+BILL takes 30s") — kick
       // off the invoice-serial allocation the INSTANT the activation commits,
       // so it overlaps the KOT enqueue / KDS mirror / state sync below instead
@@ -1625,31 +1645,16 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       if (msg.startsWith("COOLDOWN:")) {
         const [, secs, by] = msg.split(":");
         if (await centeredConfirm("ACTIVATE AGAIN?", `This wallet was activated ${secs}s ago by ${by}.\n\nActivate again for ₹${total}?`, "YES", "CANCEL", true)) {
-          try {
-            // V4 BUGFIX 2026-05-11 — preserve the PENDING-TICK / SCREENSHOT
-            // suffix in this retry path too (was a real audit hole — cooldown
-            // retries during fail-open used to drop the marker).
-            const result = await activateCoverOrder(cover.id, allItems, total, staffArg, { scOn, discountPct: barDiscPct, note: roundNote.trim() });
-            sessionStorage.setItem(cooldownKey, new Date().toISOString());
-            setCart({});
-            // Same local-state sync as the primary path above (fixes ₹0 / Guest flash).
-            // 🆕 2026-07-07 — mirror the primary path's direct-payment math:
-            // wallet was debited only for (total − direct part), pendingDirect
-            // was consumed server-side by activateCoverOrder.
-            setCv((prev) => ({
-              ...prev,
-              coverBalance: result.newBalance,
-              coverUsed: (prev.coverUsed || 0) + Math.max(0, total - Math.min(effPending, total)),
-              pendingDirect: null,
-              tabRounds: result.updatedRounds,
-              lastActivatedAt: new Date().toISOString(),
-              lastActivatedBy: staffName,
-              pendingOrder: null,
-            }));
-            setActResult({ total, newBal: result.newBalance, note: allItems.map((it) => `${it.qty}x ${it.n}`).join(", ") });
-            setActDone(true);
-            activated = true; // cooldown-retry succeeded → order sent
-          } catch (e2: any) { showToast(e2?.message || String(e2)); }
+          // 🆕 2026-08-01 (31-Jul invoice-loss fix) — the confirmed retry now
+          // RE-RUNS the full doActivate flow with force:true instead of the
+          // old stripped inline copy. The old copy debited the wallet but
+          // printed NO KOT and wrote NO bill/invoice — even when the bartender
+          // had tapped PRINT KOT+BILL. Every retry now produces the same KOT +
+          // KDS mirror + journaled invoice as a first-tap punch.
+          // Release the re-entrancy lock first or the recursive call no-ops.
+          actBusyRef.current = false;
+          setActBusy(false);
+          return await doActivate(alsoBill, balanceOverride, tendersOverride, pendingDirectOverride, true);
         }
       } else if (msg.includes("NETWORK_SLOW")) {
         // 🆕 2026-06-05 v3.221 — stalled-network activate now rejects (vs freezing
@@ -1662,6 +1667,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
     }
     setActBusy(false);
     return activated;
+    } finally { actBusyRef.current = false; }
   };
 
   if (billDone) {
@@ -3103,10 +3109,13 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
                   showToast(`Screenshot save failed (${e?.message || "network"}) — activating anyway`);
                 }
                 setSsBusy(false);
+                // 🆕 2026-08-01 — resume the ORIGINAL flow (esp. alsoBill) so a
+                // PRINT KOT+BILL tap still produces its invoice after the modal.
+                const rsSaved = screenshotPrompt?.resume;
                 setScreenshotPrompt(null);
                 // Re-trigger activate; ssUpiRef is now set so the staff suffix
                 // will include the SCREENSHOT marker.
-                setTimeout(() => { doActivate(); }, 50);
+                setTimeout(() => { doActivate(rsSaved?.alsoBill ?? false, rsSaved?.balanceOverride, rsSaved?.tendersOverride, rsSaved?.pendingDirectOverride); }, 50);
               }}
               disabled={ssBusy || !ssUpiRef.trim()}
               style={{ width: "100%", padding: 14, marginBottom: 8, borderRadius: 12, fontSize: 14, fontWeight: 900, cursor: (ssBusy || !ssUpiRef.trim()) ? "not-allowed" : "pointer",
@@ -3118,9 +3127,11 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
             <button
               onClick={async () => {
                 if (!(await centeredConfirm("NO SCREENSHOT?", "Activate WITHOUT screenshot proof?\n\nIf the payment is fake, we may not be able to recover the money. Use only if customer's phone is unavailable.", "YES", "CANCEL", true))) return;
+                // 🆕 2026-08-01 — resume the ORIGINAL flow (esp. alsoBill).
+                const rsSkip = screenshotPrompt?.resume;
                 setScreenshotPrompt(null);
                 // ssUpiRef stays empty → staff suffix will say NO-SCREENSHOT.
-                setTimeout(() => { doActivate(); }, 50);
+                setTimeout(() => { doActivate(rsSkip?.alsoBill ?? false, rsSkip?.balanceOverride, rsSkip?.tendersOverride, rsSkip?.pendingDirectOverride); }, 50);
               }}
               disabled={ssBusy}
               style={{ width: "100%", padding: 10, marginBottom: 8, borderRadius: 10, fontSize: 12, fontWeight: 800, cursor: ssBusy ? "not-allowed" : "pointer",
@@ -3591,6 +3602,9 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
   const [unsyncedBills, setUnsyncedBills] = useState(0);
   useEffect(() => {
     startBillJournalFlusher();
+    // 🆕 2026-08-01 — also recover any posKOTs invoice DOCS journaled on a
+    // previous night (tablet crashed/offline before they landed).
+    startPosBillJournalFlusher();
     return subscribeBillJournal(setUnsyncedBills);
   }, []);
 

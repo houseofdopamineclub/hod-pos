@@ -21,6 +21,7 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 // the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
 // Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
 import { isRtKitchenItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
+import { durableWritePosBill } from "./pos-bill-journal";
 
 // 🆕 2026-05-27 v3.94 — SHARED SUBSCRIPTION CACHE (Khushi LIVE-NIGHT: 13M
 // reads / 305 listeners observed 2026-05-27 ~2PM). DoorMode alone mounts
@@ -2188,7 +2189,12 @@ export async function activateCoverOrder(
   // at the moment of activation, stamped onto THIS round so a mixed tab totals
   // correctly later (see computeCumulativeBreakdownFromRounds). Optional →
   // legacy callers omit it; readers then fall back to cover-level settings.
-  roundMeta?: { scOn?: boolean; discountPct?: number; note?: string }
+  // 🆕 2026-07-31 (video: "3-4 ACTIVATE AGAIN popups on Saturday night") —
+  // `force` = the bartender has ALREADY confirmed the "ACTIVATE AGAIN?" popup,
+  // so the 30s cooldown guard must be bypassed on THIS retry. Without it the
+  // retry re-hit the same guard, silently failed, and the bartender got a
+  // fresh popup on every tap until 30s had passed. The human YES is the check.
+  roundMeta?: { scOn?: boolean; discountPct?: number; note?: string; force?: boolean }
 ): Promise<{ newBalance: number; updatedRounds: HodTabRound[] }> {
   const ref = doc(db, COVERS_COL, coverId);
   const note = items.map((it) => `${it.qty}x ${it.n}`).join(", ");
@@ -2227,7 +2233,7 @@ export async function activateCoverOrder(
     }
 
     const lastAct = fd.lastActivatedAt ? new Date(fd.lastActivatedAt).getTime() : 0;
-    if (Date.now() - lastAct < 30000) {
+    if (!roundMeta?.force && Date.now() - lastAct < 30000) {
       throw new Error(`COOLDOWN:${Math.round((Date.now() - lastAct) / 1000)}:${fd.lastActivatedBy || "another bartender"}`);
     }
 
@@ -7647,7 +7653,14 @@ export async function printBill(data: {
     const prints = {
       [dest]: { status: "pending", claimedBy: null, printedAt: null, attempts: 0 },
     };
-    await addDoc(collection(db, "posKOTs"), {
+    // 🆕 2026-08-01 — DURABLE bill doc write (write-ahead journal + idempotent
+    // setDoc). This doc IS the GST invoice source: 31 Jul proved a plain
+    // addDoc can silently die on a congested night AFTER the wallet debit
+    // landed (₹6,761 of redeemed money with no invoice). Journal-first means
+    // the doc always lands eventually; deterministic doc id means a retry can
+    // never create a second invoice. `createdAt` is added inside with the
+    // ORIGINAL mint time so a late recovery stays in the right GST window.
+    const { written, journaled } = await durableWritePosBill({
       kind: "bill",
       tableId: data.tableId,
       floorLabel: data.floorLabel || null,
@@ -7678,9 +7691,12 @@ export async function printBill(data: {
       token: data.token || null,
       approvedBy: data.approvedBy || null,
       notes: data.notes || null,
-      createdAt: serverTimestamp(),
+      // createdAt is stamped inside durableWritePosBill (original mint time).
     });
-    return true;
+    // journaled-but-not-yet-written still counts as success: the doc WILL
+    // land via the flusher (and the paper will print when it does). Returning
+    // false here would push staff to tap PRINT BILL again → double invoice.
+    return written || journaled;
   } catch (e) {
     console.error("[printBill] failed", e);
     return false;
@@ -7788,6 +7804,54 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
       if (q0.length > 3) candidates.add(`NC${fyCompact}${q0}`);
     }
   }
+  // 🆕 2026-07-31 (owner: "NC2627459 search shows ALL NC bills") — NC serials
+  // live on the NC LEDGER row (`billDue.ncInvoiceNumber`), and captain-side
+  // comps (table comped in Captain Mode) never stamp that serial onto the
+  // stored posKOTs print (they reuse the table's HOD number, or none). So an
+  // exact NC-number search must ALSO hit the ledger. A ledger hit is
+  // synthesized into a printable StoredBillDoc (items + stored tax breakdown).
+  const ncSerialCands = Array.from(candidates).filter((c) => /^NC\d{4,}$/i.test(c)).map((c) => c.toUpperCase());
+  const ledgerHits: StoredBillDoc[] = [];
+  for (const cand of ncSerialCands) {
+    try {
+      const snap = await getDocsFromServer(query(
+        collection(db, "billDue"),
+        where("ncInvoiceNumber", "==", cand),
+      ));
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const items = (Array.isArray(d.items) ? d.items : []) as Array<{ n: string; p: number; qty: number; t?: "food" | "drink" }>;
+        const sub = Number(d.subtotal) || items.reduce((s2, it) => s2 + (it.qty || 0) * (it.p || 0), 0);
+        const sc = Number(d.serviceCharge) || 0;
+        const tax = Number(d.tax) || 0;
+        const tot = Number(d.totalBill) || sub + sc + tax;
+        const ts = d.createdAt as { toMillis?: () => number } | null | undefined;
+        ledgerHits.push({
+          id: `billdue:${docSnap.id}`,
+          billNumber: String(d.ncInvoiceNumber || cand),
+          tableId: "NC",
+          floorLabel: `NC · ${String(d.role || d.kind || "").toUpperCase()}`.trim(),
+          customerName: String(d.customerName || ""),
+          partySize: null,
+          staff: String(d.staff || ""),
+          items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t, alc: it.t === "food" ? false : true })),
+          amounts: { subtotal: sub, serviceCharge: sc, cgst: tax / 2, sgst: tax / 2, discount: 0, roundOff: 0, total: tot },
+          paymentMethod: String(d.paymentMethod || "NC").toUpperCase(),
+          tenders: null,
+          isDuplicate: false,
+          roundBill: false,
+          approvedBy: String(d.approvedBy || ""),
+          notes: "",
+          time: "",
+          createdAtMs: ts?.toMillis ? ts.toMillis() : null,
+          tabletFloor: null,
+        });
+      });
+    } catch (e) {
+      console.error("[searchPrintedBills] NC ledger query failed for", cand, e);
+      throw e;
+    }
+  }
   const results = new Map<string, StoredBillDoc>();
   for (const cand of candidates) {
     try {
@@ -7813,6 +7877,12 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
   // owner/ladies/billdue slips), so the fetch stays small; results are capped
   // to the 40 most recent below. If NC volume ever explodes, add a night-key
   // equality filter here before anything else.
+  // Ledger hit only when no REAL stored print already carries the number
+  // (bar-side NC bills store it — don't show the same bill twice).
+  for (const lb of ledgerHits) {
+    const dupe = Array.from(results.values()).some((r) => r.billNumber === lb.billNumber);
+    if (!dupe) results.set(lb.id, lb);
+  }
   const looksLikeName = /[a-z]/i.test(q0) && !/^(HOD|NC\d)/i.test(q0);
   // 🆕 2026-07-31 (round 2) — ANY query starting with "NC" also reaches this
   // fallback. Owner typed a number off the paper (e.g. "NC3031010") that
