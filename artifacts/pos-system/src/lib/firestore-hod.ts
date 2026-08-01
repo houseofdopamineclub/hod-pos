@@ -3732,6 +3732,146 @@ export async function recordKotVoid(
 }
 
 // ════════════════════════════════════════════════════════════════════════
+// 🆕 2026-08-01 (owner) — TRANSFER A PUNCHED ROUND TO ANOTHER TABLE.
+// "Captain punched a beer on FD5, realises it was FD16." The kitchen/bar is
+// already making the items (the paper chit exists) — so we NEVER print a new
+// KOT (that would double-make the order). Instead, in ONE transaction:
+//   • the round moves from the source table's tabRounds to the destination's
+//     (renumbered to the destination's next round, annotated transferredFrom)
+//   • both tables get a transferLog entry (audit trail, same spirit as voidLog)
+// THEN (best-effort, outside the txn) the ORIGINAL posKOTs KOT doc is
+// re-stamped to the destination table (tableId / roundNum / reservationId /
+// bookingRef, keeping originalTableId for audit). This is what keeps the
+// KOT-vs-bill leakage tally honest: without the restamp, the source table
+// flags "leakage" (KOT with no bill) and the destination "phantom" (billed
+// item with no KOT). GST needs nothing special — the settle bill is built
+// from the destination's tabRounds, so the invoice lands on the right table
+// automatically. If the restamp fails (offline), the transfer still stands
+// and `kotRestamped:false` lets the UI tell the manager the audit page will
+// show a cosmetic mismatch for that round.
+export async function transferRoundToTable(
+  sourceDocId: string,
+  roundIdx: number,
+  destDocId: string,
+  by: string,
+  /** Identity of the round as the CAPTAIN SAW IT — guards against the index
+   *  pointing at a different round if another tablet edited tabRounds between
+   *  render and transaction (roundIdx alone is not a stable identity). */
+  expected: { roundNum?: number; placedAt?: string },
+): Promise<{ kotRestamped: boolean; newRoundNum: number; destTableId: string }> {
+  if (sourceDocId === destDocId) throw new Error("Source and destination are the same table");
+  const srcRef = doc(db, TABLE_RES_COL, sourceDocId);
+  const dstRef = doc(db, TABLE_RES_COL, destDocId);
+  const at = new Date().toISOString();
+  let srcTableId = "", dstTableId = "", oldRoundNum = 0, newRoundNum = 0;
+  let dstBookingRef: string | null = null;
+  let roundPlacedAtMs = 0;
+  await runTransaction(db, async (tx) => {
+    const [srcSnap, dstSnap] = await Promise.all([tx.get(srcRef), tx.get(dstRef)]);
+    if (!srcSnap.exists()) throw new Error("Source table not found");
+    if (!dstSnap.exists()) throw new Error("Destination table not found");
+    const src = srcSnap.data() as Record<string, unknown>;
+    const dst = dstSnap.data() as Record<string, unknown>;
+    const dstStatus = String(dst.status || "").toLowerCase();
+    const dstPs = String(dst.paymentStatus || "").toLowerCase();
+    if (dstStatus === "cancelled" || dstStatus === "voided" || dstStatus === "released" || (dst as { voided?: boolean }).voided) {
+      throw new Error("Destination table is voided/cancelled — pick an open table");
+    }
+    if (dstPs === "paid") throw new Error("Destination table is already settled — pick an open table");
+    const srcRounds = Array.isArray(src.tabRounds) ? [...(src.tabRounds as HodTabRound[])] : [];
+    // Identity-first lookup: match by (roundNum, placedAt) as seen on the
+    // captain's screen; only fall back to the raw index when the identity
+    // fields were unavailable. A mismatch means tabRounds changed under us —
+    // abort loudly rather than silently moving the WRONG round.
+    const matches = (rd: HodTabRound | undefined) => !!rd
+      && (expected.roundNum === undefined || (rd.roundNum || 0) === expected.roundNum)
+      && (expected.placedAt === undefined || (rd.placedAt || "") === expected.placedAt);
+    let effIdx = roundIdx;
+    if (!matches(srcRounds[effIdx])) {
+      const found = srcRounds.reduce<number[]>((acc, rd, i) => (matches(rd) ? [...acc, i] : acc), []);
+      if ((expected.roundNum === undefined && expected.placedAt === undefined) || found.length !== 1) {
+        throw new Error("This table just changed on another tablet — close and reopen it, then retry the transfer.");
+      }
+      effIdx = found[0];
+    }
+    const round = srcRounds[effIdx];
+    if (!round || !(round.items || []).length) throw new Error("Round not found (table may have just changed — reopen and retry)");
+    roundIdx = effIdx;
+    srcTableId = String(src.tableId || "");
+    dstTableId = String(dst.tableId || "");
+    dstBookingRef = (dst.bookingRef as string) || null;
+    oldRoundNum = round.roundNum || roundIdx + 1;
+    roundPlacedAtMs = round.placedAt ? Date.parse(round.placedAt) || 0 : 0;
+    const dstRounds = Array.isArray(dst.tabRounds) ? [...(dst.tabRounds as HodTabRound[])] : [];
+    newRoundNum = dstRounds.reduce((m, r) => Math.max(m, r.roundNum || 0), 0) + 1;
+    const value = (round.items || []).reduce((s, it) => s + (it.p || 0) * (it.qty || 0), 0);
+    const moved: HodTabRound & { transferredFrom?: unknown } = {
+      ...round,
+      roundNum: newRoundNum,
+      transferredFrom: { tableId: srcTableId, docId: sourceDocId, roundNum: oldRoundNum, at, by },
+    };
+    srcRounds.splice(roundIdx, 1);
+    dstRounds.push(moved);
+    const logEntry = {
+      at, kind: "round-transfer", by,
+      fromTableId: srcTableId, toTableId: dstTableId,
+      fromRoundNum: oldRoundNum, toRoundNum: newRoundNum,
+      items: (round.items || []).map((it) => ({ n: it.n, qty: it.qty || 0, p: it.p || 0 })),
+      value,
+    };
+    const srcLog = Array.isArray(src.transferLog) ? [...(src.transferLog as unknown[])] : [];
+    const dstLog = Array.isArray(dst.transferLog) ? [...(dst.transferLog as unknown[])] : [];
+    srcLog.push(logEntry); dstLog.push(logEntry);
+    tx.update(srcRef, { tabRounds: srcRounds, transferLog: srcLog });
+    tx.update(dstRef, { tabRounds: dstRounds, transferLog: dstLog });
+  });
+  // ── best-effort KOT restamp (equality-only query — no composite index) ──
+  // Precision over coverage: round numbers REPEAT per party on the same table
+  // across a night, so a broad time window could restamp a PREVIOUS party's
+  // KOT. Primary key: reservationId === sourceDocId (stamped by printKOT for
+  // table flows). Fallback (doc missing reservationId — legacy paths only):
+  // require createdAt within [round placedAt − 5min, now]. If the fallback is
+  // ambiguous (>1 match), we restamp NOTHING and report it — a cosmetic audit
+  // mismatch beats corrupting another party's KOT history.
+  let kotRestamped = false;
+  try {
+    const snap = await getDocs(query(
+      collection(db, "posKOTs"),
+      where("tableId", "==", srcTableId),
+      where("roundNum", "==", oldRoundNum),
+    ));
+    const kotDocs = snap.docs.filter((d) => !(d.data() as Record<string, unknown>).kind); // bills/runner chits carry `kind`; KOTs don't
+    const primary = kotDocs.filter((d) => (d.data() as Record<string, unknown>).reservationId === sourceDocId);
+    let targets = primary;
+    if (primary.length === 0 && roundPlacedAtMs > 0) {
+      const fallback = kotDocs.filter((d) => {
+        const v = d.data() as Record<string, unknown>;
+        if (v.reservationId) return false; // stamped for a DIFFERENT reservation — never touch
+        const ts = v.createdAt as { toMillis?: () => number } | undefined;
+        const ms = ts && typeof ts.toMillis === "function" ? ts.toMillis() : 0;
+        return ms >= roundPlacedAtMs - 5 * 60 * 1000 && ms <= Date.now();
+      });
+      targets = fallback.length === 1 ? fallback : []; // ambiguous → touch nothing
+    }
+    for (const d of targets) {
+      await updateDoc(d.ref, {
+        tableId: dstTableId,
+        roundNum: newRoundNum,
+        reservationId: destDocId,
+        bookingRef: dstBookingRef,
+        originalTableId: srcTableId,
+        transferredAt: at,
+        transferredBy: by,
+      });
+    }
+    kotRestamped = targets.length > 0;
+  } catch (e) {
+    console.warn("[transferRoundToTable] KOT restamp failed — transfer stands, audit will show a cosmetic mismatch", e);
+  }
+  return { kotRestamped, newRoundNum, destTableId: dstTableId };
+}
+
+// ════════════════════════════════════════════════════════════════════════
 // V3 2026-05-10 — SILENT PRE-PRINT EDIT LOG (Anti-Fraud #A1)
 // ────────────────────────────────────────────────────────────────────────
 // PROBLEM: When a captain edits a round BEFORE the KOT is printed, today

@@ -8,7 +8,7 @@ import {
 } from "@/lib/bill-due";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
-  sha256, subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, fetchTableReservationsForNight, fetchStaleUnsettledTables, subscribeActiveWaiterCalls, markGuestArrived, markRoundServed, markRoundActivated,
+  sha256, subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, fetchTableReservationsForNight, fetchStaleUnsettledTables, subscribeActiveWaiterCalls, markGuestArrived, transferRoundToTable, markRoundServed, markRoundActivated,
   ensureCoverForAggregatorArrival,
   markTablePaid, releaseTable, setReservationAggregator, updateRoundItems,
   setSettleRequest, clearSettleRequest,
@@ -1941,7 +1941,18 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
         });
         if (!ok) failed++;
       }
-      if (failed > 0) setError("⚠ A split bill paper may not have printed — check the printer.");
+      if (failed > 0) {
+        setError("⚠ A split bill paper may not have printed — check the printer.");
+      } else {
+        // 🆕 2026-08-01 (owner) — clear in-app confirmation (HOD-branded modal,
+        // never a browser popup), same style as the settle-bill confirmation.
+        await centeredAlert(
+          "🖨 SPLIT BILLS SENT TO PRINTER",
+          `${reservation.tableId || ""} · 2 papers (FOOD + DRINKS) · Combined total ₹${finalAmount}`,
+          "success",
+          true,
+        );
+      }
     } catch {
       setError("⚠ Split bill print failed — check the printer.");
     } finally {
@@ -4959,6 +4970,46 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     setBusy("");
   };
 
+  // 🆕 2026-08-01 (owner) — TRANSFER ROUND TO ANOTHER TABLE ("punched FD5,
+  // meant FD16"). Manager-gated (moves value between tables → same trust bar
+  // as voids). NO new KOT is printed — the kitchen/bar already has the chit;
+  // the original KOT record is re-pointed to the destination table instead,
+  // so the audit tally stays clean and NO duplicate KOT is ever logged. GST:
+  // the invoice is built from the destination table at settle, so it lands
+  // right automatically.
+  const [transferIdx, setTransferIdx] = useState<number | null>(null);
+  const handleTransferRound = async (roundIdx: number, dest: HodTableReservation) => {
+    if (busy) return;
+    const round = (r.tabRounds || [])[roundIdx];
+    if (!round || !dest._docId) return;
+    const value = (round.items || []).reduce((s, it) => s + (it.p || 0) * (it.qty || 0), 0);
+    const ok = await requireManagerApproval(
+      `TRANSFER Round ${round.roundNum || roundIdx + 1} (₹${value}) from ${r.tableId} → ${dest.tableId}\n` +
+      `Items: ${(round.items || []).map((it) => `${it.qty}× ${it.n}`).join(", ")}\n\n` +
+      `The kitchen/bar chit already printed — NO new KOT will print. The order simply bills on ${dest.tableId}.`,
+      { by: captainName, tableId: r.tableId, amount: value },
+    );
+    if (!ok) return;
+    setBusy(`transfer-${roundIdx}`);
+    try {
+      const res = await transferRoundToTable(r._docId, roundIdx, dest._docId, captainName,
+        // identity guard: move the round AS THE CAPTAIN SAW IT, or abort loudly
+        { roundNum: round.roundNum, placedAt: round.placedAt });
+      setTransferIdx(null);
+      await centeredAlert(
+        "⇄ ROUND TRANSFERRED",
+        `${r.tableId} → ${res.destTableId} · ₹${value}\n` +
+        (res.kotRestamped
+          ? "KOT record moved with it — audit & GST stay clean, no duplicate KOT."
+          : "Note: the KOT record could not be re-pointed (it may not be printed yet, or network blip) — the Audit page may show this round under the old table."),
+        "success", true,
+      );
+    } catch (e) {
+      await centeredAlert("TRANSFER FAILED", e instanceof Error ? e.message : "Could not transfer — try again.", "error", true);
+    }
+    setBusy("");
+  };
+
   const handleServe = async (roundIdx: number) => {
     if (isPastDate) { setKotNotice({ kind: "warn", title: "⏪ Past night", lines: ["Can't print KOT on a past night.", "Switch the date to tonight first."] }); return; }
     // ⚡ 2026-06-25 — FULLY OPTIMISTIC KOT. The round we're printing is already in
@@ -6211,6 +6262,47 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                         style={{ width: "100%", padding: 8, borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "'Manrope','Space Grotesk',sans-serif", letterSpacing: ".4px", textTransform: "uppercase" }}>
                         {busy === `undo-served-${idx}` ? "..." : "↩️ Undo Mark Served"}
                       </button>
+                    </div>
+                  )}
+                  {/* 🆕 2026-08-01 (owner) — TRANSFER a punched round to another
+                      table ("punched FD5, meant FD16"). Manager-gated; the KOT
+                      record is re-pointed, never re-printed (no duplicate KOT). */}
+                  {!coverOnly && !billSettled && !isPastDate && (rd.items || []).length > 0 && (
+                    <div style={{ marginTop: 8 }}>
+                      {transferIdx === idx ? (
+                        <div style={{ border: "2px solid #000", borderRadius: 10, padding: 10, background: "#FFF8E1" }}>
+                          <div style={{ fontSize: 13, fontWeight: 900, marginBottom: 6, textTransform: "uppercase", letterSpacing: ".4px" }}>
+                            Transfer R{rd.roundNum || idx + 1} to which table?
+                          </div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                            {allReservations
+                              .filter((x) => x._docId && x._docId !== r._docId && String(x.tableId || "").trim()
+                                && String((x as { status?: string }).status || "").toLowerCase() !== "cancelled"
+                                && String((x as { status?: string }).status || "").toLowerCase() !== "voided"
+                                && String((x as { status?: string }).status || "").toLowerCase() !== "released"
+                                && !(x as { voided?: boolean }).voided
+                                && String(x.paymentStatus || "").toLowerCase() !== "paid"
+                                && !(x as { isGroupHold?: boolean }).isGroupHold)
+                              .sort((a, b) => String(a.tableId).localeCompare(String(b.tableId)))
+                              .map((x) => (
+                                <button key={x._docId} onClick={() => handleTransferRound(idx, x)}
+                                  disabled={busy === `transfer-${idx}`}
+                                  style={{ padding: "7px 10px", borderRadius: 8, background: "#fff", border: "2px solid #000", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>
+                                  {x.tableId}{x.customerName ? ` · ${String(x.customerName).slice(0, 12)}` : ""}
+                                </button>
+                              ))}
+                          </div>
+                          <button onClick={() => setTransferIdx(null)}
+                            style={{ marginTop: 8, width: "100%", padding: 7, borderRadius: 8, background: "#fff", border: "2px solid #000", fontSize: 12, fontWeight: 800, cursor: "pointer", textTransform: "uppercase" }}>
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button onClick={() => setTransferIdx(idx)} disabled={!!busy}
+                          style={{ width: "100%", padding: 8, borderRadius: 8, background: "#fff", border: "2px dashed #000", color: "#000", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "'Manrope','Space Grotesk',sans-serif", letterSpacing: ".4px", textTransform: "uppercase" }}>
+                          ⇄ Transfer to another table
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
