@@ -1861,7 +1861,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
       if (walletPaidSoFar > 0) noteParts.push(`Wallet redeemed ₹${Math.round(walletPaidSoFar)} — BALANCE TO PAY ₹${Math.round(payable)}`);
       if (payMethod === "aggregator" && (aggEditDiscount || 0) > 0) noteParts.push(`${effAggShort} ${aggEditDiscount}% platform discount applied`);
       const ok = await printBill({
-        tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+        tableId: reservation.tableId, reservationId: reservation._docId, floorLabel: reservation.floorLabel,
         customerName: reservation.customerName, partySize: (reservation as any).partySize,
         staff: captainName,
         items: allItems.filter((it) => it && (it.qty || 0) > 0).map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc })),
@@ -1927,7 +1927,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
       for (const part of parts) {
         const bd = computeHodBreakdownAdjusted(part.items, effDiscountPct, serviceCharge, scRatePct / 100);
         const ok = await printBill({
-          tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+          tableId: reservation.tableId, reservationId: reservation._docId, floorLabel: reservation.floorLabel,
           customerName: reservation.customerName, partySize: (reservation as any).partySize,
           staff: captainName,
           items: part.items.map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc })),
@@ -2174,7 +2174,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
                 { by: captainName, total: ownerSubtotal, discountPct: 0, aggregator: aggName, billNumberBase: sBillBase },
               );
             printBill({
-              tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+              tableId: reservation.tableId, reservationId: reservation._docId, floorLabel: reservation.floorLabel,
               customerName: reservation.customerName, partySize: (reservation as any).partySize, staff: captainName,
               items: printItems,
               // OWNERS paper = items + subtotal + TOTAL (owed) — NO SC / CGST /
@@ -2310,7 +2310,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               } catch { /* fall through — Step-3 NC cross-ref in the GST export still backstops */ }
             }
             printBill({
-              tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+              tableId: reservation.tableId, reservationId: reservation._docId, floorLabel: reservation.floorLabel,
               customerName: reservation.customerName, partySize: (reservation as { partySize?: number }).partySize, staff: captainName,
               items: printItems,
               amounts: { subtotal: cap.subtotal, serviceCharge: 0, cgst: 0, sgst: 0, discount: 0, roundOff: 0, total: 0, discountPct: 0 },
@@ -2424,7 +2424,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
                 { by: captainName, total: finalAmount, discountPct, aggregator: aggName, billNumberBase: sBillBase },
               );
             printBill({
-              tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+              tableId: reservation.tableId, reservationId: reservation._docId, floorLabel: reservation.floorLabel,
               customerName: reservation.customerName, partySize: (reservation as any).partySize, staff: captainName,
               items: printItems,
               amounts: {
@@ -2790,7 +2790,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           // settlement-complete on the print job's SERVER ack; the job is queued
           // durably the instant we call printBill. Settlement money is already saved.
           printBill({
-            tableId: reservation.tableId, floorLabel: reservation.floorLabel,
+            tableId: reservation.tableId, reservationId: reservation._docId, floorLabel: reservation.floorLabel,
             customerName: reservation.customerName, partySize: (reservation as any).partySize, staff: captainName,
             items: printItems,
             amounts: {
@@ -4670,7 +4670,7 @@ async function printSettledBillShared(r: HodTableReservation, captainName: strin
   const cgst = Math.round(model.tax / 2);
   const sgst = Math.round(model.tax) - cgst;
   const printedOk = await printBill({
-    tableId: r.tableId, floorLabel: r.floorLabel,
+    tableId: r.tableId, reservationId: r._docId, floorLabel: r.floorLabel,
     customerName: r.customerName, partySize: (r as any).partySize, staff: captainName,
     items: printItems,
     amounts: {
@@ -5425,7 +5425,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       // confirms instantly; a genuine async failure pops a follow-up "tap again".
       // Same fail-open pattern already used for printKOT in Bar mode. No money write.
       printBill({
-        tableId: r.tableId, floorLabel: r.floorLabel,
+        tableId: r.tableId, reservationId: r._docId, floorLabel: r.floorLabel,
         customerName: r.customerName, partySize: (r as any).partySize, staff: captainName,
         items: snap.items.map((i) => ({ n: i.n, p: i.p, qty: i.qty, t: i.t, alc: i.alc })),
         amounts: { subtotal: snap.subtotal, serviceCharge: snap.scAmt, cgst: snap.cgst, sgst: snap.sgst,

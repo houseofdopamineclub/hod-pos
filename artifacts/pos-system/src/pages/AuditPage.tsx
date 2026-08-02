@@ -48,6 +48,10 @@ type AuditEvent =
   | { kind: "kot"; at: string; id: string; tableId: string; staff: string;
       roundNum: number; itemCount: number; roundTotal: number; destinations: string[];
       isDuplicate: boolean; customerName?: string; items: HodOrderItem[]; punchedBy?: string;
+      /** 🆕 2026-08-02 — PARTY (tableReservation doc id) stamped on the posKOTs
+       *  KOT doc by printKOT. Used to infer which party a legacy bill (no
+       *  reservationId) belongs to in the leakage tally. */
+      reservationId?: string;
       /** 🆕 2026-07-22 — floor label from the posKOTs doc (floor filter). */
       floorLabel?: string;
       /** 🆕 2026-07-26 — per-destination print-claim status ("did the paper
@@ -193,6 +197,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           // (wallet/cover rows carry only the cover ref, which never matches the
           // KOT's tableId — the Leakage tally needs the real table).
           tableId: b.tableId || (kb?.tableId ? kb.tableId.toUpperCase() : undefined),
+          // 🆕 2026-08-02 — party key for per-party leakage coverage (tables
+          // are reused across a night; one max-bill per table under-covers).
+          reservationId: b.reservationId || kb?.reservationId,
           paymentMethod: b.paymentMethod || kb?.paymentMethod || "",
           tenders: enrichedTenders,
           reprintReason: b.reprintReason || kb?.reprintReason,
@@ -229,6 +236,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           // source filter (BAR vs TABLES) classifies posKOTs-only bar rounds
           // correctly (source is "table" here only for display fallback).
           roundBill: !!kb.roundBill,
+          reservationId: kb.reservationId,
           printIndex: 1,
           items: kb.items as HodOrderItem[],
           subtotal: kb.subtotal || 0, discount: kb.discount || 0,
@@ -251,6 +259,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           itemCount: k.itemCount, roundTotal: k.roundTotal,
           destinations: k.destinations, isDuplicate: k.isDuplicate,
           customerName: k.customerName, items: k.items, punchedBy: k.punchedBy,
+          reservationId: k.reservationId,
           floorLabel: k.floorLabel || "",
           prints: k.prints,
         });
@@ -508,7 +517,14 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     new Date(new Date(iso).getTime() - 12 * 3600_000 + 5.5 * 3600_000).toISOString().slice(0, 10);
   const leakRows = useMemo<LeakRow[]>(() => {
     interface Grp {
-      kotVal: number; voidVal: number; cumMax: number; roundSum: number;
+      kotVal: number; voidVal: number; roundSum: number;
+      // 🆕 2026-08-02 — tables are REUSED across a night (party leaves, new
+      // party sits). Cumulative-bill coverage must be the SUM of each PARTY's
+      // largest print, not one max per table — else the second party's whole
+      // tab shows as fake leakage. Party key = the bill's reservationId
+      // (stamped on posKOTs bill docs); legacy bills without one share the
+      // "" bucket, which keeps the old max-only behavior (never over-credits).
+      cumByParty: Map<string, number>;
       billNo: string; kots: Array<Extract<AuditEvent, { kind: "kot" }>>;
       roundInvs: Set<string>;
     }
@@ -520,16 +536,31 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       `${(idOrRef || "").trim().toUpperCase()}|${nightKeyOf(atIso)}`;
     const grp = (key: string): Grp => {
       let g = groups.get(key);
-      if (!g) { g = { kotVal: 0, voidVal: 0, cumMax: 0, roundSum: 0, billNo: "", kots: [], roundInvs: new Set() }; groups.set(key, g); }
+      if (!g) { g = { kotVal: 0, voidVal: 0, cumByParty: new Map(), roundSum: 0, billNo: "", kots: [], roundInvs: new Set() }; groups.set(key, g); }
       return g;
     };
     const itemsVal = (items: HodOrderItem[] | undefined) =>
       (items || []).reduce((s2, it) => s2 + (it.p || 0) * (it.qty || 0), 0);
+    // PASS 1 — KOTs & voids first: the KOT timeline (each KOT carries its
+    // party's reservationId) is what lets PASS 2 attribute a legacy bill
+    // (no reservationId on the doc) to the right party on a reused table.
+    const billEvs: Array<Extract<AuditEvent, { kind: "bill" }>> = [];
     for (const ev of baseEvents) {
       if (ev.kind === "kot" && !ev.isDuplicate) {
         const g = grp(keyOf(ev.tableId, ev.at));
         g.kotVal += itemsVal(ev.items); g.kots.push(ev);
       } else if (ev.kind === "bill" && !ev.row.isDuplicate && !ev.row.prePayment) {
+        billEvs.push(ev);
+        continue;
+      } else if (ev.kind === "void") {
+        grp(keyOf(ev.tableId, ev.at)).voidVal += ev.valueLost || 0;
+      }
+    }
+    // Sort each group's KOTs oldest-first for party lookup by bill time.
+    groups.forEach((g) => g.kots.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)));
+    // PASS 2 — bills.
+    for (const ev of billEvs) {
+      {
         // ALL bill prints count as coverage — including NC comp / owner /
         // BILL DUE receipts (excluded from the Bills tab, but they ARE a
         // legitimate exit for the items; leakage = NO paper at all).
@@ -547,12 +578,23 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           const invKey = inv || `noinv|${ev.at}`;
           if (!g.roundInvs.has(invKey)) { g.roundInvs.add(invKey); g.roundSum += v; }
         } else {
-          // Table bills reprint the whole cumulative tab — take the LARGEST.
-          g.cumMax = Math.max(g.cumMax, v);
+          // Table bills reprint the whole cumulative tab — take the LARGEST
+          // per PARTY, then sum parties (table-reuse safe: two parties on the
+          // same table each keep their own bill; the old single max flagged
+          // the smaller party's whole tab as fake leakage).
+          // Party key: the bill doc's reservationId (stamped from 2 Aug), else
+          // INFER from the KOT timeline — the party whose KOT most recently
+          // preceded this print (bills always print after the party's KOTs).
+          let party = ev.row.reservationId || "";
+          if (!party) {
+            for (const k of g.kots) {
+              if (k.at <= ev.at && k.reservationId) party = k.reservationId;
+              if (k.at > ev.at) break;
+            }
+          }
+          g.cumByParty.set(party, Math.max(g.cumByParty.get(party) || 0, v));
         }
         if (inv) g.billNo = inv; // keep latest bill number seen
-      } else if (ev.kind === "void") {
-        grp(keyOf(ev.tableId, ev.at)).voidVal += ev.valueLost || 0;
       }
     }
     const rows: LeakRow[] = [];
@@ -565,7 +607,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // on the NC ledger — never leakage.
       if (ncSettledKeys.has(key)) return;
       const adj = transferAdj.get(key);
-      let remaining = g.kotVal + (adj?.in || 0) - g.voidVal - (adj?.out || 0) - g.cumMax - g.roundSum;
+      let cumSum = 0;
+      g.cumByParty.forEach((v) => { cumSum += v; });
+      let remaining = g.kotVal + (adj?.in || 0) - g.voidVal - (adj?.out || 0) - cumSum - g.roundSum;
       if (tableId === "NC" && remaining > 1) {
         const avail = ncCoverLeft.get(night) || 0;
         const use = Math.min(avail, remaining);
@@ -719,6 +763,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           roundTotal: k.roundTotal, destinations: k.destinations,
           isDuplicate: k.isDuplicate, customerName: k.customerName,
           items: k.items as HodOrderItem[], punchedBy: k.punchedBy,
+          reservationId: k.reservationId,
           floorLabel: k.floorLabel || "",
         });
       }
@@ -733,6 +778,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             isDuplicate: b.isDuplicate, billNumber: b.billNumber,
             invoiceNumber: b.billNumber, printIndex: 1,
             roundBill: !!b.roundBill,
+            reservationId: b.reservationId,
             items: b.items as HodOrderItem[],
             subtotal: money(b.subtotal), discount: money(b.discount),
             serviceCharge: money(b.serviceCharge),
@@ -1838,8 +1884,15 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
       </div>
       {isScKind && (
         <div style={{ textAlign: "right", display: "flex", flexDirection: "column", justifyContent: "center" }}>
-          <div style={{ fontSize: 10, color: "#555", marginBottom: 2, fontWeight: 500 }}>SC given up</div>
-          <div style={{ fontSize: 16, fontWeight: 900, color: scGivenUp > 0 ? RED : "#16a34a" }}>
+          {/* 🆕 2026-08-02 — a waived bill produces TWO rows by design: the live
+              toggle log (moment SC was switched off) + the settle-time waiver
+              (the authoritative ₹, after any discount). Only the settle row is
+              added to the tab total — label the toggle row so it reads as a
+              trail entry, not a second charge. */}
+          <div style={{ fontSize: 10, color: "#555", marginBottom: 2, fontWeight: 500 }}>
+            {ov.overrideKind === "sc-waiver" ? "SC given up" : "at toggle · not in total"}
+          </div>
+          <div style={{ fontSize: 16, fontWeight: 900, color: ov.overrideKind !== "sc-waiver" ? "#888" : scGivenUp > 0 ? RED : "#16a34a" }}>
             {scGivenUp > 0 ? `−₹${scGivenUp.toLocaleString("en-IN")}` : "₹0"}
           </div>
         </div>

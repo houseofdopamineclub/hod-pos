@@ -4538,6 +4538,9 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
   roundNum: number; itemCount: number; roundTotal: number; time: string;
   destinations: string[]; createdAt: number; isDuplicate: boolean;
   items: HodOrderItem[];
+  /** 🆕 2026-08-02 — PARTY (tableReservation doc id) stamped by printKOT.
+   *  Lets the Audit leakage tally attribute legacy bills to the right party. */
+  reservationId?: string;
   /** 🆕 2026-07-03 — the captain who PUNCHED the round (stamped on the posKOTs
    *  doc since 2026-07-02); absent on older rows → fall back to `staff`. */
   punchedBy?: string;
@@ -4559,7 +4562,7 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
     id: string; tableId: string; customerName?: string; staff: string;
     roundNum: number; itemCount: number; roundTotal: number; time: string;
     destinations: string[]; createdAt: number; isDuplicate: boolean;
-    items: HodOrderItem[]; punchedBy?: string; floorLabel?: string;
+    items: HodOrderItem[]; punchedBy?: string; floorLabel?: string; reservationId?: string;
     prints?: Record<string, { status: string; claimedBy: string | null; printedBy: string | null; printedAt: string | null; attempts: number; lastError: string | null }>;
   }> = [];
   snap.forEach((d) => {
@@ -4644,11 +4647,17 @@ export interface RangeBillRow {
   /** 🆕 2026-07-25 — customer VIEW copy printed before settle. NOT an invoice;
    *  money readers (GST engine, Sales fallback) must skip these rows. */
   prePayment?: boolean;
+  /** 🆕 2026-08-02 — the PARTY (tableReservation doc id) this bill belongs to.
+   *  Tables are REUSED across a night; the leakage tally must sum coverage
+   *  per party, not take one max per table. Blank on legacy docs. */
+  reservationId?: string;
 }
 export interface RangeKotRow {
   at: string; tableId: string; customerName: string; staff: string;
   roundNum: number; destinations: string[]; isDuplicate: boolean;
   roundTotal: number; items: RangePrintItem[];
+  /** 🆕 2026-08-02 — PARTY (tableReservation doc id) stamped by printKOT. */
+  reservationId?: string;
   /** 🆕 2026-07-03 — who PUNCHED the round (blank on rows older than 2026-07-02). */
   punchedBy: string;
   /** 🆕 2026-07-22 — floor label stamped on the posKOTs doc (drives the Audit
@@ -4695,6 +4704,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           isDuplicate: Boolean(data.isDuplicate),
           roundBill: Boolean(data.roundBill),
           prePayment: Boolean(data.prePayment),
+          reservationId: data.reservationId ? String(data.reservationId) : undefined,
           reprintReason: data.reprintReason ? String(data.reprintReason) : undefined,
           reprintApprovedBy: data.reprintApprovedBy ? String(data.reprintApprovedBy) : undefined,
           gstin: data.gstin ? String(data.gstin) : "",
@@ -4715,6 +4725,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
       } else {
         kots.push({
           at, tableId: String(data.tableId || ""),
+          reservationId: data.reservationId ? String(data.reservationId) : undefined,
           customerName: data.customerName ? String(data.customerName) : "",
           staff: String(data.staff || ""), roundNum: Number(data.roundNum) || 0,
           roundTotal: Number(data.roundTotal) || 0,
@@ -4796,6 +4807,10 @@ export interface BillAuditRow {
    *  matches the KOT's tableId — the Leakage tally must group by THIS when
    *  present, else proxy-table bar rounds look "unbilled". */
   tableId?: string;
+  /** 🆕 2026-08-02 — the PARTY (tableReservation doc id) this bill belongs to
+   *  (from the posKOTs bill doc). Tables are reused across a night; leakage
+   *  coverage must be summed per party, not one max per table. */
+  reservationId?: string;
   customerName: string;
   by: string;            // staffName who printed
   total: number;
@@ -7804,6 +7819,11 @@ export async function printKOTVoid(data: {
  *  rt_bill). */
 export async function printBill(data: {
   tableId: string;
+  /** 🆕 2026-08-02 — the PARTY (tableReservation doc id) this bill covers.
+   *  Stamped on the posKOTs bill doc so the Audit leakage tally can sum
+   *  coverage per party (tables are reused across a night). Optional —
+   *  bar/cover callers may not have one. */
+  reservationId?: string;
   floorLabel?: string;
   customerName?: string;
   partySize?: number;
@@ -7893,6 +7913,7 @@ export async function printBill(data: {
     const { written, journaled, docId } = await durableWritePosBill({
       kind: "bill",
       tableId: data.tableId,
+      reservationId: data.reservationId || null,
       floorLabel: data.floorLabel || null,
       customerName: data.customerName || null,
       partySize: data.partySize || null,
