@@ -328,6 +328,53 @@ function kot(items: Array<{n:string;p:number;qty:number}>, over: Partial<PosKotD
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// SCENARIO 19 — 🆕 2026-08-02 PARTIAL ROUND TRANSFER. One KOT (4 items on
+// FD5), 1 item moved to FD16. The chit stays on FD5 (NOT restamped — it
+// legitimately covers both tables). Without transferLog netting: FD5 flags
+// leakage (KOT > bill) and FD16 phantom (bill > KOT). With netting: both match.
+// ═══════════════════════════════════════════════════════════════════════════
+{
+  const movedItem = { n: "Fresh Lime Soda", p: 200, qty: 1 };
+  const transferEntry = {
+    at: "2026-08-02T01:00:00.000Z", kind: "round-transfer", by: "AMBER",
+    fromTableId: "FD5", toTableId: "FD16",
+    fromDocId: "r-src", toDocId: "r-dst",
+    fromRoundNum: 1, toRoundNum: 3,
+    items: [movedItem], value: 200, partial: true,
+  };
+  const src = res({
+    _docId: "r-src", tableId: "FD5",
+    tabRounds: [{ items: [{n:"Pizza",p:516,qty:1},{n:"Dumpling",p:399,qty:1},{n:"Corn",p:295,qty:1}] }],
+    transferLog: [transferEntry],
+  });
+  const dst = res({
+    _docId: "r-dst", tableId: "FD16",
+    tabRounds: [{ items: [{n:"Beer",p:400,qty:1}] }, { items: [movedItem] }],
+    transferLog: [transferEntry],
+  });
+  const srcKot = kot([{n:"Pizza",p:516,qty:1},{n:"Dumpling",p:399,qty:1},{n:"Corn",p:295,qty:1},movedItem], {
+    tableId: "FD5", reservationId: "r-src",
+  });
+  const dstKot = kot([{n:"Beer",p:400,qty:1}], { tableId: "FD16", reservationId: "r-dst" });
+  const rows = buildAllTallyRows([src, dst], [srcKot, dstKot]);
+  const srcRow = rows.find((x) => x.tableId === "FD5");
+  const dstRow = rows.find((x) => x.tableId === "FD16");
+  check("S19 partial transfer → source no false leakage", srcRow?.verdict === "match", srcRow?.verdict, "match");
+  check("S19 partial transfer → dest no false phantom", dstRow?.verdict === "match", dstRow?.verdict, "match");
+  // Whole-round transfers (no partial flag) must be IGNORED by the netting —
+  // their KOT doc was restamped, netting them too would double-adjust.
+  const wholeEntry = { ...transferEntry, partial: undefined };
+  const src2 = res({
+    _docId: "r-src2", tableId: "FD7",
+    tabRounds: [{ items: [{n:"Pizza",p:516,qty:1}] }],
+    transferLog: [wholeEntry],
+  });
+  const src2Kot = kot([{n:"Pizza",p:516,qty:1}], { tableId: "FD7", reservationId: "r-src2" });
+  const rows2 = buildAllTallyRows([src2], [src2Kot]);
+  check("S19 whole-round entry ignored by netting", rows2[0]?.verdict === "match", rows2[0]?.verdict, "match");
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // REPORT
 // ═══════════════════════════════════════════════════════════════════════════
 console.log("\n═══════════════════════════════════════════════════════════════");

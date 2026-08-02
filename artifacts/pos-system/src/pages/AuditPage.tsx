@@ -138,6 +138,14 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   // 🚨 Leakage tab — table docs still open & unpaid ("STILL RUNNING", amber)
   // vs released-with-no-bill (RED = real leakage). Key = `${tableId}|${night}`.
   const [openTableKeys, setOpenTableKeys] = useState<Set<string>>(new Set());
+  // 🆕 2026-08-02 (owner: "NC comp / owners tab / bill due are LOGGED, not
+  // leakage") — tables whose settle went to the NC LEDGER (comp / ladies /
+  // owner / bill-due). Their exit is a billDue ledger row, not a bill print,
+  // so the Leakage tally must treat them as fully covered. Key = tableId|night.
+  const [ncSettledKeys, setNcSettledKeys] = useState<Set<string>>(new Set());
+  // Bar-counter NC tabs punch KOTs under the literal table id "NC" — cover
+  // them with the ledger's per-night item value. Key = night → ₹ (item value).
+  const [ncLedgerCover, setNcLedgerCover] = useState<Map<string, number>>(new Map());
 
   const load = async () => {
     setLoading(true); setError("");
@@ -176,6 +184,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           : undefined;
         const enrichedRow: BillAuditRow = {
           ...b,
+          // 🆕 2026-08-02 — stamp the PHYSICAL tableId from the posKOTs bill doc
+          // (wallet/cover rows carry only the cover ref, which never matches the
+          // KOT's tableId — the Leakage tally needs the real table).
+          tableId: b.tableId || (kb?.tableId ? kb.tableId.toUpperCase() : undefined),
           paymentMethod: b.paymentMethod || kb?.paymentMethod || "",
           tenders: enrichedTenders,
           reprintReason: b.reprintReason || kb?.reprintReason,
@@ -204,7 +216,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         seenInv.add(kb.billNumber);
         const syntheticRow: BillAuditRow = {
           at: kb.at, source: "table", docId: kb.billNumber,
-          ref: kb.tableId?.toUpperCase() || "", customerName: kb.customerName || "",
+          ref: kb.tableId?.toUpperCase() || "", tableId: kb.tableId?.toUpperCase() || "",
+          customerName: kb.customerName || "",
           by: kb.staff, total: kb.total, itemCount: (kb.items || []).length,
           isDuplicate: false, billNumber: kb.billNumber, invoiceNumber: kb.billNumber,
           // 🆕 2026-07-22 — carry the posKOTs roundBill flag so the Bills
@@ -292,7 +305,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         floorLabel: b.floorLabel || "",
         row: {
           at: b.at, source: "table" as const, docId: b.billNumber,
-          ref: b.tableId, customerName: b.customerName,
+          ref: b.tableId, tableId: b.tableId?.toUpperCase() || "", customerName: b.customerName,
           by: b.staff, total: money(b.total), itemCount: b.items.length,
           isDuplicate: b.isDuplicate, billNumber: b.billNumber,
           invoiceNumber: b.billNumber, printIndex: 1,
@@ -386,13 +399,25 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   // Dining" …). Rows whose floor can't be determined only show under
   // ALL FLOORS — honest, never guessed.
   const floorOfEv = (ev: AuditEvent): "ground" | "first" | "rooftop" | null => {
-    const id = ev.kind === "kot" ? ev.tableId : ev.kind === "bill" ? ev.row.ref : "";
+    const id = ev.kind === "kot" ? ev.tableId
+      : ev.kind === "bill" ? (ev.row.tableId || ev.row.ref) : "";
     const byId = tableFloorForIdOrNull(id);
     if (byId) return byId;
     const lbl = ((ev.kind === "kot" || ev.kind === "bill") ? ev.floorLabel || "" : "").toLowerCase();
     if (/roof/.test(lbl)) return "rooftop";
     if (/first|din/.test(lbl)) return "first";   // "dining"/"dinning" both match
     if (/ground/.test(lbl)) return "ground";
+    // 🆕 2026-08-02 (owner: "GROUND food ₹14k on a ₹10L night?!") — bar
+    // walk-ins/covers carry NO floor-coded table id, so ~40% of KOT value fell
+    // out of every floor pill. Fall back to the PRINTER STATION the docket was
+    // sent to: gf_* → ground, rt_* → rooftop, ff_* → first. The shared main
+    // kitchen ("kitchen") serves all floors → stays unmapped (honest).
+    if (ev.kind === "kot") {
+      const dests = ev.destinations || [];
+      if (dests.some((d) => d.startsWith("gf"))) return "ground";
+      if (dests.some((d) => d.startsWith("rt"))) return "rooftop";
+      if (dests.some((d) => d.startsWith("ff"))) return "first";
+    }
     return null;
   };
   const matchesFloor = (ev: AuditEvent) => {
@@ -506,7 +531,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         // 🆕 2026-07-25 — PRE-PAYMENT view copies are NOT coverage: a table
         // that printed the customer-view paper but never settled must still
         // show as leakage (that paper collects money without a settle).
-        const g = grp(keyOf(ev.row.ref, ev.at));
+        // 🆕 2026-08-02 — group by the PHYSICAL tableId when the bill doc has
+        // one (wallet/cover bills carry the COVER ref, which never matches the
+        // KOT's tableId — proxy-table bar rounds looked "unbilled" forever).
+        const g = grp(keyOf(ev.row.tableId || ev.row.ref, ev.at));
         const v = itemsVal(ev.row.items);
         const inv = ev.row.invoiceNumber || ev.row.billNumber || "";
         if (ev.row.roundBill) {
@@ -523,10 +551,22 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       }
     }
     const rows: LeakRow[] = [];
+    // 🆕 2026-08-02 — NC ledger cover is per NIGHT (bar NC KOTs punch under the
+    // literal "NC" table id); consume it once per night, newest groups first.
+    const ncCoverLeft = new Map(ncLedgerCover);
     groups.forEach((g, key) => {
-      let remaining = g.kotVal - g.voidVal - g.cumMax - g.roundSum;
-      if (remaining <= 1) return; // fully tallied (±₹1 rounding)
       const [tableId, night] = key.split("|");
+      // NC-family settles (comp / ladies / owner / bill due) are LOGGED exits
+      // on the NC ledger — never leakage.
+      if (ncSettledKeys.has(key)) return;
+      let remaining = g.kotVal - g.voidVal - g.cumMax - g.roundSum;
+      if (tableId === "NC" && remaining > 1) {
+        const avail = ncCoverLeft.get(night) || 0;
+        const use = Math.min(avail, remaining);
+        remaining -= use;
+        ncCoverLeft.set(night, avail - use);
+      }
+      if (remaining <= 1) return; // fully tallied (±₹1 rounding)
       const running = openTableKeys.has(`${tableId}|${night}`);
       // Attribute the missing money to the NEWEST unbilled KOTs first — the
       // most likely rounds to have been left off the bill.
@@ -548,7 +588,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       }
     });
     return rows.sort((a, b) => (a.at < b.at ? 1 : -1));
-  }, [baseEvents, openTableKeys]);
+  }, [baseEvents, openTableKeys, ncSettledKeys, ncLedgerCover]);
   const leakTotal = leakRows.reduce((s2, r) => s2 + r.leakAmount, 0);
   const leakFiltered = useMemo(() =>
     leakRows.filter((r) => !q ||
@@ -567,18 +607,45 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     (async () => {
       try {
         const keys = new Set<string>();
+        const ncKeys = new Set<string>();
         const list = Array.from(nights);
-        for (let i = 0; i < list.length; i += 10) {
-          const snap = await getDocs(query(collection(db, "tableReservations"), where("date", "in", list.slice(i, i + 10))));
-          snap.forEach((d) => {
-            const t = d.data() as Record<string, unknown>;
-            if (t.paid === true || t.movedToBillDue === true || t.isGroupHold === true) return;
-            const st = String(t.status || "");
-            if (st === "voided" || st === "cancelled") return;
-            keys.add(`${String(t.tableId || "").trim().toUpperCase()}|${String(t.date || "")}`);
-          });
+        // Released/settled docs are ARCHIVED to tableHistory — read BOTH, else
+        // an NC-settled table that was released still shows as red leakage.
+        for (const colName of ["tableReservations", "tableHistory"]) {
+          for (let i = 0; i < list.length; i += 10) {
+            const snap = await getDocs(query(collection(db, colName), where("date", "in", list.slice(i, i + 10))));
+            snap.forEach((d) => {
+              const t = d.data() as Record<string, unknown>;
+              const key = `${String(t.tableId || "").trim().toUpperCase()}|${String(t.date || "")}`;
+              // 🆕 2026-08-02 — NC-family settle (comp / ladies / owner / bill
+              // due) rides movedToBillDue. Its exit lives on the NC ledger —
+              // logged, NOT leakage.
+              if (t.movedToBillDue === true) { ncKeys.add(key); return; }
+              if (colName === "tableHistory") return; // archived = not running
+              if (t.paid === true || t.isGroupHold === true) return;
+              const st = String(t.status || "");
+              if (st === "voided" || st === "cancelled") return;
+              keys.add(key);
+            });
+          }
         }
-        if (!cancelled) setOpenTableKeys(keys);
+        // Bar-counter NC ledger rows (KOTs punched under tableId "NC") — sum
+        // per-night ITEM value so those KOTs are recognised as covered.
+        const sorted = [...list].sort();
+        const ncDocs = await fetchNcForRange(sorted[0], sorted[sorted.length - 1]).catch(() => [] as BillDueDoc[]);
+        const cover = new Map<string, number>();
+        const bump = (night: string, v: number) => { if (night && v > 0) cover.set(night, (cover.get(night) || 0) + v); };
+        const itemVal = (items?: Array<{ p: number; qty: number }> | null) =>
+          (items || []).reduce((s2, it) => s2 + (it.p || 0) * (it.qty || 0), 0);
+        for (const nc of ncDocs) {
+          if (nc.status === "voided") continue;
+          if (Array.isArray(nc.rounds) && nc.rounds.length > 0) {
+            for (const rd of nc.rounds) bump(rd.night, itemVal(rd.items));
+          } else {
+            bump(nc.operationalNight, itemVal(nc.items));
+          }
+        }
+        if (!cancelled) { setOpenTableKeys(keys); setNcSettledKeys(ncKeys); setNcLedgerCover(cover); }
       } catch { /* leave keys empty — rows show red, honest worst-case */ }
     })();
     return () => { cancelled = true; };
@@ -628,7 +695,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           floorLabel: b.floorLabel || "",
           row: {
             at: b.at, source: "table" as const, docId: b.billNumber,
-            ref: b.tableId, customerName: b.customerName,
+            ref: b.tableId, tableId: b.tableId?.toUpperCase() || "", customerName: b.customerName,
             by: b.staff, total: money(b.total), itemCount: b.items.length,
             isDuplicate: b.isDuplicate, billNumber: b.billNumber,
             invoiceNumber: b.billNumber, printIndex: 1,
@@ -1309,7 +1376,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           {filter === "kots" || filter === "bills"
             ? "NAB = non-alcoholic drinks + smokes. Category pills count ITEMS (quantities), split exactly per item — Food + Liquor + NAB items and ₹ always add up to the ALL total. KOT amounts are item values (before SC/GST); the bill ALL total is the invoice total. Tap a pill to filter the list below."
             : filter === "leakage"
-            ? "Every KOT must be inside a bill (or properly voided). RED rows = the table is gone with no bill covering these items — real leakage. AMBER ⏳ rows = the table is still open right now, so the bill just hasn't been settled yet. NC comp / owner / BILL DUE receipts count as covered."
+            ? "Every KOT must be inside a bill (or properly voided). RED rows = the table is gone with no bill covering these items — real leakage. AMBER ⏳ rows = the table is still open right now, so the bill just hasn't been settled yet. NC comp / ladies / owner / BILL DUE settles (ledger-logged) and cover-paid bar rounds count as covered."
             : "The date + time window applies to this tab too — pick any window and tap Apply."}
         </div>
       </div>

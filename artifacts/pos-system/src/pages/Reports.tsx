@@ -1568,13 +1568,10 @@ export default function Reports({ embedded = false }: { embedded?: boolean } = {
             background: view === "wallets" ? "#FF90E8" : "#fff", color: "#000" }}>
             🎟 Wallets / Guestlist ({walletRows.length})
           </button>
-          <button onClick={() => { setView("sales"); if (!salesFrom) { setSalesFrom(selectedDate); setSalesTo(selectedDate); } }}
-            title="Digitory-style one-page ACCOUNT SUMMARY: sales, taxes, discounts, payment summary, department (FOOD/LIQUOR/NAB/SMOKE) breakdown. One-shot fetch — zero reads until you tap LOAD."
-            style={{ padding: "8px 14px", borderRadius: 8, fontSize: 12, fontWeight: 800, cursor: "pointer",
-              border: "2px solid #000", boxShadow: view === "sales" ? "3px 3px 0px #000" : "none", transform: view === "sales" ? "translate(-1px,-1px)" : "none",
-              background: view === "sales" ? "#FF90E8" : "#fff", color: "#000" }}>
-            📊 Sales Report
-          </button>
+          {/* 🔴 2026-08-02 (owner) — Sales Report tab HIDDEN on request ("not
+              required"). The view code below is kept intact so un-hiding is a
+              one-line change; only this button is removed. The dedicated
+              Sales tab elsewhere in Boss Mode remains the sales source. */}
           <button onClick={() => setView("tally")}
             title="Compares every printed KOT against the final bill (subtracting manager-approved voids). Catches drinks served but never billed = cash-pocket leakage."
             style={{ padding: "8px 14px", borderRadius: 8, fontSize: 12, fontWeight: 800, cursor: "pointer",

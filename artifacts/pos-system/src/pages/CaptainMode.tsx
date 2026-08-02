@@ -4979,15 +4979,23 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   // right automatically.
   const [transferIdx, setTransferIdx] = useState<number | null>(null);
   const [transferFloor, setTransferFloor] = useState<TabletFloor>("first");
+  // 🆕 2026-08-02 (owner) — item tick boxes: which item indexes move. All
+  // ticked (default) = whole-round transfer; some unticked = partial split.
+  const [transferSel, setTransferSel] = useState<Set<number>>(new Set());
   const handleTransferRound = async (roundIdx: number, dest: HodTableReservation) => {
     if (busy) return;
     const round = (r.tabRounds || [])[roundIdx];
     if (!round || !dest._docId) return;
-    const value = (round.items || []).reduce((s, it) => s + (it.p || 0) * (it.qty || 0), 0);
+    const allItems = round.items || [];
+    const selIdxs = allItems.map((_, i) => i).filter((i) => transferSel.has(i));
+    if (!selIdxs.length) { await centeredAlert("NOTHING SELECTED", "Tick at least one item to transfer.", "info", true); return; }
+    const isPartial = selIdxs.length < allItems.length;
+    const selItems = selIdxs.map((i) => allItems[i]);
+    const value = selItems.reduce((s, it) => s + (it.p || 0) * (it.qty || 0), 0);
     const ok = await requireManagerApproval(
-      `TRANSFER Round ${round.roundNum || roundIdx + 1} (₹${value}) from ${r.tableId} → ${dest.tableId}\n` +
-      `Items: ${(round.items || []).map((it) => `${it.qty}× ${it.n}`).join(", ")}\n\n` +
-      `The kitchen/bar chit already printed — NO new KOT will print. The order simply bills on ${dest.tableId}.`,
+      `TRANSFER ${isPartial ? `${selIdxs.length} of ${allItems.length} items from Round` : "Round"} ${round.roundNum || roundIdx + 1} (₹${value}) from ${r.tableId} → ${dest.tableId}\n` +
+      `Items: ${selItems.map((it) => `${it.qty}× ${it.n}`).join(", ")}\n\n` +
+      `The kitchen/bar chit already printed — NO new KOT will print. ${isPartial ? "The rest of the round stays on " + r.tableId + "." : ""} The order simply bills on ${dest.tableId}.`,
       { by: captainName, tableId: r.tableId, amount: value },
     );
     if (!ok) return;
@@ -4995,14 +5003,17 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     try {
       const res = await transferRoundToTable(r._docId, roundIdx, dest._docId, captainName,
         // identity guard: move the round AS THE CAPTAIN SAW IT, or abort loudly
-        { roundNum: round.roundNum, placedAt: round.placedAt });
+        { roundNum: round.roundNum, placedAt: round.placedAt },
+        isPartial ? { idxs: selIdxs, expectedItems: selItems.map((it) => ({ n: it.n, qty: it.qty || 0, p: it.p || 0 })) } : undefined);
       setTransferIdx(null);
       await centeredAlert(
-        "⇄ ROUND TRANSFERRED",
+        "⇄ " + (res.partial ? "ITEMS TRANSFERRED" : "ROUND TRANSFERRED"),
         `${r.tableId} → ${res.destTableId} · ₹${value}\n` +
-        (res.kotRestamped
-          ? "KOT record moved with it — audit & GST stay clean, no duplicate KOT."
-          : "Note: the KOT record could not be re-pointed (it may not be printed yet, or network blip) — the Audit page may show this round under the old table."),
+        (res.partial
+          ? "The rest of the round stayed here. The kitchen chit is unchanged — the audit tally understands the split, no false alarms."
+          : res.kotRestamped
+            ? "KOT record moved with it — audit & GST stay clean, no duplicate KOT."
+            : "Note: the KOT record could not be re-pointed (it may not be printed yet, or network blip) — the Audit page may show this round under the old table."),
         "success", true,
       );
     } catch (e) {
@@ -6172,7 +6183,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                           size/style as Edit Order (the full-width dashed bar
                           "looked odd"). Opens the floor-tabbed table picker. */}
                       {!coverOnly && !billSettled && !isPastDate && (rd.items || []).length > 0 && (
-                        <button onClick={() => { setTransferFloor(tableFloorForId(r.tableId)); setTransferIdx(transferIdx === idx ? null : idx); }}
+                        <button onClick={() => { setTransferFloor(tableFloorForId(r.tableId)); setTransferSel(new Set((rd.items || []).map((_, i) => i))); setTransferIdx(transferIdx === idx ? null : idx); }}
                           title="Transfer this round to another table"
                           style={{ padding: "5px 10px", borderRadius: 6, background: transferIdx === idx ? "#000" : "#fff", border: "1px solid #000", color: transferIdx === idx ? "#fff" : "#000", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "'Manrope','Space Grotesk',sans-serif", letterSpacing: .4, textTransform: "uppercase", lineHeight: 1 }}>
                           ⇄ Transfer
@@ -6304,7 +6315,27 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                         return (
                           <div style={{ border: "2px solid #000", borderRadius: 10, padding: 10, background: "#FFF8E1" }}>
                             <div style={{ fontSize: 13, fontWeight: 900, marginBottom: 8, textTransform: "uppercase", letterSpacing: ".4px" }}>
-                              Transfer R{rd.roundNum || idx + 1} to which table?
+                              Transfer which items from R{rd.roundNum || idx + 1}?
+                            </div>
+                            {/* 🆕 2026-08-02 — item tick boxes. All ticked =
+                                whole round moves (KOT record re-pointed).
+                                Some unticked = only ticked items move; rest
+                                stays; tally nets the split (no false alarms). */}
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4, marginBottom: 10 }}>
+                              {(rd.items || []).map((it, i) => {
+                                const on = transferSel.has(i);
+                                return (
+                                  <button key={i} onClick={() => setTransferSel((prev) => { const next = new Set(prev); if (next.has(i)) next.delete(i); else next.add(i); return next; })}
+                                    style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", borderRadius: 8, border: "2px solid #000", cursor: "pointer", background: on ? "#fff" : "#EEE", opacity: on ? 1 : 0.6, textAlign: "left" }}>
+                                    <span style={{ fontSize: 15, lineHeight: 1 }}>{on ? "☑" : "☐"}</span>
+                                    <span style={{ fontSize: 13, fontWeight: 800, flex: 1 }}>{it.qty}× {it.n}</span>
+                                    <span style={{ fontSize: 13, fontWeight: 800 }}>₹{(it.p || 0) * (it.qty || 0)}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div style={{ fontSize: 12, fontWeight: 800, marginBottom: 6, textTransform: "uppercase", letterSpacing: ".4px", color: "#555" }}>
+                              {transferSel.size === (rd.items || []).length ? "Whole round moves — pick the table:" : `${transferSel.size} of ${(rd.items || []).length} items move — pick the table:`}
                             </div>
                             <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
                               {floorTabs.map((t) => (

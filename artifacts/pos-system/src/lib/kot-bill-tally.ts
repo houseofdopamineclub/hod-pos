@@ -202,6 +202,26 @@ export function computeTallyRow(
     bucketAdd(voidBucket, Array.isArray(v.voided) ? v.voided : []);
   }
 
+  // 2b) 🆕 2026-08-02 — PARTIAL round transfers. A partial transfer splits one
+  //     printed KOT across two tables (the chit is NOT restamped — it
+  //     legitimately covers both). Net it out here so neither table false-flags:
+  //     • outgoing (this table sent items away): KOT has them, bill doesn't →
+  //       treat like a manager-approved void (legit gap).
+  //     • incoming (this table received items): bill has them, KOT lives on the
+  //       source table → credit them to this table's KOT side.
+  //     Whole-round transfers carry no `partial` flag and need nothing — their
+  //     KOT doc was restamped to the destination at transfer time.
+  const transferLog = Array.isArray((r as any).transferLog) ? (r as any).transferLog : [];
+  const ridForTransfers = (r as any)._docId || "";
+  for (const t of transferLog) {
+    if (!t || t.kind !== "round-transfer" || !t.partial) continue;
+    const items = Array.isArray(t.items) ? t.items : [];
+    const outgoing = t.fromDocId ? t.fromDocId === ridForTransfers : t.fromTableId === r.tableId;
+    const incoming = t.toDocId ? t.toDocId === ridForTransfers : t.toTableId === r.tableId;
+    if (outgoing) bucketAdd(voidBucket, items);
+    else if (incoming) bucketAdd(kotBucket, items);
+  }
+
   // 3) Bill items (tabRounds = current snapshot at payment time)
   const rounds: HodTabRound[] = Array.isArray(r.tabRounds) ? r.tabRounds : [];
   for (const round of rounds) {

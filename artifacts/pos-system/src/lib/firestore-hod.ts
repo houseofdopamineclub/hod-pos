@@ -692,6 +692,15 @@ export function tableFloorForIdOrNull(tableId: string | null | undefined): Table
   if (tid.startsWith("C")) return "ground";
   if (tid.startsWith("T")) return "rooftop";
   if (tid.startsWith("FD") || tid.startsWith("SMK")) return "first";
+  // 🆕 2026-08-02 (owner: "proxy tables must never be floorless") — catch the
+  // floor code ANYWHERE in a dash-separated id ("PROXY-GR", "Proxy-GR-2",
+  // "GR-PX1-B"…), not just as a strict prefix/suffix. Token match only — never
+  // substring — so names like "GRACE" can't false-match.
+  for (const tok of tid.split("-")) {
+    if (tok === "GR") return "ground";
+    if (tok === "RF" || tok === "RT") return "rooftop";
+    if (tok === "DN" || tok === "FD" || tok === "SM" || tok === "SMK") return "first";
+  }
   return null;
 }
 export function tableFloorForId(tableId: string | null | undefined): TabletFloor {
@@ -3758,7 +3767,15 @@ export async function transferRoundToTable(
    *  pointing at a different round if another tablet edited tabRounds between
    *  render and transaction (roundIdx alone is not a stable identity). */
   expected: { roundNum?: number; placedAt?: string },
-): Promise<{ kotRestamped: boolean; newRoundNum: number; destTableId: string }> {
+  /** 🆕 2026-08-02 — PARTIAL transfer: move only these item indexes (as the
+   *  captain saw them). Each index is verified against expectedItems (n/qty/p)
+   *  inside the txn — a mismatch means the round was edited under us → abort.
+   *  Omitted or covering ALL items → whole-round path (incl. KOT restamp).
+   *  Partial transfers NEVER restamp the KOT (the chit legitimately covers
+   *  items now billed on two tables); the KOT-vs-Bill tally nets them out
+   *  via the `partial:true` transferLog entries instead. */
+  selection?: { idxs: number[]; expectedItems: Array<{ n: string; qty: number; p: number }> },
+): Promise<{ kotRestamped: boolean; newRoundNum: number; destTableId: string; partial: boolean }> {
   if (sourceDocId === destDocId) throw new Error("Source and destination are the same table");
   const srcRef = doc(db, TABLE_RES_COL, sourceDocId);
   const dstRef = doc(db, TABLE_RES_COL, destDocId);
@@ -3766,6 +3783,7 @@ export async function transferRoundToTable(
   let srcTableId = "", dstTableId = "", oldRoundNum = 0, newRoundNum = 0;
   let dstBookingRef: string | null = null;
   let roundPlacedAtMs = 0;
+  let partial = false;
   await runTransaction(db, async (tx) => {
     const [srcSnap, dstSnap] = await Promise.all([tx.get(srcRef), tx.get(dstRef)]);
     if (!srcSnap.exists()) throw new Error("Source table not found");
@@ -3796,6 +3814,9 @@ export async function transferRoundToTable(
     }
     const round = srcRounds[effIdx];
     if (!round || !(round.items || []).length) throw new Error("Round not found (table may have just changed — reopen and retry)");
+    if ((round as { directPaid?: boolean }).directPaid) {
+      throw new Error("This round was already paid directly — it can't be transferred (the payment is attributed to this table).");
+    }
     roundIdx = effIdx;
     srcTableId = String(src.tableId || "");
     dstTableId = String(dst.tableId || "");
@@ -3804,20 +3825,48 @@ export async function transferRoundToTable(
     roundPlacedAtMs = round.placedAt ? Date.parse(round.placedAt) || 0 : 0;
     const dstRounds = Array.isArray(dst.tabRounds) ? [...(dst.tabRounds as HodTabRound[])] : [];
     newRoundNum = dstRounds.reduce((m, r) => Math.max(m, r.roundNum || 0), 0) + 1;
-    const value = (round.items || []).reduce((s, it) => s + (it.p || 0) * (it.qty || 0), 0);
+    const allItems = round.items || [];
+    // ── decide whole-round vs partial ──
+    let movedItems = allItems;
+    partial = false;
+    if (selection && selection.idxs.length === 0) throw new Error("No items selected to transfer.");
+    if (selection && selection.idxs.length > 0 && selection.idxs.length < allItems.length) {
+      // verify every selected index against what the captain saw (n/qty/p) —
+      // a mismatch means the round was edited on another tablet mid-flow
+      const uniq = [...new Set(selection.idxs)].sort((a, b) => a - b);
+      if (uniq.length !== selection.expectedItems.length) throw new Error("Item selection out of date — reopen the table and retry.");
+      uniq.forEach((itemIdx, i) => {
+        const have = allItems[itemIdx];
+        const want = selection.expectedItems[i];
+        if (!have || have.n !== want.n || (have.qty || 0) !== want.qty || (have.p || 0) !== want.p) {
+          throw new Error("This round just changed on another tablet — close and reopen it, then retry the transfer.");
+        }
+      });
+      movedItems = uniq.map((i) => allItems[i]);
+      partial = true;
+    }
+    const value = movedItems.reduce((s, it) => s + (it.p || 0) * (it.qty || 0), 0);
     const moved: HodTabRound & { transferredFrom?: unknown } = {
       ...round,
       roundNum: newRoundNum,
-      transferredFrom: { tableId: srcTableId, docId: sourceDocId, roundNum: oldRoundNum, at, by },
+      items: movedItems,
+      transferredFrom: { tableId: srcTableId, docId: sourceDocId, roundNum: oldRoundNum, at, by, ...(partial ? { partial: true } : {}) },
     };
-    srcRounds.splice(roundIdx, 1);
+    if (partial) {
+      const keep = allItems.filter((_, i) => !selection!.idxs.includes(i));
+      srcRounds[roundIdx] = { ...round, items: keep };
+    } else {
+      srcRounds.splice(roundIdx, 1);
+    }
     dstRounds.push(moved);
     const logEntry = {
       at, kind: "round-transfer", by,
       fromTableId: srcTableId, toTableId: dstTableId,
+      fromDocId: sourceDocId, toDocId: destDocId,
       fromRoundNum: oldRoundNum, toRoundNum: newRoundNum,
-      items: (round.items || []).map((it) => ({ n: it.n, qty: it.qty || 0, p: it.p || 0 })),
+      items: movedItems.map((it) => ({ n: it.n, qty: it.qty || 0, p: it.p || 0 })),
       value,
+      ...(partial ? { partial: true } : {}),
     };
     const srcLog = Array.isArray(src.transferLog) ? [...(src.transferLog as unknown[])] : [];
     const dstLog = Array.isArray(dst.transferLog) ? [...(dst.transferLog as unknown[])] : [];
@@ -3834,6 +3883,12 @@ export async function transferRoundToTable(
   // ambiguous (>1 match), we restamp NOTHING and report it — a cosmetic audit
   // mismatch beats corrupting another party's KOT history.
   let kotRestamped = false;
+  if (partial) {
+    // The printed chit now covers items billed on TWO tables — restamping it
+    // wholesale would corrupt the source's side. Leave the KOT where it is;
+    // computeTallyRow nets the split via the partial transferLog entries.
+    return { kotRestamped: false, newRoundNum, destTableId: dstTableId, partial };
+  }
   try {
     const snap = await getDocs(query(
       collection(db, "posKOTs"),
@@ -3868,7 +3923,7 @@ export async function transferRoundToTable(
   } catch (e) {
     console.warn("[transferRoundToTable] KOT restamp failed — transfer stands, audit will show a cosmetic mismatch", e);
   }
-  return { kotRestamped, newRoundNum, destTableId: dstTableId };
+  return { kotRestamped, newRoundNum, destTableId: dstTableId, partial };
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -4736,6 +4791,11 @@ export interface BillAuditRow {
   source: "wallet" | "table";
   docId: string;         // cover.id or tableReservation.id
   ref: string;           // human-friendly: cover.ref or tableId
+  /** 🆕 2026-08-02 — the PHYSICAL table the bill covers (posKOTs bill doc
+   *  tableId). For wallet/cover bills `ref` is the COVER ref, which never
+   *  matches the KOT's tableId — the Leakage tally must group by THIS when
+   *  present, else proxy-table bar rounds look "unbilled". */
+  tableId?: string;
   customerName: string;
   by: string;            // staffName who printed
   total: number;
@@ -4872,7 +4932,8 @@ export async function getRecentBillPrints(maxRows = 200): Promise<BillAuditRow[]
       const logTenders = Array.isArray(e.tenders) ? e.tenders : undefined;
       rows.push({
         at: e.at, source: "table", docId: d.id,
-        ref: (data.tableId || d.id).toUpperCase(), customerName: data.customerName || "",
+        ref: (data.tableId || d.id).toUpperCase(), tableId: String(data.tableId || "").toUpperCase(),
+        customerName: data.customerName || "",
         by: e.by, total: e.total, itemCount: e.itemCount ?? 0,
         isDuplicate: e.isDuplicate, billNumber: e.billNumber, invoiceNumber: invNum, printIndex: i + 1,
         items, subtotal: e.subtotal ?? 0, discount: e.discount ?? 0,
