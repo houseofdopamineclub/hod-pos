@@ -25,7 +25,9 @@ import {
   recallKDSItem,
   type HodKDSItem,
 } from "@/lib/firestore-hod";
-import { centeredAlert } from "@/lib/centered-ui";
+import { centeredAlert, centeredConfirm, centeredPinPrompt } from "@/lib/centered-ui";
+import { checkManagerPin } from "@/lib/manager-pin";
+import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp } from "@/lib/manager-otp";
 
 // 🆕 2026-07-02 (Khushi — BAR KDS) — the KDS screen now serves FOUR stations:
 // both kitchens AND both bars. A bar tablet opens this same screen and taps
@@ -433,6 +435,54 @@ export default function KitchenMode() {
     }
   };
 
+  // 🆕 2026-08-02 (owner) — the bar isn't actually using the BAR KDS screens
+  // yet, so drink rows pile up un-bumped for hours. CLEAR ALL (bar stations
+  // only) bumps every pending row on the station in one go — gated by the
+  // manager WhatsApp OTP (manager PIN as the silent network-fail fallback,
+  // same pattern as captain discounts). NO runner chits: this is backlog
+  // housekeeping, not "ready to serve".
+  const [clearingAll, setClearingAll] = useState(false);
+  const handleClearAllBar = async () => {
+    if (!currentStaff || clearingAll) return;
+    const pending = items.filter((it) => it.id && ((it.station || "main") as KdsStation) === station);
+    if (pending.length === 0) return;
+    const totalQty = pending.reduce((s, it) => s + (it.qty || 1), 0);
+    if (!(await centeredConfirm(
+      "CLEAR ALL — " + STATION_META[station].badge,
+      `Bump ALL ${totalQty} pending item(s) on this bar screen?\n\nNo runner chits will print — this only clears the backlog. Needs manager approval.`,
+      "Continue", "Cancel", true,
+    ))) return;
+    // Mint/reuse a manager OTP (WhatsApp). Fail-open to the manager PIN.
+    const otpCtx = { by: currentStaff.name, tableId: `BARKDS-${station}` };
+    const otp = await getManagerDiscountOtp(otpCtx);
+    const entered = await centeredPinPrompt(
+      otp.ok && otp.sentTo > 0
+        ? `CLEAR ALL ×${totalQty} on ${STATION_META[station].badge}\n\nEnter the 6-digit WhatsApp code sent to the manager (or the Manager PIN).`
+        : `CLEAR ALL ×${totalQty} on ${STATION_META[station].badge}\n\nEnter the Manager PIN.`,
+      true,
+      async (code: string) => {
+        const c = (code || "").trim();
+        if (!c) return false;
+        if (otp.ok && otp.otpId && c.length === 6 && (await verifyManagerDiscountOtp(otp.otpId, c))) {
+          clearManagerDiscountOtp(otpCtx);
+          return true;
+        }
+        return checkManagerPin(c);
+      },
+    );
+    if (entered === null) return; // cancelled
+    setClearingAll(true);
+    try {
+      const ids = pending.map((it) => it.id!) as string[];
+      const res = await bumpKDSGroup(ids, `${currentStaff.name} · CLEAR ALL`);
+      if (res.fail > 0) {
+        await centeredAlert("PARTIAL CLEAR", `⚠ CLEARED ${res.ok}, FAILED ${res.fail}. Tap CLEAR ALL again for the rest.`, "error", true);
+      }
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
   // Not logged in → show PIN prompt. Logged in but wrong role → access screen.
   if (!currentStaff) return <KitchenLogin />;
   // 🆕 2026-07-02 (BAR KDS) — bartenders can open the KDS too (they run the
@@ -491,6 +541,20 @@ export default function KitchenMode() {
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          {/* 🆕 2026-08-02 (owner) — bar screens aren't in live use yet; CLEAR
+              ALL empties the pending backlog (manager OTP/PIN gated). Bar
+              stations only, and only when something is pending. */}
+          {(station === "gf_bar" || station === "ff_bar") &&
+            items.some((it) => ((it.station || "main") as KdsStation) === station) && (
+            <button onClick={() => void handleClearAllBar()} disabled={clearingAll}
+              style={{
+                background: clearingAll ? "#6B6B6B" : "#DC341E", color: "#fff",
+                border: "2px solid #000", borderRadius: 8, padding: "12px 16px",
+                fontWeight: 900, fontSize: 13, letterSpacing: 0.5, cursor: clearingAll ? "default" : "pointer", whiteSpace: "nowrap",
+              }}>
+              {clearingAll ? "CLEARING…" : "🔐 CLEAR ALL"}
+            </button>
+          )}
           {/* 🆕 2026-07-02 — station switch: both kitchens + both bars. Big
               chunky chips (shared tablet). Selection is view-only: bumping
               stays per-row. Choice persists per tablet. */}

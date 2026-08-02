@@ -126,7 +126,12 @@ const MODE_COLORS: Record<string, string> = {
   "Other / unallocated": "#9CA3AF",
 };
 
-export default function SalesTab() {
+// 🆕 2026-08-02 (owner) — `ownerView`: read-only owners' viewer mode used by
+// the standalone /venue-sales page (no staff login). Locks the page to the
+// VENUE SALES sub-tab, hides ALL download buttons (CSV / per-ticket /
+// item-wise — owner wants a view-only screen), and silently re-loads the
+// range every 3 minutes so tonight's numbers stay live without any tapping.
+export default function SalesTab({ ownerView = false }: { ownerView?: boolean } = {}) {
   const today = useMemo(() => getOperationalNightStr(), []);
   const MENU_ITEMS = useEffectiveMenu();
   const foodNames = useMemo(
@@ -232,6 +237,19 @@ export default function SalesTab() {
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 🆕 2026-08-02 (owner) — ownerView live refresh: re-run the SAME load()
+  // every 3 min, but only while the loaded range touches tonight (past ranges
+  // never change; nightly cache makes tonight's re-load the only real cost).
+  const liveTickRef = useRef<{ load: () => Promise<void>; endsToday: boolean }>({ load, endsToday: false });
+  liveTickRef.current = { load, endsToday: !!loadedBounds && loadedBounds.e >= today };
+  useEffect(() => {
+    if (!ownerView) return;
+    const id = setInterval(() => {
+      if (liveTickRef.current.endsToday) void liveTickRef.current.load();
+    }, 180_000);
+    return () => clearInterval(id);
+  }, [ownerView]);
 
   // ── CSV (multi-section, BOM so Excel opens it cleanly) ──
   const downloadCsv = () => {
@@ -851,7 +869,7 @@ export default function SalesTab() {
       {/* 🆕 2026-06-30 (Khushi) — REPORT SUB-TABS. Venue Sales (existing) + the
           three per-mode reports (Door / Bar / Captain) consolidated here. Only the
           active sub-tab mounts, so its Firestore subscriptions run on demand. */}
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
+      {!ownerView && <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
         {([["venue", "💰 VENUE SALES"], ["nc", "🎟️ NC"], ["door", "🚪 DOOR REPORTS"], ["bar", "🍸 BAR REPORTS"], ["captain", "🪩 CAPTAIN REPORTS"]] as const).map(([k, lbl]) => (
           <button key={k} onClick={() => setSubTab(k)}
             style={{
@@ -862,7 +880,7 @@ export default function SalesTab() {
             {lbl}
           </button>
         ))}
-      </div>
+      </div>}
 
       {subTab === "nc" && (
         <NcDashboard start={loadedBounds?.s || start} end={loadedBounds?.e || end} t={t} loaded={!!result && !!loadedBounds} loading={loading} onLoad={load} loadedRange={loadedRange} dateControls={dateControls} />
@@ -1155,7 +1173,7 @@ export default function SalesTab() {
             </div>
           ) : null}
 
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          {!ownerView && <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
             <button onClick={downloadCsv}
               style={{ padding: "11px 22px", borderRadius: 8, background: C.ink, border: `2px solid ${C.ink}`, color: "#fff", fontSize: 13, fontWeight: 900, letterSpacing: 0.6, cursor: "pointer" }}>
               ⬇ DOWNLOAD CSV (Excel)
@@ -1164,12 +1182,13 @@ export default function SalesTab() {
               style={{ padding: "11px 22px", borderRadius: 8, background: ticketBusy ? C.grey : C.accent, border: `2px solid ${C.ink}`, color: "#fff", fontSize: 13, fontWeight: 900, letterSpacing: 0.6, cursor: ticketBusy ? "wait" : "pointer", boxShadow: SHADOW_SM }}>
               {ticketBusy ? "BUILDING…" : "🧾 SALES REPORT (per-ticket)"}
             </button>
-          </div>
+          </div>}
 
           {/* 🆕 2026-07-03 (Khushi) — ITEM-WISE REPORT download (Digitory MenuItem
               Report format). Pick a category chip, then download for the selected
-              date range above (Today / This Month / Last Month / Custom). */}
-          <div style={{ marginTop: 14, padding: 16, borderRadius: 14, border: `2px solid ${C.ink}`, background: C.card, boxShadow: SHADOW_SM }}>
+              date range above (Today / This Month / Last Month / Custom).
+              2026-08-02 — hidden in ownerView (view-only, no downloads). */}
+          {!ownerView && <div style={{ marginTop: 14, padding: 16, borderRadius: 14, border: `2px solid ${C.ink}`, background: C.card, boxShadow: SHADOW_SM }}>
             <div style={{ fontSize: 12, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey, marginBottom: 10 }}>
               📊 Item-wise Report <span style={{ fontWeight: 700, textTransform: "none", letterSpacing: 0 }}>— per-item quantity &amp; sales for the dates above</span>
             </div>
@@ -1185,7 +1204,7 @@ export default function SalesTab() {
                 {itemBusy ? "BUILDING…" : "⬇ DOWNLOAD ITEM-WISE"}
               </button>
             </div>
-          </div>
+          </div>}
         </>
       ) : null}
 

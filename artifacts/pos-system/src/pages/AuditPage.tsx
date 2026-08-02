@@ -159,6 +159,13 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   // Bar-counter NC tabs punch KOTs under the literal table id "NC" — cover
   // them with the ledger's per-night item value. Key = night → ₹ (item value).
   const [ncLedgerCover, setNcLedgerCover] = useState<Map<string, number>>(new Map());
+  // 🆕 2026-08-02 (owner: "printed bills are OPTIONAL — the settle is the
+  // record") — per `${tableId}|${night}`, SUM of the pre-discount ITEM value
+  // (p×qty over tabRounds) of every SETTLED reservation doc (live + archived).
+  // This is what the customer was actually charged against; a failed/skipped
+  // settle-receipt print is NOT leakage. Summed (not max'd) because a reused
+  // table has one settled doc per party.
+  const [settleCoverage, setSettleCoverage] = useState<Map<string, number>>(new Map());
 
   const load = async () => {
     setLoading(true); setError("");
@@ -619,7 +626,15 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       const adj = transferAdj.get(key);
       let cumSum = 0;
       g.cumByParty.forEach((v) => { cumSum += v; });
-      let remaining = g.kotVal + (adj?.in || 0) - g.voidVal - (adj?.out || 0) - cumSum - g.roundSum;
+      // 🆕 2026-08-02 (owner) — the SETTLE is the authoritative record; printed
+      // bills are optional (customer copies). Coverage = the BETTER of the two
+      // proofs (max, not sum — both describe the same items): what was on the
+      // settled reservation doc(s) vs the largest cumulative bill per party.
+      // A settled table whose receipt print failed is now fully covered.
+      const settleVal = settleCoverage.get(key) || 0;
+      const covered = Math.max(cumSum, settleVal);
+      const settleIsProof = settleVal >= cumSum && settleVal > 0;
+      let remaining = g.kotVal + (adj?.in || 0) - g.voidVal - (adj?.out || 0) - covered - g.roundSum;
       if (tableId === "NC" && remaining > 1) {
         const avail = ncCoverLeft.get(night) || 0;
         const use = Math.min(avail, remaining);
@@ -643,7 +658,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         const pb = g.partyBills.get(party) || g.partyBills.get("");
         const hasAnyBill = !!pb || g.roundInvs.size > 0;
         let reason: string;
-        if (!hasAnyBill) {
+        if (settleIsProof) {
+          // The settle record itself is the coverage here, and it's SHORT:
+          // items were punched + served but never made it into the charge.
+          reason = "Table was settled and released, but this round's items are missing from what was charged — no matching void logged";
+        } else if (!hasAnyBill) {
           reason = "No bill was printed for this table all night — orders served but never billed";
         } else if (!pb) {
           reason = "Only per-round bar bills printed here — this round has no bill of its own";
@@ -665,7 +684,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       }
     });
     return rows.sort((a, b) => (a.at < b.at ? 1 : -1));
-  }, [baseEvents, openTableKeys, ncSettledKeys, ncLedgerCover, transferAdj]);
+  }, [baseEvents, openTableKeys, ncSettledKeys, ncLedgerCover, transferAdj, settleCoverage]);
   const leakTotal = leakRows.reduce((s2, r) => s2 + r.leakAmount, 0);
   // 🆕 2026-08-02 (owner) — STILL-RUNNING tables are mid-service, not leakage:
   // keep them out of the LIST entirely (the amber counter box still shows the
@@ -688,6 +707,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       try {
         const keys = new Set<string>();
         const ncKeys = new Set<string>();
+        const settleCov = new Map<string, number>();
+        // Release mirrors the live doc into tableHistory before deleting it —
+        // a read racing that window could see the SAME settled doc in both
+        // collections. Dedupe by doc id so its item value is credited once.
+        const settleCovSeen = new Set<string>();
         // Partial-transfer netting — the same log entry lives on BOTH the
         // source and destination docs, so dedupe by a stable signature before
         // crediting either side.
@@ -728,10 +752,28 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
               // due) rides movedToBillDue. Its exit lives on the NC ledger —
               // logged, NOT leakage.
               if (t.movedToBillDue === true) { ncKeys.add(key); return; }
-              if (colName === "tableHistory") return; // archived = not running
-              if (t.paid === true || t.isGroupHold === true) return;
               const st = String(t.status || "");
               if (st === "voided" || st === "cancelled") return;
+              if (t.isGroupHold === true) return;
+              // 🆕 2026-08-02 (owner) — the SETTLE is the authoritative record
+              // (printed bills are optional). Credit the doc's pre-discount
+              // item value as coverage for every settled doc, live OR archived.
+              // Discounts/waivers were manager-gated + logged at settle, so the
+              // punched-vs-charged comparison stays at raw item value.
+              if (t.paid === true && !settleCovSeen.has(d.id)) {
+                settleCovSeen.add(d.id);
+                const rounds = Array.isArray(t.tabRounds) ? (t.tabRounds as Array<Record<string, unknown>>) : [];
+                let v = 0;
+                for (const rd of rounds) {
+                  const its = Array.isArray(rd?.items) ? (rd.items as Array<{ p?: number; qty?: number }>) : [];
+                  for (const it of its) v += (it?.p || 0) * (it?.qty || 0);
+                }
+                if (v > 0) settleCov.set(key, (settleCov.get(key) || 0) + v);
+              }
+              if (colName === "tableHistory") return; // archived = released, judge it
+              // 🆕 2026-08-02 (owner) — leakage rows only appear for tables that
+              // are SETTLED AND RELEASED. Any doc still live (unpaid mid-service
+              // OR settled-awaiting-release) stays amber "still running".
               keys.add(key);
             });
           }
@@ -752,7 +794,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             bump(nc.operationalNight, itemVal(nc.items));
           }
         }
-        if (!cancelled) { setOpenTableKeys(keys); setNcSettledKeys(ncKeys); setNcLedgerCover(cover); setTransferAdj(adj); }
+        if (!cancelled) { setOpenTableKeys(keys); setNcSettledKeys(ncKeys); setNcLedgerCover(cover); setTransferAdj(adj); setSettleCoverage(settleCov); }
       } catch { /* leave keys empty — rows show red, honest worst-case */ }
     })();
     return () => { cancelled = true; };

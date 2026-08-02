@@ -225,6 +225,10 @@ async function loadAll(night: string): Promise<AllData> {
     snap.forEach((d) => {
       const it = { id: d.id, ...(d.data() as Record<string, unknown>) } as unknown as HodKDSItem;
       if (it.status === "voided") return;
+      // 🆕 2026-08-02 (owner) — the venue is NOT using the bar KDS screens yet,
+      // so drink rows sit un-bumped for hours and drown this list. KITCHEN
+      // (food) items only until the bar screens go live.
+      if ((it.itemType || "food") === "drink") return;
       const fired = tsMs(it.firedAt);
       if (!fired) return;
       const bumped = it.status === "ready" || it.status === "picked_up";
@@ -401,8 +405,8 @@ export default function ErrorNotificationsPage() {
         ))}
       </Section>
 
-      <Section icon="⏱" title="Delayed kitchen/bar items (punch → bump over 15 min)" count={data.delay.length} tone="amber"
-        note="Time from PRINT KOT to the chef pressing BUMP on the kitchen/bar screen. Orange = 15–20 min, red = over 20 min or never bumped. Items that never reach a screen (bartender's own drink punches) cannot be timed.">
+      <Section icon="⏱" title="Delayed kitchen items (punch → bump over 15 min)" count={data.delay.length} tone="amber"
+        note="Time from PRINT KOT to the chef pressing BUMP on the kitchen screen. Orange = 15–20 min, red = over 20 min or never bumped. Drinks are excluded — the bar KDS screens aren't in use yet.">
         {data.delay.map((r, i) => (
           <Card key={i} tone={r.severity === "red" ? "red" : "amber"}>
             <span>{fmtT(r.at)}</span>
