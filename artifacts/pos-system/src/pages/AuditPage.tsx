@@ -143,6 +143,11 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
   // owner / bill-due). Their exit is a billDue ledger row, not a bill print,
   // so the Leakage tally must treat them as fully covered. Key = tableId|night.
   const [ncSettledKeys, setNcSettledKeys] = useState<Set<string>>(new Set());
+  // 🆕 2026-08-02 — PARTIAL item transfers split one printed KOT across two
+  // tables (the chit is NOT restamped). Net them per `${tableId}|${night}`:
+  // `out` = value sent away (source KOT has it, source bill doesn't — legit),
+  // `in`  = value received (dest bill has it, KOT lives on the source table).
+  const [transferAdj, setTransferAdj] = useState<Map<string, { out: number; in: number }>>(new Map());
   // Bar-counter NC tabs punch KOTs under the literal table id "NC" — cover
   // them with the ledger's per-night item value. Key = night → ₹ (item value).
   const [ncLedgerCover, setNcLedgerCover] = useState<Map<string, number>>(new Map());
@@ -559,7 +564,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // NC-family settles (comp / ladies / owner / bill due) are LOGGED exits
       // on the NC ledger — never leakage.
       if (ncSettledKeys.has(key)) return;
-      let remaining = g.kotVal - g.voidVal - g.cumMax - g.roundSum;
+      const adj = transferAdj.get(key);
+      let remaining = g.kotVal + (adj?.in || 0) - g.voidVal - (adj?.out || 0) - g.cumMax - g.roundSum;
       if (tableId === "NC" && remaining > 1) {
         const avail = ncCoverLeft.get(night) || 0;
         const use = Math.min(avail, remaining);
@@ -588,7 +594,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       }
     });
     return rows.sort((a, b) => (a.at < b.at ? 1 : -1));
-  }, [baseEvents, openTableKeys, ncSettledKeys, ncLedgerCover]);
+  }, [baseEvents, openTableKeys, ncSettledKeys, ncLedgerCover, transferAdj]);
   const leakTotal = leakRows.reduce((s2, r) => s2 + r.leakAmount, 0);
   const leakFiltered = useMemo(() =>
     leakRows.filter((r) => !q ||
@@ -608,6 +614,17 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       try {
         const keys = new Set<string>();
         const ncKeys = new Set<string>();
+        // Partial-transfer netting — the same log entry lives on BOTH the
+        // source and destination docs, so dedupe by a stable signature before
+        // crediting either side.
+        const seenTransfers = new Set<string>();
+        const adj = new Map<string, { out: number; in: number }>();
+        const bumpAdj = (key: string, field: "out" | "in", v: number) => {
+          if (!key || v <= 0) return;
+          const a = adj.get(key) || { out: 0, in: 0 };
+          a[field] += v;
+          adj.set(key, a);
+        };
         const list = Array.from(nights);
         // Released/settled docs are ARCHIVED to tableHistory — read BOTH, else
         // an NC-settled table that was released still shows as red leakage.
@@ -617,6 +634,22 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             snap.forEach((d) => {
               const t = d.data() as Record<string, unknown>;
               const key = `${String(t.tableId || "").trim().toUpperCase()}|${String(t.date || "")}`;
+              // 🆕 2026-08-02 — collect PARTIAL round-transfer entries (the
+              // printed chit stays on the source table; net the moved value
+              // out of the source and into the destination).
+              const tLog = Array.isArray(t.transferLog) ? (t.transferLog as Array<Record<string, unknown>>) : [];
+              for (const tr of tLog) {
+                if (!tr || tr.kind !== "round-transfer" || tr.partial !== true) continue;
+                const sig = `${tr.at}|${tr.fromDocId}|${tr.toDocId}|${tr.fromRoundNum}|${tr.toRoundNum}|${tr.value}`;
+                if (seenTransfers.has(sig)) continue;
+                seenTransfers.add(sig);
+                const val = typeof tr.value === "number" ? tr.value : 0;
+                // Night from the transfer's own timestamp — the same entry is
+                // read from both docs, so a doc-date mismatch can't mis-key it.
+                const night = tr.at ? nightKeyOf(String(tr.at)) : String(t.date || "");
+                bumpAdj(`${String(tr.fromTableId || "").trim().toUpperCase()}|${night}`, "out", val);
+                bumpAdj(`${String(tr.toTableId || "").trim().toUpperCase()}|${night}`, "in", val);
+              }
               // 🆕 2026-08-02 — NC-family settle (comp / ladies / owner / bill
               // due) rides movedToBillDue. Its exit lives on the NC ledger —
               // logged, NOT leakage.
@@ -645,7 +678,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             bump(nc.operationalNight, itemVal(nc.items));
           }
         }
-        if (!cancelled) { setOpenTableKeys(keys); setNcSettledKeys(ncKeys); setNcLedgerCover(cover); }
+        if (!cancelled) { setOpenTableKeys(keys); setNcSettledKeys(ncKeys); setNcLedgerCover(cover); setTransferAdj(adj); }
       } catch { /* leave keys empty — rows show red, honest worst-case */ }
     })();
     return () => { cancelled = true; };
@@ -756,7 +789,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     voidBills: baseEvents.filter(isVoidBills).length + extraPast.filter(isVoidBills).length,
     duplicates: baseEvents.filter(isDupBill).length + extraPast.filter(isDupBill).length,
     sc: baseEvents.filter(isScEvent).length,
-    leakage: leakRows.length,
+    // Badge counts only RED rows — still-running tables are mid-service, not
+    // leakage, and inflating the number just alarms the owner.
+    leakage: leakRows.filter((r) => !r.running).length,
   };
   const nightLabel = new Date(nightStart).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short" });
 
@@ -1330,7 +1365,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
               </div>
               <div style={{ fontSize: 15, fontWeight: 900, fontFamily: "monospace" }}>
                 {filter === "leakage"
-                  ? `${leakRows.length} · ₹${Math.round(leakTotal).toLocaleString("en-IN")}`
+                  ? `${leakRows.filter((r) => !r.running).length} · ₹${Math.round(leakRows.filter((r) => !r.running).reduce((s2, r) => s2 + r.leakAmount, 0)).toLocaleString("en-IN")}`
                   : `${summary.count} · ₹${Math.round(summary.amount).toLocaleString("en-IN")}`}
               </div>
             </div>
