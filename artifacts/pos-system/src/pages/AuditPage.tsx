@@ -83,6 +83,10 @@ interface LeakRow {
   roundNum: number; billNumber: string; leakAmount: number;
   /** Table doc still open & unpaid → amber "STILL RUNNING", not red leakage. */
   running: boolean;
+  /** 🆕 2026-08-02 (owner) — plain-language DIAGNOSIS of the leak: was the
+   *  round punched after the last bill, was there no bill at all, or does a
+   *  bill exist but come up short (items dropped/edited after punching)? */
+  reason: string;
 }
 
 /** Everything about one audit row that should be searchable: ref, table,
@@ -525,6 +529,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // (stamped on posKOTs bill docs); legacy bills without one share the
       // "" bucket, which keeps the old max-only behavior (never over-credits).
       cumByParty: Map<string, number>;
+      // 🆕 per-party bill facts for the DIAGNOSIS label: when did this party's
+      // LAST cumulative bill print, and which invoice serial was it?
+      partyBills: Map<string, { lastAt: string; billNo: string }>;
       billNo: string; kots: Array<Extract<AuditEvent, { kind: "kot" }>>;
       roundInvs: Set<string>;
     }
@@ -536,7 +543,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       `${(idOrRef || "").trim().toUpperCase()}|${nightKeyOf(atIso)}`;
     const grp = (key: string): Grp => {
       let g = groups.get(key);
-      if (!g) { g = { kotVal: 0, voidVal: 0, cumByParty: new Map(), roundSum: 0, billNo: "", kots: [], roundInvs: new Set() }; groups.set(key, g); }
+      if (!g) { g = { kotVal: 0, voidVal: 0, cumByParty: new Map(), partyBills: new Map(), roundSum: 0, billNo: "", kots: [], roundInvs: new Set() }; groups.set(key, g); }
       return g;
     };
     const itemsVal = (items: HodOrderItem[] | undefined) =>
@@ -593,6 +600,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             }
           }
           g.cumByParty.set(party, Math.max(g.cumByParty.get(party) || 0, v));
+          const pb = g.partyBills.get(party) || { lastAt: "", billNo: "" };
+          if (ev.at >= pb.lastAt) { pb.lastAt = ev.at; if (inv) pb.billNo = inv; }
+          g.partyBills.set(party, pb);
         }
         if (inv) g.billNo = inv; // keep latest bill number seen
       }
@@ -627,22 +637,42 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         if (kv <= 0) continue;
         const take = Math.min(kv, remaining);
         remaining -= take;
+        // ── DIAGNOSIS — why is this round's money missing? Compare the round
+        // against ITS party's last cumulative bill print.
+        const party = k.reservationId || "";
+        const pb = g.partyBills.get(party) || g.partyBills.get("");
+        const hasAnyBill = !!pb || g.roundInvs.size > 0;
+        let reason: string;
+        if (!hasAnyBill) {
+          reason = "No bill was printed for this table all night — orders served but never billed";
+        } else if (!pb) {
+          reason = "Only per-round bar bills printed here — this round has no bill of its own";
+        } else if (k.at > pb.lastAt) {
+          reason = `Punched AFTER the last bill print${pb.billNo ? ` (${pb.billNo})` : ""} — this round never made it onto a bill`;
+        } else if (take < kv - 1) {
+          reason = `Bill${pb.billNo ? ` ${pb.billNo}` : ""} covers part of this round — some items were dropped or edited off the bill`;
+        } else {
+          reason = `Bill${pb.billNo ? ` ${pb.billNo}` : ""} printed after this round but its total is short — items dropped/edited between punch and print`;
+        }
         rows.push({
           at: k.at, tableId, night,
           floor: tableFloorForIdOrNull(tableId) || "",
           captain: k.staff || "", punchedBy: k.punchedBy || k.staff || "",
           customerName: k.customerName || "", roundNum: k.roundNum,
-          billNumber: g.billNo || "NO BILL",
-          leakAmount: Math.round(take), running,
+          billNumber: pb?.billNo || g.billNo || "NO BILL",
+          leakAmount: Math.round(take), running, reason,
         });
       }
     });
     return rows.sort((a, b) => (a.at < b.at ? 1 : -1));
   }, [baseEvents, openTableKeys, ncSettledKeys, ncLedgerCover, transferAdj]);
   const leakTotal = leakRows.reduce((s2, r) => s2 + r.leakAmount, 0);
+  // 🆕 2026-08-02 (owner) — STILL-RUNNING tables are mid-service, not leakage:
+  // keep them out of the LIST entirely (the amber counter box still shows the
+  // total so nothing is hidden).
   const leakFiltered = useMemo(() =>
-    leakRows.filter((r) => !q ||
-      `${r.tableId} ${r.captain} ${r.punchedBy} ${r.customerName} ${r.billNumber} ${r.floor}`.toLowerCase().includes(q)),
+    leakRows.filter((r) => !r.running).filter((r) => !q ||
+      `${r.tableId} ${r.captain} ${r.punchedBy} ${r.customerName} ${r.billNumber} ${r.floor} ${r.reason}`.toLowerCase().includes(q)),
     [leakRows, q]);
 
   // Fetch which table docs are still OPEN (unpaid) for the nights in the
@@ -1494,6 +1524,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
                   <span>🧾 Bill: {r.billNumber === "NO BILL" ? <b style={{ color: "#B91C1C" }}>NO BILL</b> : r.billNumber}</span>
                   {r.customerName && <span>🙋 {r.customerName}</span>}
                   <span>🌙 Night {r.night}</span>
+                </div>
+                {/* 🆕 2026-08-02 (owner) — WHAT KIND of leak this is, in plain words. */}
+                <div style={{ marginTop: 6, fontSize: 12, fontWeight: 800, color: "#7F1D1D", background: "#FEE2E2", border: "1px solid #FCA5A5", padding: "4px 8px", display: "inline-block" }}>
+                  🔎 {r.reason}
                 </div>
               </div>
             ))}
