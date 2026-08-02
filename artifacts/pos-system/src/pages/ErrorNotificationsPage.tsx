@@ -1,0 +1,452 @@
+// ⚠️ ERROR NOTIFICATIONS — Boss Mode tab (2026-08-02, owner spec)
+// One place for everything that needs a manager's eye tonight:
+//   1. In-house discounts applied by captains (tables + bar cash & carry)
+//   2. Service-charge toggled off (mirror of Audit → SC)
+//   3. Bill reprints / duplicates (with reason + approver)
+//   4. Bill voids (mirror of Audit → voids)
+//   5. Unsettled tables past 3:00 AM
+//   6. Delayed kitchen/bar items (KOT punch → chef bump > 15 min)
+//   7. KOTs that never printed on paper (printer stuck/failed)
+//   8. Table-to-table transfers
+// One-shot SERVER reads on open + manual refresh — NO listeners (read-cost
+// rule: this is a boss-review surface, not a live board). Money reads use
+// getDocsFromServer — the offline cache can silently return partial sets.
+import { useEffect, useMemo, useState } from "react";
+import { collection, query, where, getDocsFromServer, limit } from "firebase/firestore";
+import { db } from "@/lib/firebase";
+import {
+  getRecentKotPrints, getBillKotPrintsByRange,
+  computeHodBreakdownAdjusted, tableFloorForIdOrNull,
+  type HodKDSItem,
+} from "@/lib/firestore-hod";
+import { getOperationalNightStr } from "@/lib/utils-pos";
+
+const SHADOW = "3px 3px 0px #000";
+const fmtT = (iso: string | number) =>
+  new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true });
+
+// ── row models ──────────────────────────────────────────────────────────────
+interface DiscRow { at: string; where: "TABLE" | "BAR"; tableId: string; captain: string; pct: number; before: number; amount: number; reason: string; approvedBy: string; customer: string; billNo: string }
+interface ScRow { at: string; tableId: string; by: string; kind: string; valueBefore: number; valueAfter: number; tabTotal: number; reason: string; customer: string; toggleOnly: boolean }
+interface DupRow { at: string; billNumber: string; tableId: string; staff: string; total: number; reason: string; approvedBy: string; customer: string }
+interface VoidRow { at: string; tableId: string; by: string; roundNum: number; items: Array<{ n: string; qty: number }>; valueLost: number; reason: string; voidKind: string; customer: string; captain: string }
+interface OpenRow { tableId: string; floor: string; customer: string; captain: string; amount: number; openedAt: string; past3am: boolean }
+interface DelayRow { at: number; item: string; qty: number; table: string; staff: string; mins: number; bumped: boolean; bumpedBy: string; severity: "orange" | "red" }
+interface UnprintedRow { at: string; tableId: string; staff: string; roundNum: number; dest: string; status: string; attempts: number; lastError: string }
+interface XferRow { at: string; by: string; from: string; to: string; roundNum: number; value: number; partial: boolean }
+
+interface AllData {
+  disc: DiscRow[]; sc: ScRow[]; dup: DupRow[]; voids: VoidRow[];
+  open: OpenRow[]; delay: DelayRow[]; unprinted: UnprintedRow[]; xfer: XferRow[];
+}
+const EMPTY: AllData = { disc: [], sc: [], dup: [], voids: [], open: [], delay: [], unprinted: [], xfer: [] };
+
+// Night start = the night string's date at 12:00 PM IST (same window as Audit/GST).
+function nightStartMs(night: string): number {
+  return new Date(`${night}T12:00:00+05:30`).getTime();
+}
+// 3:00 AM cutoff = night date + 1 day, 03:00 IST.
+function threeAmMs(night: string): number {
+  return new Date(`${night}T03:00:00+05:30`).getTime() + 24 * 3600_000;
+}
+const tsMs = (v: unknown): number => {
+  const t = v as { toMillis?: () => number } | string | null | undefined;
+  if (t && typeof t === "object" && t.toMillis) return t.toMillis();
+  if (typeof t === "string") return new Date(t).getTime();
+  return 0;
+};
+
+async function loadAll(night: string): Promise<AllData> {
+  const out: AllData = { disc: [], sc: [], dup: [], voids: [], open: [], delay: [], unprinted: [], xfer: [] };
+  const nowMs = Date.now();
+  const startMs = nightStartMs(night);
+
+  // ── reservations (live + archived) — discounts, SC, voids, transfers, open tables
+  const resDocs: Array<{ live: boolean; data: Record<string, unknown> }> = [];
+  for (const col of ["tableReservations", "tableHistory"]) {
+    try {
+      const snap = await getDocsFromServer(query(collection(db, col), where("date", "==", night)));
+      snap.forEach((d) => resDocs.push({ live: col === "tableReservations", data: d.data() as Record<string, unknown> }));
+    } catch (e) { console.warn("[errornotif] res load", col, e); }
+  }
+  const seenXfer = new Set<string>();
+  for (const { live, data: r } of resDocs) {
+    const tableId = String(r.tableId || "");
+    const customer = String(r.customerName || "");
+    const captain = String(r.captainName || "");
+    const ovLog = Array.isArray(r.discountOverrideLog) ? (r.discountOverrideLog as Array<Record<string, unknown>>) : [];
+
+    // 1. IN-HOUSE table discount (aggregator platform discounts are excluded —
+    //    those are a business deal, not a captain favour).
+    const agg = String(r.aggregator || "inhouse").toLowerCase();
+    const discAmt = Number(r.discountAmount) || 0;
+    const discPct = Number(r.discountPercent) || 0;
+    if ((agg === "" || agg === "inhouse") && (discAmt > 0 || discPct > 0)) {
+      // reason/approver: the LAST manager-PIN discount approval on this tab.
+      const appr = [...ovLog].reverse().find((e) => e.kind === "high-discount" || e.kind === "walkin-discount");
+      const paid = Number(r.amountPaid) || 0;
+      const before = paid > 0 ? paid + discAmt : Number(r.tabTotal) || 0;
+      const amount = discAmt > 0 ? discAmt : Math.round(before * discPct / 100);
+      if (amount > 0) out.disc.push({
+        at: String(r.paidAt || r.bookedAt || ""), where: "TABLE", tableId, captain,
+        pct: discPct || (before > 0 ? Math.round(amount / before * 100) : 0),
+        before: Math.round(before + (discAmt > 0 && paid > 0 ? 0 : 0)), amount: Math.round(amount),
+        reason: String(appr?.reason || ""), approvedBy: String(appr?.by || ""), customer,
+        billNo: String((r as Record<string, unknown>).invoiceNumber || ""),
+      });
+    }
+
+    // 2. SC toggles/waivers (same rows as Audit → Service Charges).
+    for (const e of ovLog) {
+      const kind = String(e.kind || "");
+      if (!kind.startsWith("sc")) continue;
+      out.sc.push({
+        at: String(e.at || ""), tableId, by: String(e.by || ""), kind,
+        valueBefore: Number(e.valueBefore) || 0, valueAfter: Number(e.valueAfter) || 0,
+        tabTotal: Number(e.tabTotal) || 0, reason: String(e.reason || ""), customer,
+        toggleOnly: kind.startsWith("sc-toggle") || kind === "sc-reduce" || kind === "sc-restore",
+      });
+    }
+
+    // 4. voids
+    const vLog = Array.isArray(r.voidLog) ? (r.voidLog as Array<Record<string, unknown>>) : [];
+    for (const v of vLog) {
+      out.voids.push({
+        at: String(v.at || ""), tableId, by: String(v.by || ""), roundNum: Number(v.roundNum) || 0,
+        items: (Array.isArray(v.voided) ? (v.voided as Array<Record<string, unknown>>) : []).map((it) => ({ n: String(it.n || ""), qty: Number(it.qty) || 0 })),
+        valueLost: Number(v.valueLost) || 0, reason: String(v.reason || v.notes || ""),
+        voidKind: String(v.voidKind || "items-void"), customer, captain,
+      });
+    }
+
+    // 5. unsettled tables (live docs only — archived means released/settled)
+    if (live) {
+      const paidStatus = String(r.paymentStatus || "").toLowerCase();
+      const tabTotal = Number(r.tabTotal) || 0;
+      if (paidStatus !== "paid" && tabTotal > 0) {
+        out.open.push({
+          tableId, floor: String(r.floorLabel || tableFloorForIdOrNull(tableId) || ""),
+          customer, captain, amount: Math.round(tabTotal),
+          openedAt: String(r.actualArrivalTime || r.bookedAt || ""),
+          past3am: nowMs >= threeAmMs(night),
+        });
+      }
+    }
+
+    // 8. transfers — the SAME entry lives on both source & destination docs; dedupe.
+    const tLog = Array.isArray(r.transferLog) ? (r.transferLog as Array<Record<string, unknown>>) : [];
+    for (const t of tLog) {
+      const sig = `${t.at}|${t.fromDocId}|${t.toDocId}|${t.fromRoundNum}|${t.toRoundNum}|${t.value}`;
+      if (seenXfer.has(sig)) continue;
+      seenXfer.add(sig);
+      out.xfer.push({
+        at: String(t.at || ""), by: String(t.by || ""),
+        from: String(t.fromTableId || ""), to: String(t.toTableId || ""),
+        roundNum: Number(t.fromRoundNum) || 0, value: Math.round(Number(t.value) || 0),
+        partial: !!t.partial,
+      });
+    }
+  }
+
+  // ── covers — BAR cash & carry discounts (print-log first, pct fallback second)
+  try {
+    const snap = await getDocsFromServer(query(collection(db, "covers"), where("date", "==", night), limit(1500)));
+    snap.forEach((d) => {
+      const c = d.data() as Record<string, unknown>;
+      if (c.isTableBooking) return; // table discounts already counted above
+      const log = Array.isArray(c.walletBillPrintLog) ? (c.walletBillPrintLog as Array<Record<string, unknown>>) : [];
+      let captured = false;
+      for (const b of log) {
+        const disc = Number(b.discount) || 0;
+        if (disc <= 0 || b.isDuplicate) continue;
+        captured = true;
+        const sub = Number(b.subtotal) || 0;
+        out.disc.push({
+          at: String(b.at || ""), where: "BAR", tableId: String(c.ref || d.id), captain: String(b.by || ""),
+          pct: sub > 0 ? Math.round(disc / sub * 100) : 0,
+          before: Math.round((Number(b.total) || 0) + disc), amount: Math.round(disc),
+          reason: "", approvedBy: "", customer: String(c.name || ""),
+          billNo: String(b.invoiceNumber || b.billNumber || ""),
+        });
+      }
+      // fallback: discount applied, settled by wallet with NO fresh bill print
+      if (!captured && (Number(c.billDiscountPct) || 0) > 0) {
+        const rounds = Array.isArray(c.tabRounds) ? (c.tabRounds as Array<Record<string, unknown>>) : [];
+        const items = rounds.filter((rd) => rd && rd.status !== "preparing")
+          .flatMap((rd) => (Array.isArray(rd.items) ? rd.items : [])) as Array<{ n: string; p: number; qty: number }>;
+        if (items.length) {
+          const bd = computeHodBreakdownAdjusted(items as never, Number(c.billDiscountPct) || 0, c.billScOn !== false);
+          if ((bd.discount || 0) > 0) out.disc.push({
+            at: String(c.lastWalletBillPrintedAt || ""), where: "BAR", tableId: String(c.ref || d.id),
+            captain: String(c.activatedBy || ""), pct: Number(c.billDiscountPct) || 0,
+            before: Math.round((bd.discount || 0) + (Number((bd as unknown as Record<string, unknown>).grandTotal) || 0)),
+            amount: Math.round(bd.discount || 0), reason: "", approvedBy: "", customer: String(c.name || ""), billNo: "",
+          });
+        }
+      }
+    });
+  } catch (e) { console.warn("[errornotif] covers load", e); }
+
+  // ── posKOTs — duplicate bills (with reprint reason)
+  try {
+    const { bills } = await getBillKotPrintsByRange(startMs, nowMs);
+    for (const b of bills) {
+      if (!b.isDuplicate) continue;
+      out.dup.push({
+        at: b.at, billNumber: b.billNumber || "—", tableId: b.tableId, staff: b.staff,
+        total: Math.round(b.total || 0), reason: b.reprintReason || "", approvedBy: b.reprintApprovedBy || "",
+        customer: b.customerName || "",
+      });
+    }
+  } catch (e) { console.warn("[errornotif] bills load", e); }
+
+  // ── posKOTs — KOTs whose paper never came out
+  try {
+    const kots = await getRecentKotPrints(600);
+    for (const k of kots) {
+      if ((k.createdAt || 0) < startMs) continue;
+      const prints = (k as { prints?: Record<string, { status: string; attempts: number; lastError: string | null }> }).prints;
+      if (!prints) continue;
+      for (const [dest, p] of Object.entries(prints)) {
+        if (p.status === "printed" || p.status === "done") continue;
+        // give the print server a grace window — freshly-fired chits are "pending" for a few seconds
+        if (p.status === "pending" && nowMs - (k.createdAt || 0) < 3 * 60_000) continue;
+        out.unprinted.push({
+          at: new Date(k.createdAt || nowMs).toISOString(), tableId: k.tableId, staff: k.staff,
+          roundNum: k.roundNum, dest, status: p.status, attempts: p.attempts || 0, lastError: p.lastError || "",
+        });
+      }
+    }
+  } catch (e) { console.warn("[errornotif] kot prints load", e); }
+
+  // ── KDS — delayed items (punch → bump over 15 min; never-bumped rows count too)
+  try {
+    const snap = await getDocsFromServer(query(collection(db, "posKDSItems"), where("opNight", "==", night), limit(1500)));
+    snap.forEach((d) => {
+      const it = { id: d.id, ...(d.data() as Record<string, unknown>) } as unknown as HodKDSItem;
+      if (it.status === "voided") return;
+      const fired = tsMs(it.firedAt);
+      if (!fired) return;
+      const bumped = it.status === "ready" || it.status === "picked_up";
+      const end = bumped ? tsMs(it.readyAt) || nowMs : nowMs;
+      const mins = Math.round((end - fired) / 60_000);
+      if (mins < 15) return;
+      out.delay.push({
+        at: fired, item: it.itemName, qty: it.qty || 1, table: it.tableLabel || "—",
+        staff: it.staff || "", mins, bumped, bumpedBy: it.readyBy || "",
+        severity: mins > 20 ? "red" : "orange",
+      });
+    });
+  } catch (e) { console.warn("[errornotif] kds load", e); }
+
+  // newest first everywhere
+  const byAtDesc = <T extends { at: string | number }>(a: T, b: T) => (new Date(a.at).getTime() < new Date(b.at).getTime() ? 1 : -1);
+  out.disc.sort(byAtDesc); out.sc.sort(byAtDesc); out.dup.sort(byAtDesc); out.voids.sort(byAtDesc);
+  out.xfer.sort(byAtDesc); out.unprinted.sort(byAtDesc);
+  out.delay.sort((a, b) => b.mins - a.mins);
+  out.open.sort((a, b) => b.amount - a.amount);
+  return out;
+}
+
+// ── UI ───────────────────────────────────────────────────────────────────────
+function Section({ icon, title, count, tone, children, note }: {
+  icon: string; title: string; count: number; tone: "red" | "amber" | "grey";
+  children: React.ReactNode; note?: string;
+}) {
+  const [openSec, setOpenSec] = useState(count > 0);
+  const border = tone === "red" ? "#7F1D1D" : tone === "amber" ? "#B45309" : "#666";
+  return (
+    <div style={{ border: "2px solid #000", background: "#fff", boxShadow: SHADOW }}>
+      <button onClick={() => setOpenSec((v) => !v)} style={{
+        width: "100%", textAlign: "left", padding: "10px 14px", display: "flex", justifyContent: "space-between",
+        alignItems: "center", background: count > 0 ? (tone === "red" ? "#FEF2F2" : tone === "amber" ? "#FFFBEB" : "#F4F4F0") : "#F0FDF4",
+        borderBottom: openSec ? "2px solid #000" : "none", cursor: "pointer",
+      }}>
+        <span style={{ fontWeight: 900, fontSize: 14 }}>{icon} {title}</span>
+        <span style={{ fontWeight: 900, fontFamily: "monospace", fontSize: 13, padding: "2px 10px",
+          border: "2px solid #000", background: count > 0 ? border : "#16a34a", color: "#fff" }}>
+          {count > 0 ? count : "✓ 0"}
+        </span>
+      </button>
+      {openSec && (
+        <div style={{ padding: 10, display: "flex", flexDirection: "column", gap: 6, maxHeight: 420, overflowY: "auto" }}>
+          {note && <div style={{ fontSize: 11, fontWeight: 700, color: "#555" }}>{note}</div>}
+          {count === 0
+            ? <div style={{ fontSize: 12, fontWeight: 700, color: "#166534" }}>Nothing tonight — all clear.</div>
+            : children}
+        </div>
+      )}
+    </div>
+  );
+}
+const Card = ({ children, tone = "red" as "red" | "amber" | "grey" }: { children: React.ReactNode; tone?: "red" | "amber" | "grey" }) => (
+  <div style={{
+    border: `2px solid ${tone === "red" ? "#7F1D1D" : tone === "amber" ? "#B45309" : "#999"}`,
+    background: tone === "red" ? "#FEF2F2" : tone === "amber" ? "#FFFBEB" : "#FAFAFA",
+    padding: "8px 10px", fontSize: 12, fontWeight: 700, color: "#222",
+    display: "flex", gap: 12, flexWrap: "wrap", alignItems: "baseline",
+  }}>{children}</div>
+);
+const Money = ({ v, color = "#B91C1C" }: { v: number; color?: string }) => (
+  <b style={{ fontFamily: "monospace", fontSize: 14, color }}>₹{Math.round(v).toLocaleString("en-IN")}</b>
+);
+
+export default function ErrorNotificationsPage() {
+  const night = getOperationalNightStr();
+  const [data, setData] = useState<AllData>(EMPTY);
+  const [loading, setLoading] = useState(true);
+  const [loadedAt, setLoadedAt] = useState<number>(0);
+
+  const refresh = async () => {
+    setLoading(true);
+    try { setData(await loadAll(night)); setLoadedAt(Date.now()); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const past3 = Date.now() >= threeAmMs(night);
+  const openRows = data.open;
+  const discTotal = useMemo(() => data.disc.reduce((s, r) => s + r.amount, 0), [data.disc]);
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 1100 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div style={{ fontWeight: 900, fontSize: 16 }}>⚠️ Error Notifications · Night {night}</div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {loadedAt > 0 && <span style={{ fontSize: 11, fontWeight: 700, color: "#555" }}>updated {fmtT(loadedAt)}</span>}
+          <button onClick={refresh} disabled={loading} style={{ padding: "6px 14px", fontWeight: 900, fontSize: 13,
+            border: "2px solid #000", background: loading ? "#ddd" : "#FF90E8", boxShadow: SHADOW, cursor: "pointer" }}>
+            {loading ? "Loading…" : "↻ Refresh"}
+          </button>
+        </div>
+      </div>
+
+      <Section icon="💸" title={`In-house discounts by captains${discTotal > 0 ? ` · ₹${Math.round(discTotal).toLocaleString("en-IN")} given` : ""}`} count={data.disc.length} tone="red"
+        note="All floors incl. bar cash & carry. Aggregator platform discounts are NOT listed (business deals, not captain favours).">
+        {data.disc.map((r, i) => (
+          <Card key={i}>
+            <span>{fmtT(r.at)}</span>
+            <b>{r.where} · {r.tableId}</b>
+            <span>👤 {r.captain || "—"}</span>
+            {r.customer && <span>🙋 {r.customer}</span>}
+            <span>{r.pct}% off</span>
+            <span>bill before: <Money v={r.before} color="#222" /></span>
+            <span>given: <Money v={r.amount} /></span>
+            {r.billNo && <span>🧾 {r.billNo}</span>}
+            <span>📝 {r.reason || <i style={{ color: "#999" }}>no reason logged</i>}</span>
+            <span>✅ approved by: {r.approvedBy || <i style={{ color: "#999" }}>—</i>}</span>
+          </Card>
+        ))}
+      </Section>
+
+      <Section icon="🚫" title="Service charge toggled off / waived" count={data.sc.length} tone="amber"
+        note="Same rows as Audit → Service Charges. Grey = live toggle at the bill screen (not in ₹ totals); red = final waiver at settle.">
+        {data.sc.map((r, i) => (
+          <Card key={i} tone={r.toggleOnly ? "grey" : "amber"}>
+            <span>{fmtT(r.at)}</span>
+            <b>Table {r.tableId}</b>
+            {r.customer && <span>🙋 {r.customer}</span>}
+            <span>👤 {r.by || "—"}</span>
+            <span>{r.kind.replace(/^sc-/, "SC ").replace(/-/g, " ")}</span>
+            <span>SC ₹{Math.round(r.valueBefore)} → ₹{Math.round(r.valueAfter)}</span>
+            {r.tabTotal > 0 && <span>tab ₹{Math.round(r.tabTotal).toLocaleString("en-IN")}</span>}
+            <span>📝 {r.reason || <i style={{ color: "#999" }}>no reason</i>}</span>
+            {r.toggleOnly && <span style={{ color: "#666" }}>· at toggle — not in totals</span>}
+          </Card>
+        ))}
+      </Section>
+
+      <Section icon="🧾" title="Bill reprints (duplicates)" count={data.dup.length} tone="amber">
+        {data.dup.map((r, i) => (
+          <Card key={i} tone="amber">
+            <span>{fmtT(r.at)}</span>
+            <b>{r.billNumber}</b>
+            <span>Table {r.tableId}</span>
+            {r.customer && <span>🙋 {r.customer}</span>}
+            <span>👤 {r.staff || "—"}</span>
+            <Money v={r.total} color="#92400E" />
+            <span>📝 {r.reason || <i style={{ color: "#999" }}>no reason logged</i>}</span>
+            <span>✅ approved by: {r.approvedBy || <i style={{ color: "#999" }}>—</i>}</span>
+          </Card>
+        ))}
+      </Section>
+
+      <Section icon="🗑" title="Bill / item voids" count={data.voids.length} tone="red">
+        {data.voids.map((r, i) => (
+          <Card key={i}>
+            <span>{fmtT(r.at)}</span>
+            <b>Table {r.tableId} · R{r.roundNum}</b>
+            {r.customer && <span>🙋 {r.customer}</span>}
+            <span>👤 voided by {r.by || "—"}</span>
+            {r.captain && r.captain !== r.by && <span>captain: {r.captain}</span>}
+            <span>{r.voidKind === "bill-void" ? "WHOLE BILL" : "items"}: {r.items.map((it) => `${it.n} ×${it.qty}`).join(", ") || "—"}</span>
+            <span>lost: <Money v={r.valueLost} /></span>
+            <span>📝 {r.reason || <i style={{ color: "#999" }}>no reason</i>}</span>
+          </Card>
+        ))}
+      </Section>
+
+      <Section icon="🌙" title="Unsettled tables past 3:00 AM" count={past3 ? openRows.length : 0} tone="red"
+        note={past3
+          ? "Tables still open past 3 AM — every one of these should be settled or explained."
+          : `Night in progress — ${openRows.length} table(s) currently running. They appear here as errors only after 3:00 AM.`}>
+        {past3 && openRows.map((r, i) => (
+          <Card key={i}>
+            <b>Table {r.tableId}{r.floor ? ` · ${r.floor}` : ""}</b>
+            {r.customer && <span>🙋 {r.customer}</span>}
+            <span>👤 {r.captain || "—"}</span>
+            <span>running tab: <Money v={r.amount} /></span>
+            {r.openedAt && <span>opened {fmtT(r.openedAt)}</span>}
+          </Card>
+        ))}
+      </Section>
+
+      <Section icon="⏱" title="Delayed kitchen/bar items (punch → bump over 15 min)" count={data.delay.length} tone="amber"
+        note="Time from PRINT KOT to the chef pressing BUMP on the kitchen/bar screen. Orange = 15–20 min, red = over 20 min or never bumped. Items that never reach a screen (bartender's own drink punches) cannot be timed.">
+        {data.delay.map((r, i) => (
+          <Card key={i} tone={r.severity === "red" ? "red" : "amber"}>
+            <span>{fmtT(r.at)}</span>
+            <b>{r.item} ×{r.qty}</b>
+            <span>Table {r.table}</span>
+            <span>👤 {r.staff || "—"}</span>
+            <b style={{ color: r.severity === "red" ? "#B91C1C" : "#B45309" }}>
+              {r.bumped ? `${r.mins} min to bump` : `NOT BUMPED YET · ${r.mins} min`}
+            </b>
+            {r.bumped && r.bumpedBy && <span>👨‍🍳 {r.bumpedBy}</span>}
+          </Card>
+        ))}
+      </Section>
+
+      <Section icon="🖨" title="KOTs that never printed on paper" count={data.unprinted.length} tone="red"
+        note="The kitchen chit for these rounds is stuck or failed at the printer — the kitchen may never have seen the order.">
+        {data.unprinted.map((r, i) => (
+          <Card key={i}>
+            <span>{fmtT(r.at)}</span>
+            <b>Table {r.tableId} · R{r.roundNum}</b>
+            <span>👤 {r.staff || "—"}</span>
+            <span>printer: {r.dest}</span>
+            <b style={{ color: "#B91C1C" }}>{r.status.toUpperCase()}{r.attempts ? ` ×${r.attempts}` : ""}</b>
+            {r.lastError && <span style={{ color: "#7F1D1D" }}>{r.lastError}</span>}
+          </Card>
+        ))}
+      </Section>
+
+      <Section icon="🔀" title="Table-to-table transfers" count={data.xfer.length} tone="grey"
+        note="Every round or item moved between tables tonight — worth a glance for bill-shuffling.">
+        {data.xfer.map((r, i) => (
+          <Card key={i} tone="grey">
+            <span>{fmtT(r.at)}</span>
+            <b>{r.from} → {r.to}</b>
+            <span>R{r.roundNum}{r.partial ? " (part of round)" : " (whole round)"}</span>
+            <span>👤 {r.by || "—"}</span>
+            <span>value: <Money v={r.value} color="#222" /></span>
+          </Card>
+        ))}
+      </Section>
+
+      <div style={{ fontSize: 11, fontWeight: 700, color: "#555" }}>
+        Snapshot loads when you open this tab — tap ↻ Refresh for the latest. Same night window as Audit (noon to noon).
+      </div>
+    </div>
+  );
+}
