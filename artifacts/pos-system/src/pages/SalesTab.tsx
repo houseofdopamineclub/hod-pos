@@ -33,7 +33,8 @@ import { BarReportsModal } from "./BarMode";
 // 🆕 2026-07-16 — the headline money tiles + the payment-mode table now come
 // from the SAME engine as the accountant-tested GST report (AuditPage CSV):
 // noon→noon club nights, reprint-dedup, NC exclusion, HODENT Prepaid cap.
-import { fetchGstRangeCached, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
+import { fetchGstRange, fetchGstRangeCached, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
+import { doorFloorForTable } from "@/lib/door-tables";
 
 // ── Gumroad theme tokens (match LiveReports / AdminPage) ──
 const C = { ink: "#000", grey: "#6B6B6B", bg: "#F4F4F0", card: "#fff", accent: "#23A094", pink: "#FF90E8" };
@@ -646,49 +647,74 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
     if (s > e) { const tmp = s; s = e; e = tmp; }
     setItemBusy(true); setErr("");
     try {
-      const raw = await fetchVenueRange(s, e);
-      const tickets = buildSalesTickets(raw);
+      // 🆕 2026-08-04 (accountant) — REBUILT ON THE GST-REPORT ENGINE. The old
+      // build used settled-ticket records (buildSalesTickets), which excludes
+      // NC HOD-serial bills, treats aggregator platform cuts as discounts, and
+      // could miss rounds — July showed Net ₹99.7L here vs the audit GST
+      // report's ₹1.398Cr. Now the CSV walks the SAME deduped invoice set as
+      // the Audit GST report (fetchGstRange), distributing each bill's
+      // RECORDED discount / SC / GST across its printed item lines — so the
+      // grand totals tie to the audit report to the rupee. Bills whose stored
+      // lines don't sum to the bill subtotal (settle-healed bills carry no
+      // line detail) get an explicit "(un-itemised bill amount)" adjustment
+      // row instead of silently dropping money.
+      const g = await fetchGstRange(s, e);
       const normName = (n: string) => n.toLowerCase().replace(/\s+/g, " ").trim();
-      type Agg = { name: string; cls: Exclude<ItemCat, "all">; qty: number; base: number; disc: number; sc: number; tax: number };
+      type Cls = Exclude<ItemCat, "all"> | "other";
+      type Agg = { name: string; cls: Cls; qty: number; base: number; disc: number; sc: number; tax: number };
       const byItem = new Map<string, Agg>();
-      for (const tk of tickets) {
-        const items = tk.items || [];
-        if (items.length === 0) continue;
-        // classify each line (stored tags first, effective-menu fallback, then
-        // billing defaults: untagged drink = alcoholic)
-        const lines = items.map((it) => {
-          const name = String(it.n || "—");
-          const norm = normName(name);
-          const menu = menuInfo.get(norm);
-          let cls: Exclude<ItemCat, "all">;
-          const isFood = it.t === "food" || (it.t == null && (menu?.group === "food" || foodNames.has(norm)));
-          if (isFood) cls = "food";
-          else if (isHodItemTobacco({ n: name, cat: it.cat })) cls = "smoke";
-          else if (it.alc === false || (it.alc == null && menu && !menu.isAlcohol)) cls = "nab";
-          else cls = "liquor";
-          return { name, norm, cls, qty: it.qty, line: it.line };
-        });
+      // 🆕 2026-08-04 (owner) — per-bill-line detail rows (floor / date / time)
+      type Det = { at: string; date: string; time: string; floor: string; table: string; bill: string; name: string; cls: Cls; qty: number; base: number; disc: number; sc: number; tax: number };
+      const details: Det[] = [];
+      const UNITEMISED = "(un-itemised bill amount)";
+      for (const b of g.invoices) {
+        // classify each printed line (stored tags first, effective-menu
+        // fallback, then billing defaults: untagged drink = alcoholic)
+        const lines: Array<{ name: string; norm: string; cls: Cls; qty: number; line: number }> = (b.items || [])
+          .map((it) => {
+            const name = String(it.n || "—");
+            const norm = normName(name);
+            const menu = menuInfo.get(norm);
+            let cls: Cls;
+            const isFood = it.t === "food" || (it.t == null && (menu?.group === "food" || foodNames.has(norm)));
+            if (isFood) cls = "food";
+            else if (isHodItemTobacco({ n: name })) cls = "smoke";
+            else if (it.alc === false || (it.alc == null && menu && !menu.isAlcohol)) cls = "nab";
+            else cls = "liquor";
+            return { name, norm, cls, qty: Number(it.qty) || 0, line: (Number(it.p) || 0) * (Number(it.qty) || 0) };
+          })
+          .filter((l) => l.line !== 0 || l.qty !== 0);
+        // Residual = bill subtotal − Σ lines. Non-zero on settle-healed bills
+        // (no line detail) and price-edited bills. Kept as an explicit
+        // adjustment line so Σ Base − Σ Discount === GST-report Net EXACTLY.
+        const S0 = lines.reduce((a, l) => a + l.line, 0);
+        const residual = (b.subtotal || 0) - S0;
+        if (Math.abs(residual) > 0.005) lines.push({ name: UNITEMISED, norm: UNITEMISED, cls: "other", qty: 0, line: residual });
         const S = lines.reduce((a, l) => a + l.line, 0);
-        if (S <= 0) continue;
-        // proportional discount (mirrors computeHodBreakdownAdjusted)
-        const disc = lines.map((l) => tk.discount * (l.line / S));
-        // Aggregator bills carry a POST-TAX platform discount — their SC/GST
-        // were charged on the GROSS lines, so weight SC/tax on the
-        // UN-discounted line for those (the Discount column still shows the
-        // platform reduction). In-house discounts are pre-tax → discounted line.
-        const wLine = (l: { line: number }, i: number) =>
-          tk.postTaxDiscount ? l.line : Math.max(0, l.line - disc[i]);
+        if (lines.length === 0 || S === 0) continue; // genuinely ₹0 bill
+        // proportional pre-tax discount — the register's recorded per-bill
+        // discount is the truth being distributed
+        const disc = lines.map((l) => (b.discount || 0) * (l.line / S));
+        const wLine = (l: { line: number }, i: number) => Math.max(0, l.line - disc[i]);
         // SC weights: everything except cigarettes
         const scW = lines.map((l, i) => (l.cls === "smoke" ? 0 : wLine(l, i)));
         const scWS = scW.reduce((a, w) => a + w, 0);
-        const sc = scW.map((w) => (scWS > 0 ? tk.serviceCharge * (w / scWS) : 0));
-        // GST weights: food + NAB → (value + own SC); liquor → own SC only; smokes → 0
+        const sc = scW.map((w) => (scWS > 0 ? (b.serviceCharge || 0) * (w / scWS) : 0));
+        // GST weights: food + NAB (+ adjustments) → value + own SC; liquor → own SC only; smokes → 0
         const txW = lines.map((l, i) =>
           l.cls === "smoke" ? 0
           : l.cls === "liquor" ? sc[i]
           : wLine(l, i) + sc[i]);
         const txWS = txW.reduce((a, w) => a + w, 0);
-        const tax = txW.map((w) => (txWS > 0 ? tk.tax * (w / txWS) : 0));
+        const billTax = (b.cgst || 0) + (b.sgst || 0);
+        const tax = txW.map((w) => (txWS > 0 ? billTax * (w / txWS) : 0));
+        // floor / date / time metadata for the detail section
+        const dt = new Date(b.at);
+        const dOk = !isNaN(dt.getTime());
+        const dateStr = dOk ? `${String(dt.getDate()).padStart(2, "0")}/${String(dt.getMonth() + 1).padStart(2, "0")}/${dt.getFullYear()}` : "";
+        const hh = dOk ? dt.getHours() : 0;
+        const timeStr = dOk ? `${String(hh % 12 || 12).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")} ${hh >= 12 ? "PM" : "AM"}` : "";
+        const floor = b.floorLabel || doorFloorForTable(b.tableId)?.label || "";
         lines.forEach((l, i) => {
           // key by name AND class so the same name stamped differently over time
           // (old untagged rows, menu edits) can never leak into the wrong category
@@ -696,6 +722,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
           const cur = byItem.get(key) || { name: l.name, cls: l.cls, qty: 0, base: 0, disc: 0, sc: 0, tax: 0 };
           cur.qty += l.qty; cur.base += l.line; cur.disc += disc[i]; cur.sc += sc[i]; cur.tax += tax[i];
           byItem.set(key, cur);
+          details.push({ at: b.at, date: dateStr, time: timeStr, floor, table: b.tableId, bill: b.billNumber, name: l.name, cls: l.cls, qty: l.qty, base: l.line, disc: disc[i], sc: sc[i], tax: tax[i] });
         });
       }
       const meta = ITEM_CAT_META.find((m) => m.id === itemCat) || ITEM_CAT_META[0];
@@ -705,14 +732,16 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       const money = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       const esc = (v: unknown) => { const str = v == null ? "" : String(v); return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str; };
       const rowVals = (r: Agg) => {
-        const net = Math.max(0, r.base - r.disc);
+        // NO clamp — negative adjustment rows must subtract for real, so the
+        // summed rows always equal the Total row (accountant traceability).
+        const net = r.base - r.disc;
         const taxable = net + r.sc;
         return [r.qty, money(r.base), money(r.disc), money(net), money(r.sc), money(taxable), money(r.tax), money(taxable + r.tax)];
       };
       const sum = rows.reduce((a, r) => {
         a.qty += r.qty; a.base += r.base; a.disc += r.disc; a.sc += r.sc; a.tax += r.tax; return a;
       }, { qty: 0, base: 0, disc: 0, sc: 0, tax: 0 });
-      const sumNet = Math.max(0, sum.base - sum.disc);
+      const sumNet = sum.base - sum.disc; // no clamp — ties to GST-report Net
       const totalVals = [sum.qty, money(sum.base), money(sum.disc), money(sumNet), money(sum.sc), money(sumNet + sum.sc), money(sum.tax), money(sumNet + sum.sc + sum.tax)];
       const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
       const now = new Date();
@@ -726,6 +755,19 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       L.push(["House of Dopamine", "", "", ...totalVals].map(esc).join(","));
       for (const r of rows) L.push([r.name, "", "", ...rowVals(r)].map(esc).join(","));
       L.push(["Total", "", "", ...totalVals].map(esc).join(","));
+      // 🆕 2026-08-04 (owner) — BILL-WISE ITEM DETAIL section: every printed
+      // bill line with its Date / Time / Floor / Table / Bill No.
+      const clsLabel: Record<string, string> = { food: "Food", liquor: "Liquor", nab: "NAB", smoke: "Smokes", other: "Adjustment" };
+      const detRows = details
+        .filter((d) => itemCat === "all" || d.cls === itemCat)
+        .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+      L.push("");
+      L.push(["BILL-WISE ITEM DETAIL", "every bill line with date / time / floor — same invoices as the Audit GST report"].map(esc).join(","));
+      L.push(["Date", "Time", "Floor", "Table", "Bill No", "Item", "Category", "Qty", "Base Price", "Discount", "Net Sales", "Service Charge", "Tax", "Total"].map(esc).join(","));
+      for (const d of detRows) {
+        const net = d.base - d.disc; // no clamp — adjustment lines may be negative
+        L.push([d.date, d.time, d.floor, d.table, d.bill, d.name, clsLabel[d.cls] || d.cls, d.qty, money(d.base), money(d.disc), money(net), money(d.sc), money(d.tax), money(net + d.sc + d.tax)].map(esc).join(","));
+      }
       const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
