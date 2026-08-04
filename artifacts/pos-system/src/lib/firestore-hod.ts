@@ -4644,6 +4644,11 @@ export interface RangeBillRow {
   /** 🆕 2026-07-25 — reprint accountability (Duplicate Bills tab). */
   reprintReason?: string;
   reprintApprovedBy?: string;
+  /** 🆕 2026-08-04 — WHO pressed reprint + WHEN (ISO). The duplicate doc's
+   *  createdAt is backdated to the ORIGINAL bill for paper-date fidelity, so
+   *  duplicate-event timing must come from reprintedAt, never createdAt. */
+  reprintedBy?: string;
+  reprintedAt?: string;
   /** 🆕 2026-07-25 — customer VIEW copy printed before settle. NOT an invoice;
    *  money readers (GST engine, Sales fallback) must skip these rows. */
   prePayment?: boolean;
@@ -4687,16 +4692,34 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
       where("createdAt", "<=", Timestamp.fromMillis(endMs)),
       orderBy("createdAt", "asc"),
     );
-    const snap = await getDocs(q);
-    snap.forEach((d) => {
-      const data = d.data() as Record<string, unknown>;
+    // 🆕 2026-08-04 — duplicates are backdated (createdAt = ORIGINAL bill's
+    // moment, for paper-date fidelity), so a reprint done TODAY of an old bill
+    // would escape the createdAt window above. Second query keyed on the real
+    // reprint EVENT time (reprintedAt, ISO string — lexicographic range works),
+    // merged by doc id so nothing shows twice.
+    const qReprints = query(
+      collection(db, "posKOTs"),
+      where("reprintedAt", ">=", new Date(startMs).toISOString()),
+      where("reprintedAt", "<=", new Date(endMs).toISOString()),
+    );
+    const [snap, snapRe] = await Promise.all([
+      getDocs(q),
+      getDocs(qReprints).catch((e) => { console.warn("[getBillKotPrintsByRange] reprintedAt query failed", e); return null; }),
+    ]);
+    const byId = new Map<string, { id: string; data: Record<string, unknown> }>();
+    snap.forEach((d) => byId.set(d.id, { id: d.id, data: d.data() as Record<string, unknown> }));
+    snapRe?.forEach((d) => { if (!byId.has(d.id)) byId.set(d.id, { id: d.id, data: d.data() as Record<string, unknown> }); });
+    byId.forEach(({ data }) => {
       const ts = data.createdAt as { toMillis?: () => number } | undefined;
       const at = ts?.toMillis ? new Date(ts.toMillis()).toISOString() : new Date().toISOString();
       const items = mapPrintItems(data.items);
       if (data.kind === "bill") {
         const amt = (data.amounts && typeof data.amounts === "object") ? data.amounts as Record<string, unknown> : {};
         bills.push({
-          at, billNumber: String(data.billNumber || ""), tableId: String(data.tableId || ""),
+          // Duplicates: createdAt is backdated to the original bill (paper
+          // fidelity), so the EVENT time is reprintedAt when present.
+          at: (data.isDuplicate && data.reprintedAt) ? String(data.reprintedAt) : at,
+          billNumber: String(data.billNumber || ""), tableId: String(data.tableId || ""),
           floorLabel: data.floorLabel ? String(data.floorLabel) : "",
           customerName: data.customerName ? String(data.customerName) : "",
           staff: String(data.staff || ""),
@@ -4707,6 +4730,8 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           reservationId: data.reservationId ? String(data.reservationId) : undefined,
           reprintReason: data.reprintReason ? String(data.reprintReason) : undefined,
           reprintApprovedBy: data.reprintApprovedBy ? String(data.reprintApprovedBy) : undefined,
+          reprintedBy: data.reprintedBy ? String(data.reprintedBy) : undefined,
+          reprintedAt: data.reprintedAt ? String(data.reprintedAt) : undefined,
           gstin: data.gstin ? String(data.gstin) : "",
           items,
           subtotal: Number(amt.subtotal) || 0,
@@ -4854,6 +4879,10 @@ export interface BillAuditRow {
    *  reprint time (Duplicate Bills tab). Blank on originals / older rows. */
   reprintReason?: string;
   reprintApprovedBy?: string;
+  /** 🆕 2026-08-04 — who pressed reprint + when (the duplicate doc's createdAt
+   *  is backdated to the original bill for paper fidelity). */
+  reprintedBy?: string;
+  reprintedAt?: string;
   /** 🆕 2026-07-25 — customer VIEW copy printed before settle (badge only). */
   prePayment?: boolean;
 }
@@ -7886,6 +7915,16 @@ export async function printBill(data: {
    *  invoice serial, and every money reader (GST engine, Sales fallback)
    *  must EXCLUDE prePayment docs. Audit shows them with a badge. */
   prePayment?: boolean;
+  /** 🆕 2026-08-04 (owner: Muniraj reprints) — REPRINT fidelity. A duplicate
+   *  handed to the guest must show the ORIGINAL captain + original date/time,
+   *  NOT the accountant who pressed reprint. `timeOverride` keeps the original
+   *  HH:mm on the chit; `createdAtIsoOverride` backdates the duplicate doc's
+   *  createdAt so the printed Date line stays the original night (safe: every
+   *  money reader excludes isDuplicate docs). `reprintedBy` records WHO
+   *  reprinted for the audit trail (doc field only, never printed as captain). */
+  timeOverride?: string;
+  createdAtIsoOverride?: string;
+  reprintedBy?: string;
   // 🆕 2026-08-01 — returns the posKOTs DOC ID (truthy string, so every
   // existing `if (!ok)` check keeps working) when the bill was written OR
   // journaled, false on true failure. The doc id feeds the 90s bill-stuck
@@ -7930,11 +7969,15 @@ export async function printBill(data: {
       isDuplicate: !!data.isDuplicate,
       reprintReason: data.reprintReason || null,
       reprintApprovedBy: data.reprintApprovedBy || null,
+      reprintedBy: data.reprintedBy || null,
+      // Real-world moment of the reprint ACTION — createdAt may be backdated
+      // for paper fidelity, so audit readers use THIS for duplicate timing.
+      reprintedAt: data.reprintedBy ? new Date().toISOString() : null,
       revisedBill: !!data.revised,
       roundBill: !!data.roundBill,
       prePayment: !!data.prePayment,
       gstin: "29AARFH2309E1ZC",
-      time: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+      time: data.timeOverride || new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
       tabletFloor: tabletFloor || null,
       destinations: [dest],
       prints,
@@ -7942,8 +7985,9 @@ export async function printBill(data: {
       token: data.token || null,
       approvedBy: data.approvedBy || null,
       notes: data.notes || null,
-      // createdAt is stamped inside durableWritePosBill (original mint time).
-    });
+      // createdAt is stamped inside durableWritePosBill (original mint time),
+      // unless a reprint backdates it to the ORIGINAL bill's moment.
+    }, undefined, data.createdAtIsoOverride);
     // journaled-but-not-yet-written still counts as success: the doc WILL
     // land via the flusher (and the paper will print when it does). Returning
     // false here would push staff to tap PRINT BILL again → double invoice.
@@ -8187,7 +8231,13 @@ export async function reprintStoredBill(bill: StoredBillDoc, byStaff: string): P
     floorLabel: bill.floorLabel || undefined,
     customerName: bill.customerName || undefined,
     partySize: bill.partySize || undefined,
-    staff: byStaff,
+    // 🆕 2026-08-04 (owner: Muniraj) — the guest's duplicate must carry the
+    // ORIGINAL captain + original time/date, not the accountant who pressed
+    // reprint. Who reprinted is recorded separately (reprintedBy) for audit.
+    staff: bill.staff || byStaff,
+    timeOverride: bill.time || undefined,
+    createdAtIsoOverride: bill.createdAtMs ? new Date(bill.createdAtMs).toISOString() : undefined,
+    reprintedBy: byStaff,
     items: bill.items,
     amounts: bill.amounts,
     paymentMethod: bill.paymentMethod || undefined,

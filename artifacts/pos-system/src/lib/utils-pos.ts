@@ -126,6 +126,43 @@ export function addCoverTender(mix: TenderMix, c: {
   if (remaining > 0.5) mix[bucketTender(c.paymentMethod || c.coverPaymentMethod)] += remaining;
 }
 
+// 🆕 2026-08-04 — Add ONE cover's DIRECT (non-wallet) money into a mix. Bar
+// walk-ins collect the whole bill as a DIRECT payment that never touches
+// coverActivated (see recordPendingDirectPayment / activateCoverOrder), so
+// addCoverTender above (budget-capped at coverActivated) ignores it entirely —
+// that's why walk-in money vanished from PAYMENT METHODS COLLECTED. Sources:
+//   • `${method}_direct` / `split_direct` transactions = direct money APPLIED
+//     to a bill (split carries its own cash/upi/card parts).
+//   • pendingDirect.tenders = direct money collected but not yet applied.
+// `direct_pending` audit entries are deliberately skipped (they'd double-count
+// the same rupees as the *_direct entries written at activation).
+export function addCoverDirectTender(mix: TenderMix, c: {
+  transactions?: Array<{ type?: string; amount?: number; split?: { cash?: number; upi?: number; card?: number } }>;
+  pendingDirect?: { amount?: number; tenders?: Array<{ method?: string; amount?: number }> } | null;
+}): void {
+  for (const tx of c.transactions || []) {
+    const t = String(tx.type || "");
+    const amt = Math.max(0, Number(tx.amount) || 0);
+    if (amt <= 0) continue;
+    if (t === "split_direct") {
+      const sp = tx.split || {};
+      const cash = Math.max(0, Number(sp.cash) || 0);
+      const upi = Math.max(0, Number(sp.upi) || 0);
+      const card = Math.max(0, Number(sp.card) || 0);
+      mix.cash += cash; mix.upi += upi; mix.card += card;
+      const residue = amt - cash - upi - card;
+      if (residue > 0.5) mix.split += residue; // defensive: parts under-cover
+      continue;
+    }
+    if (t === "direct_pending") continue; // audit-only; real money lands as *_direct
+    if (/_direct$/.test(t)) mix[bucketTender(t.replace(/_direct$/, ""))] += amt;
+  }
+  for (const td of c.pendingDirect?.tenders || []) {
+    const a = Math.max(0, Number(td.amount) || 0);
+    if (a > 0) mix[bucketTender(td.method)] += a;
+  }
+}
+
 // Add ONE settled table reservation's collected tender into a mix. A multi-
 // method split goes wholly into Split; a single method (paymentMode or a
 // single-entry paymentSplits) buckets by that method. Aggregator settlements

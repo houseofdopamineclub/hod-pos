@@ -19,7 +19,7 @@ import {
 } from "@/lib/firestore-hod";
 import { db } from "@/lib/firebase";
 import { doc as fsDoc, getDoc as fsGetDoc, collection as fsCollection, query as fsQuery, where as fsWhere, limit as fsLimit, getDocs as fsGetDocs } from "firebase/firestore";
-import { getOperationalNightStr, effectiveExpiryMs, zeroTenderMix, tenderMixTotal, addCoverTender, bucketTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
+import { getOperationalNightStr, effectiveExpiryMs, zeroTenderMix, tenderMixTotal, addCoverTender, addCoverDirectTender, bucketTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { centeredPinPrompt, centeredAlert, centeredConfirm, centeredTextPrompt, closeOnBackdrop, centeredBusy } from "@/lib/centered-ui";
 import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
@@ -4533,12 +4533,26 @@ export function BarReportsModal({ onClose, embedded }: { onClose: () => void; em
   const isWalkin = (c: HodCover) =>
     String((c as any).source || "").toLowerCase().startsWith("walkin_bar") ||
     String((c as any).paymentId || "").toLowerCase().startsWith("walkin_bar");
-  const activated = bar.filter((c) => (c.coverActivated || 0) > 0);
+  // 🆕 2026-08-04 — WALK-IN money is DIRECT money, not wallet money. A bar
+  // walk-in collects the whole bill via recordPendingDirectPayment →
+  // activateCoverOrder, which NEVER bumps coverActivated (stays 0). The old
+  // `coverActivated > 0` filter therefore dropped every walk-in → the WALK-INS
+  // tile showed 0 even though the bartender collected real cash. Count a cover
+  // as "money" when it has wallet money OR direct money:
+  //   directApplied  = directPaidTotal (direct ₹ already consumed by bills)
+  //   directPending  = pendingDirect.amount (collected, next KOT will consume)
+  const directApplied = (c: HodCover) => Math.max(0, Number((c as any).directPaidTotal) || 0);
+  const directPending = (c: HodCover) => Math.max(0, Number((c as any).pendingDirect?.amount) || 0);
+  const directMoney = (c: HodCover) => directApplied(c) + directPending(c);
+  const activated = bar.filter((c) => (c.coverActivated || 0) > 0 || directMoney(c) > 0);
   const walkins = activated.filter(isWalkin);
   const scanned = activated.filter((c) => !isWalkin(c));
-  const sumCollected = (l: HodCover[]) => l.reduce((s, c) => s + (c.coverActivated || 0), 0);
+  // Collected = wallet loads + recharges + ALL direct money taken at the bar.
+  // Redeemed = wallet spent + direct money already applied to bills (pending
+  // direct is collected-but-not-yet-redeemed, mirroring an unspent balance).
+  const sumCollected = (l: HodCover[]) => l.reduce((s, c) => s + (c.coverActivated || 0) + directMoney(c), 0);
   const sumRedeemed = (l: HodCover[]) =>
-    l.reduce((s, c) => s + Math.max(0, (c.coverActivated || 0) - (c.coverBalance || 0)), 0);
+    l.reduce((s, c) => s + Math.max(0, (c.coverActivated || 0) - (c.coverBalance || 0)) + directApplied(c), 0);
 
   // 🆕 2026-06-24 (Khushi) — HIDDEN FOR NOW ("work on these values tomorrow").
   // Flip to true to restore the two Door-mirrored hero boxes below. Logic +
@@ -4562,9 +4576,16 @@ export function BarReportsModal({ onClose, embedded }: { onClose: () => void; em
   const barRecharges = activated.reduce((s, c) => s + (Number((c as any).topUpTotal) || 0), 0);
   const barInitialCollected = activated.reduce(
     (s, c) => s + Math.max(0, (c.coverActivated || 0) - (Number((c as any).topUpTotal) || 0)), 0);
-  const barTotalCollected = barInitialCollected + barRecharges;
+  // 🆕 2026-08-04 — fold DIRECT (walk-in) money into the hero tiles so
+  // collected = redeemed + not-redeemed still holds:
+  //   collected   += directPaidTotal + pendingDirect
+  //   redeemed    += directPaidTotal (already applied to bills)
+  //   notRedeemed += pendingDirect   (collected, not yet applied)
+  const barDirectApplied = activated.reduce((s, c) => s + directApplied(c), 0);
+  const barDirectPending = activated.reduce((s, c) => s + directPending(c), 0);
+  const barTotalCollected = barInitialCollected + barRecharges + barDirectApplied + barDirectPending;
   const barRedeemed = sumRedeemed(activated);
-  const barNotRedeemed = activated.reduce((s, c) => s + Math.max(0, c.coverBalance || 0), 0);
+  const barNotRedeemed = activated.reduce((s, c) => s + Math.max(0, c.coverBalance || 0), 0) + barDirectPending;
 
   // 🆕 2026-06-30 (Khushi) — split recharges into ONLINE customer self-top-ups
   // (the customer recharges their own wallet from the website/QR → the webhook
@@ -4747,7 +4768,7 @@ export function BarReportsModal({ onClose, embedded }: { onClose: () => void; em
   // TOTAL COLLECTED incl NC (barTotalCollected + ncCollected).
   const barTender = (() => {
     const mix = zeroTenderMix();
-    for (const c of activated) addCoverTender(mix, c as any);
+    for (const c of activated) { addCoverTender(mix, c as any); addCoverDirectTender(mix, c as any); }
     for (const r of ncCollectedRows) {
       const amt = typeof (r as any).finalAmount === "number" ? (r as any).finalAmount : ((r as any).amountDue || 0);
       if (amt > 0) mix[bucketTender((r as any).paymentMethod)] += amt;

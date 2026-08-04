@@ -1601,6 +1601,49 @@ function NcDashboard({
     />
   );
 
+  // 🆕 2026-08-04 (owner) — ALL NC BILLS, one list. Union of the live open
+  // listener + tonight's punched tabs + the LOADed range, deduped by doc id
+  // (live doc wins). Includes WAIVED owner tabs — the reason "missing" owner
+  // bills couldn't be found: waive-off hides them from the live Owners box.
+  const allNcRows = useMemo(() => {
+    const byId = new Map<string, BillDueDoc>();
+    for (const d of rangeDocs) if (d.id) byId.set(d.id, d);
+    for (const d of tonightDocs) if (d.id) byId.set(d.id, d);
+    for (const d of open) if (d.id) byId.set(d.id, d);
+    return Array.from(byId.values())
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  }, [rangeDocs, tonightDocs, open]);
+  const ncKindLabel = (d: BillDueDoc) =>
+    d.kind === "owner" ? "👑 OWNERS"
+      : d.kind === "billdue" ? "📄 BILL DUE"
+      : d.kind === "ladies" ? "💃 LADIES"
+      : d.kind === "comp" ? "🎁 NC COMP"
+      : "🎁 COMP (legacy)";
+  const ncStatusLabel = (d: BillDueDoc) =>
+    d.waived ? "👑 WAIVED OFF"
+      : d.status === "cleared" ? "✅ Settled"
+      : d.status === "voided" ? "🚫 Voided"
+      : "🟡 Open";
+  const allNcTable = (
+    <LimitedTable
+      filename="hod-all-nc-bills"
+      head={["NC #", "Type", "Night", "Guest", "Role", "Punched By", "Approved By", "Value", "Paid", "Status"]}
+      rows={allNcRows.map((d) => [
+        d.ncInvoiceNumber || "—",
+        ncKindLabel(d),
+        d.lastRoundNight || d.operationalNight || "—",
+        d.customerName || "—",
+        d.role || "—",
+        d.staff || "—",
+        d.approvedBy || "—",
+        inr((d.kind === "comp" || d.kind === "ladies") ? compValue(d) : billedOf(d)),
+        inr(Math.round(d.amountPaid || 0)),
+        ncStatusLabel(d),
+      ])}
+      highlightCol={7}
+    />
+  );
+
   // 🆕 2026-07-07 (Khushi) — per-side row-wise table for the BILL DUE boxes so
   // every tile has its proof rows right under it (10 shown, expand + download).
   const billDueSideTable = (list: BillDueDoc[], filename: string) => (
@@ -1637,6 +1680,19 @@ function NcDashboard({
           ⬇️ Download Excel — All NC Data
         </button>
       </div>
+
+      {/* 🆕 2026-08-04 (owner: "where are the OWNERS bills?") — ALL NC BILLS in
+          ONE place: every billDue row of EVERY kind (comp / bill due / owners /
+          ladies), including WAIVED owner tabs (which vanish from the live
+          Owners box the moment they're waived — that's where the 'missing'
+          owner bills were). Live open docs + the LOADed range, deduped. */}
+      <Section title="📒 ALL NC BILLS — Every Type, One List">
+        <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginBottom: 10 }}>
+          Everything ever punched as NC: comps, bill-due tabs, owners (even after waive-off) and ladies drinks.
+          Live open tabs always show; tap LOAD above to pull settled/waived history for a date range.
+        </div>
+        {allNcTable}
+      </Section>
 
       {/* ════ BIG BOX 1 — ALL COMPS (never in sales) ════ */}
       <div style={{ border: `3px solid ${C.ink}`, borderRadius: 18, background: "#FFF0F9", padding: 14, marginBottom: 26, boxShadow: SHADOW_SM }}>

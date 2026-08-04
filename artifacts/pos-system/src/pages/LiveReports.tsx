@@ -273,6 +273,36 @@ export default function LiveReports() {
       const A = floor[F];
 
       const items = (r.tabRounds || []).flatMap((rd) => rd.items || []);
+      // 🆕 2026-08-04 (owner: "captain report values look wrong") — NC settles
+      // are NOT sales. Tables settled as COMPLIMENTARY / OWNERS / NC-COMP get
+      // paymentStatus:"paid" with amountPaid 0, so the old `amountPaid ||
+      // billFinal` fallback booked their FULL bill value into BILLED, NET/GROSS,
+      // FOOD & DRINK, SC & TAX, channel and the tender mix ("Others" ballooned).
+      // Mirror venue-sales' Sales Report filter EXACTLY (the report the owner
+      // audits against): movedToBillDue (Staff F&F / BILL DUE) is checked FIRST
+      // — it stays a real sale — then comp / owner / nc_comp rows are dropped
+      // from ALL money while still counting occupancy (guests really sat there).
+      const isBillDueRow = !!(r as any).movedToBillDue;
+      const pmL = String((r as any).paymentMode || "").toLowerCase();
+      const isNcFreebie = !isBillDueRow && (
+        (r as any).complimentary === true || (r as any).ownerTab === true ||
+        (r as any).ncComp === true || pmL.includes("nc_comp"));
+      if (isNcFreebie) {
+        const realFloorNc = countOccupancy ? REAL_TABLE_FLOOR.get((r.tableId || "").toUpperCase()) : undefined;
+        if (realFloorNc) {
+          const tid = (r.tableId || "").toUpperCase();
+          occupied[realFloorNc].add(tid);
+          if (items.length > 0) liveOrdered[realFloorNc].add(tid);
+        }
+        details.push({
+          table: (r.tableId || "").trim() || "(no table)",
+          floor: F, src: countOccupancy ? "live" : "released", paid: false,
+          billed: 0, unbilled: 0, items: items.length, channel: channelOf(r),
+          offMap: !doorFloorForTable(r.tableId || ""), occupies: !!realFloorNc,
+          name: ("NC · " + (r.customerName || (r as any).name || "")).slice(0, 22),
+        });
+        return;
+      }
       const bd = computeHodBreakdown(items);
       const subtotal = bd.subtotal;
       const foodSub = bd.foodSubtotal;

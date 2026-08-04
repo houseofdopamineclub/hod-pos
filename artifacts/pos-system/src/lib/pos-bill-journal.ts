@@ -120,9 +120,12 @@ async function commitPosBill(rec: JournaledPosBill): Promise<void> {
  * Callers should treat (written || journaled) as success; only both-false is
  * a genuine loss requiring a loud staff warning.
  */
-export async function durableWritePosBill(payload: Record<string, unknown>, docId?: string): Promise<{ written: boolean; journaled: boolean; docId: string }> {
+export async function durableWritePosBill(payload: Record<string, unknown>, docId?: string, createdAtIso?: string): Promise<{ written: boolean; journaled: boolean; docId: string }> {
   const id = docId || mintPosBillDocId();
-  const rec: JournaledPosBill = { docId: id, payload, createdAtIso: new Date().toISOString(), attempts: 0 };
+  // createdAtIso override: ONLY duplicates use it (reprint fidelity — the
+  // printed Date line must stay the original night). Real invoices always
+  // stamp NOW so the GST window is never gamed.
+  const rec: JournaledPosBill = { docId: id, payload, createdAtIso: createdAtIso || new Date().toISOString(), attempts: 0 };
   const journaled = journalPosBill(rec);
   startPosBillJournalFlusher(); // lazy — any page that prints bills gets retries
   try {

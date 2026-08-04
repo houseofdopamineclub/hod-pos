@@ -215,6 +215,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           tenders: enrichedTenders,
           reprintReason: b.reprintReason || kb?.reprintReason,
           reprintApprovedBy: b.reprintApprovedBy || kb?.reprintApprovedBy,
+          reprintedBy: b.reprintedBy || kb?.reprintedBy,
+          reprintedAt: b.reprintedAt || kb?.reprintedAt,
           prePayment: b.prePayment || kb?.prePayment,
         };
         out.push({ kind: "bill", at: b.at, row: enrichedRow, tenders: enrichedTenders, floorLabel: kb?.floorLabel || "" });
@@ -256,6 +258,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           captain: kb.staff, paymentMethod: kb.paymentMethod,
           tenders: kb.tenders,
           reprintReason: kb.reprintReason, reprintApprovedBy: kb.reprintApprovedBy,
+          reprintedBy: kb.reprintedBy, reprintedAt: kb.reprintedAt,
           prePayment: kb.prePayment,
         };
         out.push({ kind: "bill", at: kb.at, row: syntheticRow, tenders: kb.tenders, floorLabel: kb.floorLabel || "" });
@@ -341,6 +344,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           tax: money((b.cgst || 0) + (b.sgst || 0)),
           captain: b.staff, paymentMethod: b.paymentMethod,
           reprintReason: b.reprintReason, reprintApprovedBy: b.reprintApprovedBy,
+          reprintedBy: b.reprintedBy, reprintedAt: b.reprintedAt,
           prePayment: b.prePayment,
         },
       }));
@@ -857,6 +861,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             tax: money((b.cgst || 0) + (b.sgst || 0)),
             captain: b.staff, paymentMethod: b.paymentMethod,
             reprintReason: b.reprintReason, reprintApprovedBy: b.reprintApprovedBy,
+            reprintedBy: b.reprintedBy, reprintedAt: b.reprintedAt,
             prePayment: b.prePayment,
           },
         });
@@ -1717,10 +1722,11 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
                   return `${d} ${ok ? "✓ printed" : `⚠ ${p.status}${p.attempts ? ` ×${p.attempts}` : ""}`}${p.claimedBy ? ` (${p.claimedBy})` : ""}${p.lastError ? ` — ${p.lastError}` : ""}`;
                 }).join(" · ")}` : ""}
           </div>
-          {isBill && ev.row.isDuplicate && (ev.row.reprintReason || ev.row.reprintApprovedBy) && (
+          {isBill && ev.row.isDuplicate && (ev.row.reprintReason || ev.row.reprintApprovedBy || ev.row.reprintedBy) && (
             <div style={{ marginTop: 6, fontSize: 12, color: RED, fontWeight: 700 }}>
               📝 Reprint reason: {ev.row.reprintReason || "not recorded"}
               {ev.row.reprintApprovedBy && <> · approved by <strong>{ev.row.reprintApprovedBy}</strong></>}
+              {ev.row.reprintedBy && <> · reprinted by <strong>{ev.row.reprintedBy}</strong>{ev.row.reprintedAt && <> at {new Date(ev.row.reprintedAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</>}</>}
             </div>
           )}
         </div>
@@ -1772,10 +1778,11 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
           {/* 🆕 2026-07-25 (owner) — reprint accountability on the DUPLICATE row:
               reason + approver captured by the reprint popup. Older duplicates
               (before this change) have no reason on record. */}
-          {isDup && (r.reprintReason || r.reprintApprovedBy) && (
+          {isDup && (r.reprintReason || r.reprintApprovedBy || r.reprintedBy) && (
             <div style={{ fontSize: 12, color: RED, fontWeight: 700, marginTop: 3 }}>
               📝 {r.reprintReason || "no reason recorded"}
               {r.reprintApprovedBy && <> · approved by <strong>{r.reprintApprovedBy}</strong></>}
+              {r.reprintedBy && <> · reprinted by <strong>{r.reprintedBy}</strong>{r.reprintedAt && <> at {new Date(r.reprintedAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</>}</>}
             </div>
           )}
         </div>
