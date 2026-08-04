@@ -503,7 +503,11 @@ export async function upsertOpenOwnerRound(
    *  the settling table (captain settle path). Recorded on the tab so the GST
    *  export can drop that print deterministically. */
   sourceInvoiceNumber?: string | null,
-): Promise<{ id: string; amountDue: number; created: boolean }> {
+  // 🆕 2026-08-04 (owner: "the OWNER paper bill shows only a token, not the NC
+  // number") — the return now carries ncInvoiceNumber so the print path can put
+  // the register serial (NC2627xxx) on the paper. Fresh tabs return the freshly
+  // allocated serial; appended rounds return the tab's existing serial.
+): Promise<{ id: string; amountDue: number; created: boolean; ncInvoiceNumber: string | null }> {
   const night = getOperationalNightStr();
   const at = new Date().toISOString();
   const sub = computeItemSubtotal(roundItems); // item price only, NO tax
@@ -542,7 +546,7 @@ export async function upsertOpenOwnerRound(
             ? { sourceInvoiceNumbers: _uniqPush(data.sourceInvoiceNumbers, sourceInvoiceNumber) }
             : {}),
         });
-        return { id: existingOpenId, amountDue: totalBill, created: false };
+        return { id: existingOpenId, amountDue: totalBill, created: false, ncInvoiceNumber: data.ncInvoiceNumber || null };
       });
       if (res) return res;
     } catch (e) {
@@ -584,7 +588,7 @@ export async function upsertOpenOwnerRound(
     lastRoundNight: night,
     clearedAt: null, clearedBy: null,
   });
-  return { id: ref.id, amountDue: totalBill, created: true };
+  return { id: ref.id, amountDue: totalBill, created: true, ncInvoiceNumber: ownerNcInvNum };
 }
 
 /** Record a PARTIAL (or full) payment against an NC BILL DUE tab. Recomputes the

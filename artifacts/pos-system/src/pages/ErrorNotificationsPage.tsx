@@ -56,10 +56,19 @@ const tsMs = (v: unknown): number => {
   return 0;
 };
 
-async function loadAll(night: string): Promise<AllData> {
+// 🆕 2026-08-04 (owner) — RANGE support: the tab can now load a span of nights
+// (from → to, capped at 31) so the boss can pull a week/month of captain
+// errors and download it as one CSV to share. Per-night collections
+// (reservations/history/covers/KDS) loop night by night; the two time-window
+// reads (bills, KOT prints) run ONCE over the whole span.
+async function loadAll(nights: string[]): Promise<AllData> {
   const out: AllData = { disc: [], sc: [], dup: [], voids: [], open: [], delay: [], unprinted: [], xfer: [] };
   const nowMs = Date.now();
-  const startMs = nightStartMs(night);
+  const sorted = [...nights].sort();
+  const startMs = nightStartMs(sorted[0]);
+  const endMs = Math.min(nowMs, nightStartMs(sorted[sorted.length - 1]) + 24 * 3600_000);
+  const seenXfer = new Set<string>();
+  for (const night of sorted) {
 
   // ── reservations (live + archived) — discounts, SC, voids, transfers, open tables
   const resDocs: Array<{ live: boolean; data: Record<string, unknown> }> = [];
@@ -69,7 +78,6 @@ async function loadAll(night: string): Promise<AllData> {
       snap.forEach((d) => resDocs.push({ live: col === "tableReservations", data: d.data() as Record<string, unknown> }));
     } catch (e) { console.warn("[errornotif] res load", col, e); }
   }
-  const seenXfer = new Set<string>();
   for (const { live, data: r } of resDocs) {
     const tableId = String(r.tableId || "");
     const customer = String(r.customerName || "");
@@ -187,38 +195,6 @@ async function loadAll(night: string): Promise<AllData> {
     });
   } catch (e) { console.warn("[errornotif] covers load", e); }
 
-  // ── posKOTs — duplicate bills (with reprint reason)
-  try {
-    const { bills } = await getBillKotPrintsByRange(startMs, nowMs);
-    for (const b of bills) {
-      if (!b.isDuplicate) continue;
-      out.dup.push({
-        at: b.at, billNumber: b.billNumber || "—", tableId: b.tableId, staff: b.staff,
-        total: Math.round(b.total || 0), reason: b.reprintReason || "", approvedBy: b.reprintApprovedBy || "",
-        customer: b.customerName || "",
-      });
-    }
-  } catch (e) { console.warn("[errornotif] bills load", e); }
-
-  // ── posKOTs — KOTs whose paper never came out
-  try {
-    const kots = await getRecentKotPrints(600);
-    for (const k of kots) {
-      if ((k.createdAt || 0) < startMs) continue;
-      const prints = (k as { prints?: Record<string, { status: string; attempts: number; lastError: string | null }> }).prints;
-      if (!prints) continue;
-      for (const [dest, p] of Object.entries(prints)) {
-        if (p.status === "printed" || p.status === "done") continue;
-        // give the print server a grace window — freshly-fired chits are "pending" for a few seconds
-        if (p.status === "pending" && nowMs - (k.createdAt || 0) < 3 * 60_000) continue;
-        out.unprinted.push({
-          at: new Date(k.createdAt || nowMs).toISOString(), tableId: k.tableId, staff: k.staff,
-          roundNum: k.roundNum, dest, status: p.status, attempts: p.attempts || 0, lastError: p.lastError || "",
-        });
-      }
-    }
-  } catch (e) { console.warn("[errornotif] kot prints load", e); }
-
   // ── KDS — delayed items (punch → bump over 15 min; never-bumped rows count too)
   try {
     const snap = await getDocsFromServer(query(collection(db, "posKDSItems"), where("opNight", "==", night), limit(1500)));
@@ -242,6 +218,42 @@ async function loadAll(night: string): Promise<AllData> {
       });
     });
   } catch (e) { console.warn("[errornotif] kds load", e); }
+
+  } // end per-night loop
+
+  // ── posKOTs — duplicate bills (with reprint reason)
+  try {
+    const { bills } = await getBillKotPrintsByRange(startMs, endMs);
+    for (const b of bills) {
+      if (!b.isDuplicate) continue;
+      out.dup.push({
+        at: b.at, billNumber: b.billNumber || "—", tableId: b.tableId, staff: b.staff,
+        total: Math.round(b.total || 0), reason: b.reprintReason || "", approvedBy: b.reprintApprovedBy || "",
+        customer: b.customerName || "",
+      });
+    }
+  } catch (e) { console.warn("[errornotif] bills load", e); }
+
+  // ── posKOTs — KOTs whose paper never came out
+  try {
+    // Range-mode read: explicit time window (latest-600 would undercount
+    // multi-night spans); 5000 rows is the safety valve, plenty for 31 nights.
+    const kots = await getRecentKotPrints(5000, { startMs, endMs });
+    for (const k of kots) {
+      if ((k.createdAt || 0) < startMs || (k.createdAt || 0) > endMs) continue;
+      const prints = (k as { prints?: Record<string, { status: string; attempts: number; lastError: string | null }> }).prints;
+      if (!prints) continue;
+      for (const [dest, p] of Object.entries(prints)) {
+        if (p.status === "printed" || p.status === "done") continue;
+        // give the print server a grace window — freshly-fired chits are "pending" for a few seconds
+        if (p.status === "pending" && nowMs - (k.createdAt || 0) < 3 * 60_000) continue;
+        out.unprinted.push({
+          at: new Date(k.createdAt || nowMs).toISOString(), tableId: k.tableId, staff: k.staff,
+          roundNum: k.roundNum, dest, status: p.status, attempts: p.attempts || 0, lastError: p.lastError || "",
+        });
+      }
+    }
+  } catch (e) { console.warn("[errornotif] kot prints load", e); }
 
   // newest first everywhere
   const byAtDesc = <T extends { at: string | number }>(a: T, b: T) => (new Date(a.at).getTime() < new Date(b.at).getTime() ? 1 : -1);
@@ -295,32 +307,119 @@ const Money = ({ v, color = "#B91C1C" }: { v: number; color?: string }) => (
   <b style={{ fontFamily: "monospace", fontSize: 14, color }}>₹{Math.round(v).toLocaleString("en-IN")}</b>
 );
 
+// Every night string from `from` to `to` inclusive, capped at 31 nights.
+function nightsBetween(from: string, to: string): string[] {
+  const a = from <= to ? from : to, b = from <= to ? to : from;
+  const outN: string[] = [];
+  const d = new Date(`${a}T12:00:00+05:30`);
+  for (let i = 0; i < 31; i++) {
+    const s = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    outN.push(s);
+    if (s >= b) break;
+    d.setDate(d.getDate() + 1);
+  }
+  return outN;
+}
+
 export default function ErrorNotificationsPage() {
   const night = getOperationalNightStr();
+  // 🆕 2026-08-04 (owner) — date-range picker + CSV download so the boss can
+  // pull a span of nights and share each captain's errors with them.
+  const [from, setFrom] = useState(night);
+  const [to, setTo] = useState(night);
+  const [loadedRange, setLoadedRange] = useState<[string, string]>([night, night]);
   const [data, setData] = useState<AllData>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [loadedAt, setLoadedAt] = useState<number>(0);
 
-  const refresh = async () => {
+  const refresh = async (f = from, t = to) => {
     setLoading(true);
-    try { setData(await loadAll(night)); setLoadedAt(Date.now()); }
+    try { setData(await loadAll(nightsBetween(f, t))); setLoadedAt(Date.now()); setLoadedRange([f, t]); }
     finally { setLoading(false); }
   };
   useEffect(() => { refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const past3 = Date.now() >= threeAmMs(night);
   const openRows = data.open;
+  const lateOpen = useMemo(() => openRows.filter((r) => r.past3am), [openRows]);
   const discTotal = useMemo(() => data.disc.reduce((s, r) => s + r.amount, 0), [data.disc]);
+  const singleNight = loadedRange[0] === loadedRange[1];
+  const rangeLabel = singleNight ? `Night ${loadedRange[0]}` : `Nights ${loadedRange[0]} → ${loadedRange[1]}`;
+
+  const downloadCsv = () => {
+    const esc = (v: string | number) => {
+      const s = String(v ?? "");
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const row = (cells: Array<string | number>) => L.push(cells.map(esc).join(","));
+    const L: string[] = [];
+    L.push("HOD ERROR NOTIFICATIONS REPORT");
+    row(["Range", `${loadedRange[0]} to ${loadedRange[1]}`]);
+    row(["Downloaded", new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })]);
+    L.push("");
+    L.push(`IN-HOUSE DISCOUNTS BY CAPTAINS (${data.disc.length}) — total given Rs ${Math.round(discTotal)}`);
+    row(["WHEN", "WHERE", "TABLE/REF", "CAPTAIN", "CUSTOMER", "% OFF", "BILL BEFORE (Rs)", "GIVEN (Rs)", "BILL NO", "REASON", "APPROVED BY"]);
+    data.disc.forEach((r) => row([fmtT(r.at), r.where, r.tableId, r.captain, r.customer, r.pct, Math.round(r.before), Math.round(r.amount), r.billNo, r.reason, r.approvedBy]));
+    L.push("");
+    L.push(`SERVICE CHARGE TOGGLED OFF / WAIVED (${data.sc.length})`);
+    row(["WHEN", "TABLE", "BY", "KIND", "SC BEFORE (Rs)", "SC AFTER (Rs)", "TAB (Rs)", "CUSTOMER", "REASON", "IN TOTALS?"]);
+    data.sc.forEach((r) => row([fmtT(r.at), r.tableId, r.by, r.kind, Math.round(r.valueBefore), Math.round(r.valueAfter), Math.round(r.tabTotal), r.customer, r.reason, r.toggleOnly ? "NO (live toggle)" : "YES (final waiver)"]));
+    L.push("");
+    L.push(`BILL REPRINTS / DUPLICATES (${data.dup.length})`);
+    row(["WHEN", "BILL NO", "TABLE", "STAFF", "CUSTOMER", "TOTAL (Rs)", "REASON", "APPROVED BY"]);
+    data.dup.forEach((r) => row([fmtT(r.at), r.billNumber, r.tableId, r.staff, r.customer, Math.round(r.total), r.reason, r.approvedBy]));
+    L.push("");
+    L.push(`BILL / ITEM VOIDS (${data.voids.length})`);
+    row(["WHEN", "TABLE", "ROUND", "VOIDED BY", "CAPTAIN", "CUSTOMER", "KIND", "ITEMS", "VALUE LOST (Rs)", "REASON"]);
+    data.voids.forEach((r) => row([fmtT(r.at), r.tableId, r.roundNum, r.by, r.captain, r.customer, r.voidKind === "bill-void" ? "WHOLE BILL" : "ITEMS", r.items.map((it) => `${it.n} x${it.qty}`).join(" | "), Math.round(r.valueLost), r.reason]));
+    L.push("");
+    L.push(`UNSETTLED TABLES PAST 3:00 AM (${lateOpen.length})`);
+    row(["TABLE", "FLOOR", "CUSTOMER", "CAPTAIN", "RUNNING TAB (Rs)", "OPENED"]);
+    lateOpen.forEach((r) => row([r.tableId, r.floor, r.customer, r.captain, Math.round(r.amount), r.openedAt ? fmtT(r.openedAt) : ""]));
+    L.push("");
+    L.push(`DELAYED KITCHEN ITEMS — PUNCH TO BUMP OVER 15 MIN (${data.delay.length})`);
+    row(["WHEN FIRED", "ITEM", "QTY", "TABLE", "PUNCHED BY", "MINUTES", "BUMPED?", "BUMPED BY", "SEVERITY"]);
+    data.delay.forEach((r) => row([fmtT(r.at), r.item, r.qty, r.table, r.staff, r.mins, r.bumped ? "YES" : "NOT BUMPED", r.bumpedBy, r.severity === "red" ? "RED (>20 min)" : "AMBER (15-20 min)"]));
+    L.push("");
+    L.push(`KOTS THAT NEVER PRINTED ON PAPER (${data.unprinted.length})`);
+    row(["WHEN", "TABLE", "ROUND", "STAFF", "PRINTER", "STATUS", "ATTEMPTS", "LAST ERROR"]);
+    data.unprinted.forEach((r) => row([fmtT(r.at), r.tableId, r.roundNum, r.staff, r.dest, r.status.toUpperCase(), r.attempts, r.lastError]));
+    L.push("");
+    L.push(`TABLE-TO-TABLE TRANSFERS (${data.xfer.length})`);
+    row(["WHEN", "BY", "FROM", "TO", "ROUND", "SCOPE", "VALUE (Rs)"]);
+    data.xfer.forEach((r) => row([fmtT(r.at), r.by, r.from, r.to, r.roundNum, r.partial ? "PART OF ROUND" : "WHOLE ROUND", Math.round(r.value)]));
+    const blob = new Blob(["\uFEFF" + L.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `HOD-ERROR-NOTIFICATIONS-${loadedRange[0]}${singleNight ? "" : `_to_${loadedRange[1]}`}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 1100 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-        <div style={{ fontWeight: 900, fontSize: 16 }}>⚠️ Error Notifications · Night {night}</div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ fontWeight: 900, fontSize: 16 }}>⚠️ Error Notifications · {rangeLabel}</div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {loadedAt > 0 && <span style={{ fontSize: 11, fontWeight: 700, color: "#555" }}>updated {fmtT(loadedAt)}</span>}
-          <button onClick={refresh} disabled={loading} style={{ padding: "6px 14px", fontWeight: 900, fontSize: 13,
+          <label style={{ fontSize: 11, fontWeight: 800 }}>From{" "}
+            <input type="date" value={from} max={night} onChange={(e) => setFrom(e.target.value)}
+              style={{ padding: "4px 6px", border: "2px solid #000", fontWeight: 700, fontSize: 12 }} />
+          </label>
+          <label style={{ fontSize: 11, fontWeight: 800 }}>To{" "}
+            <input type="date" value={to} max={night} onChange={(e) => setTo(e.target.value)}
+              style={{ padding: "4px 6px", border: "2px solid #000", fontWeight: 700, fontSize: 12 }} />
+          </label>
+          <button onClick={() => refresh()} disabled={loading || !from || !to} style={{ padding: "6px 14px", fontWeight: 900, fontSize: 13,
             border: "2px solid #000", background: loading ? "#ddd" : "#FF90E8", boxShadow: SHADOW, cursor: "pointer" }}>
-            {loading ? "Loading…" : "↻ Refresh"}
+            {loading ? "Loading…" : "↻ Load"}
+          </button>
+          <button onClick={downloadCsv} disabled={loading} style={{ padding: "6px 14px", fontWeight: 900, fontSize: 13,
+            border: "2px solid #000", background: loading ? "#ddd" : "#FFC900", boxShadow: SHADOW, cursor: "pointer" }}>
+            ⬇ Download CSV
           </button>
         </div>
       </div>
@@ -390,11 +489,11 @@ export default function ErrorNotificationsPage() {
         ))}
       </Section>
 
-      <Section icon="🌙" title="Unsettled tables past 3:00 AM" count={past3 ? openRows.length : 0} tone="red"
-        note={past3
+      <Section icon="🌙" title="Unsettled tables past 3:00 AM" count={lateOpen.length} tone="red"
+        note={lateOpen.length > 0 || past3 || openRows.length === 0
           ? "Tables still open past 3 AM — every one of these should be settled or explained."
           : `Night in progress — ${openRows.length} table(s) currently running. They appear here as errors only after 3:00 AM.`}>
-        {past3 && openRows.map((r, i) => (
+        {lateOpen.map((r, i) => (
           <Card key={i}>
             <b>Table {r.tableId}{r.floor ? ` · ${r.floor}` : ""}</b>
             {r.customer && <span>🙋 {r.customer}</span>}
@@ -449,7 +548,7 @@ export default function ErrorNotificationsPage() {
       </Section>
 
       <div style={{ fontSize: 11, fontWeight: 700, color: "#555" }}>
-        Snapshot loads when you open this tab — tap ↻ Refresh for the latest. Same night window as Audit (noon to noon).
+        Snapshot loads when you open this tab — pick a date range and tap ↻ Load (max 31 nights), then ⬇ Download CSV to share with the captains. Same night window as Audit (noon to noon).
       </div>
     </div>
   );

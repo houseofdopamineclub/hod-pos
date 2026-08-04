@@ -4533,7 +4533,7 @@ export async function recordWalkInDiscountOverride(
 /** Audit-page helper: pull the most recent KOT print docs (kind != "bill")
  *  from posKOTs. Used by AuditPage to surface KOT activity alongside bill
  *  prints and voids. Returns lightweight rows ordered newest-first. */
-export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
+export async function getRecentKotPrints(maxRows = 200, rangeMs?: { startMs: number; endMs: number }): Promise<Array<{
   id: string; tableId: string; customerName?: string; staff: string;
   roundNum: number; itemCount: number; roundTotal: number; time: string;
   destinations: string[]; createdAt: number; isDuplicate: boolean;
@@ -4552,11 +4552,24 @@ export async function getRecentKotPrints(maxRows = 200): Promise<Array<{
    *  so a "KOT didn't trigger" complaint is diagnosable from the tablet. */
   prints?: Record<string, { status: string; claimedBy: string | null; printedBy: string | null; printedAt: string | null; attempts: number; lastError: string | null }>;
 }>> {
-  const q = query(
-    collection(db, "posKOTs"),
-    orderBy("createdAt", "desc"),
-    limit(maxRows),
-  );
+  // 🆕 2026-08-04 (Error Notifications range mode) — optional TIME WINDOW.
+  // The latest-N query silently undercounts multi-night ranges (busy venue →
+  // 600 rows may not even reach yesterday), so range callers pass an explicit
+  // [startMs, endMs] window instead. Single-field range + same-field orderBy
+  // needs no composite index. maxRows stays as a safety valve.
+  const q = rangeMs
+    ? query(
+        collection(db, "posKOTs"),
+        where("createdAt", ">=", Timestamp.fromMillis(rangeMs.startMs)),
+        where("createdAt", "<=", Timestamp.fromMillis(rangeMs.endMs)),
+        orderBy("createdAt", "desc"),
+        limit(maxRows),
+      )
+    : query(
+        collection(db, "posKOTs"),
+        orderBy("createdAt", "desc"),
+        limit(maxRows),
+      );
   const snap = await getDocs(q);
   const rows: Array<{
     id: string; tableId: string; customerName?: string; staff: string;

@@ -5484,6 +5484,11 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           paymentMethod: "OWNER — OWED",
           approvedBy: approvedBy.trim() || undefined,
           notes: ncNote.trim() || undefined,
+          // 🆕 2026-08-04 (owner) — print the NC register serial (NC2627xxx) on
+          // the paper, same as comp/ladies slips. The upsert returns the tab's
+          // serial (fresh allocation or the existing tab's number). If
+          // allocation ever failed (fail-open), the slip prints token-only.
+          billNumber: res.ncInvoiceNumber || undefined,
           token,
         }));
         due = res.amountDue; label = "OWNER — OWED";
