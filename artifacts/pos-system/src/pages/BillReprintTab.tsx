@@ -56,9 +56,15 @@ export default function BillReprintTab({ staffName }: { staffName: string }) {
     const pin = await centeredTextPrompt("REPRINT BILL", `🔒 MANAGER PIN REQUIRED\n\nREPRINT BILL ${b.billNumber || b.id}\n(${b.customerName || b.tableId} · ${inr(b.amounts.total)})\n\nENTER 4-DIGIT MANAGER PIN:`, { brutalist: true });
     if (!pin) return;
     if (!(await checkManagerPin(pin))) { await centeredAlert("WRONG PIN", "❌ WRONG MANAGER PIN.", "error", true); return; }
+    // 🆕 2026-08-04 (owner) — a duplicate CANNOT print without a reason
+    // (printBill refuses reasonless duplicates). Cancel/empty = no print.
+    const reason = await centeredTextPrompt("REPRINT REASON", `🧾 REPRINT ${b.billNumber || b.id}\n\nWHY is a duplicate needed?\n(e.g. paper jam, customer copy, accountant copy)`, { brutalist: true });
+    if (!reason || !reason.trim()) return;
+    const approver = await centeredTextPrompt("APPROVED BY", "APPROVED BY (manager name):", { brutalist: true });
+    if (approver === null) return;
     setPrintingId(b.id);
     try {
-      const ok = await reprintStoredBill(b, staffName);
+      const ok = await reprintStoredBill(b, staffName, reason.trim().slice(0, 200), (approver || "").trim().slice(0, 60));
       if (ok) setPrintedIds((m) => ({ ...m, [b.id]: true }));
       else await centeredAlert("PRINT FAILED", "❌ Print failed — check the printer and try again.", "error", true);
     } finally {

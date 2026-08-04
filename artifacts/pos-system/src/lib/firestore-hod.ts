@@ -7943,6 +7943,15 @@ export async function printBill(data: {
   // journaled, false on true failure. The doc id feeds the 90s bill-stuck
   // watchdog (same probe as KOTs) so a bill that never prints alerts loudly.
 }): Promise<string | false> {
+  // 🆕 2026-08-04 (owner: "no reason logged" duplicates in Error Notifications)
+  // — FAIL-CLOSED guard at the single choke point every bill print goes
+  // through: a DUPLICATE bill may not print without a reason. All legit paths
+  // already supply one (manual reprints prompt the captain/bartender; settle
+  // auto-chits stamp a system reason) — anything else is an unaccounted
+  // duplicate and must be refused, not silently printed.
+  if (data.isDuplicate && !(data.reprintReason || "").trim()) {
+    throw new Error("DUPLICATE bill blocked — a reprint reason is required. Use the REPRINT button and enter why.");
+  }
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
     const dest = floorTag(tabletFloor, "bill");
@@ -8233,7 +8242,12 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
 
 /** Reprint a stored bill on THIS tablet's bill printer. Always flagged
  *  DUPLICATE so the paper can't be mistaken for a fresh invoice. */
-export async function reprintStoredBill(bill: StoredBillDoc, byStaff: string): Promise<string | false> {
+export async function reprintStoredBill(
+  bill: StoredBillDoc, byStaff: string,
+  // 🆕 2026-08-04 (owner) — reason is now MANDATORY on every duplicate print
+  // (printBill fail-closes without one); the Boss reprint tab prompts for it.
+  reprintReason?: string, reprintApprovedBy?: string,
+): Promise<string | false> {
   if (!bill.billNumber) {
     // No invoice serial on the source doc — reprint would enter the invoice
     // stream un-addressable. Log loudly; still print (paper copy is the goal).
@@ -8257,6 +8271,8 @@ export async function reprintStoredBill(bill: StoredBillDoc, byStaff: string): P
     tenders: bill.tenders || undefined,
     billNumber: bill.billNumber || undefined,
     isDuplicate: true,
+    reprintReason: (reprintReason || "").trim() || undefined,
+    reprintApprovedBy: (reprintApprovedBy || "").trim() || undefined,
     roundBill: bill.roundBill,
     approvedBy: bill.approvedBy || undefined,
     notes: bill.notes || undefined,

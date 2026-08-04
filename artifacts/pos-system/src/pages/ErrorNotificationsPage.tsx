@@ -27,7 +27,13 @@ const fmtT = (iso: string | number) =>
 
 // ── row models ──────────────────────────────────────────────────────────────
 interface DiscRow { at: string; where: "TABLE" | "BAR"; tableId: string; captain: string; pct: number; before: number; amount: number; reason: string; approvedBy: string; customer: string; billNo: string }
-interface ScRow { at: string; tableId: string; by: string; kind: string; valueBefore: number; valueAfter: number; tabTotal: number; reason: string; customer: string; toggleOnly: boolean }
+// 🆕 2026-08-04 (owner: "count says 15 but there are only 7 incidents") — ONE
+// row per table/tab SC incident. The audit log stamps every step of the SC
+// lifecycle (live toggle at the bill screen, reduce, restore, final waiver at
+// settle), so one incident used to render 2–3 confusing blocks. We collapse
+// all sc-* entries of a reservation into a single row; `actions` lists the
+// steps for the drill-down text and `waived` marks a final settle waiver.
+interface ScRow { at: string; tableId: string; by: string; customer: string; scBefore: number; scAfter: number; tabTotal: number; reason: string; waived: boolean; actions: string }
 interface DupRow { at: string; billNumber: string; tableId: string; staff: string; total: number; reason: string; approvedBy: string; customer: string }
 interface VoidRow { at: string; tableId: string; by: string; roundNum: number; items: Array<{ n: string; qty: number }>; valueLost: number; reason: string; voidKind: string; customer: string; captain: string }
 interface OpenRow { tableId: string; floor: string; customer: string; captain: string; amount: number; openedAt: string; past3am: boolean }
@@ -104,16 +110,25 @@ async function loadAll(nights: string[]): Promise<AllData> {
       });
     }
 
-    // 2. SC toggles/waivers (same rows as Audit → Service Charges).
-    for (const e of ovLog) {
-      const kind = String(e.kind || "");
-      if (!kind.startsWith("sc")) continue;
-      out.sc.push({
-        at: String(e.at || ""), tableId, by: String(e.by || ""), kind,
-        valueBefore: Number(e.valueBefore) || 0, valueAfter: Number(e.valueAfter) || 0,
-        tabTotal: Number(e.tabTotal) || 0, reason: String(e.reason || ""), customer,
-        toggleOnly: kind.startsWith("sc-toggle") || kind === "sc-reduce" || kind === "sc-restore",
-      });
+    // 2. SC toggles/waivers — collapsed to ONE incident row per tab (the log
+    //    keeps every lifecycle step; Audit → Service Charges still shows all).
+    {
+      const scEntries = ovLog.filter((e) => String(e.kind || "").startsWith("sc"));
+      if (scEntries.length > 0) {
+        const last = scEntries[scEntries.length - 1];
+        const waiver = [...scEntries].reverse().find((e) => !String(e.kind || "").startsWith("sc-toggle") && e.kind !== "sc-reduce" && e.kind !== "sc-restore");
+        const final = waiver || last;
+        const scBefore = Math.max(...scEntries.map((e) => Number(e.valueBefore) || 0));
+        const tabTotal = Math.max(...scEntries.map((e) => Number(e.tabTotal) || 0));
+        const reasons = [...new Set(scEntries.map((e) => String(e.reason || "").trim()).filter(Boolean))];
+        const actions = scEntries.map((e) => String(e.kind || "").replace(/^sc-/, "").replace(/-/g, " ")).join(" → ");
+        out.sc.push({
+          at: String(final.at || last.at || ""), tableId,
+          by: String(final.by || last.by || ""), customer,
+          scBefore, scAfter: Number(final.valueAfter) || 0, tabTotal,
+          reason: reasons.join(" · "), waived: !!waiver, actions,
+        });
+      }
     }
 
     // 4. voids
@@ -363,7 +378,7 @@ export default function ErrorNotificationsPage() {
     L.push("");
     L.push(`SERVICE CHARGE TOGGLED OFF / WAIVED (${data.sc.length})`);
     row(["WHEN", "TABLE", "BY", "KIND", "SC BEFORE (Rs)", "SC AFTER (Rs)", "TAB (Rs)", "CUSTOMER", "REASON", "IN TOTALS?"]);
-    data.sc.forEach((r) => row([fmtT(r.at), r.tableId, r.by, r.kind, Math.round(r.valueBefore), Math.round(r.valueAfter), Math.round(r.tabTotal), r.customer, r.reason, r.toggleOnly ? "NO (live toggle)" : "YES (final waiver)"]));
+    data.sc.forEach((r) => row([fmtT(r.at), r.tableId, r.by, r.actions, Math.round(r.scBefore), Math.round(r.scAfter), Math.round(r.tabTotal), r.customer, r.reason, r.waived ? "YES (final waiver)" : "NO (live toggle)"]));
     L.push("");
     L.push(`BILL REPRINTS / DUPLICATES (${data.dup.length})`);
     row(["WHEN", "BILL NO", "TABLE", "STAFF", "CUSTOMER", "TOTAL (Rs)", "REASON", "APPROVED BY"]);
@@ -443,18 +458,18 @@ export default function ErrorNotificationsPage() {
       </Section>
 
       <Section icon="🚫" title="Service charge toggled off / waived" count={data.sc.length} tone="amber"
-        note="Same rows as Audit → Service Charges. Grey = live toggle at the bill screen (not in ₹ totals); red = final waiver at settle.">
+        note="One row per table — all steps of the same incident (toggle, reduce, waiver) are combined. Full step-by-step trail in Audit → Service Charges.">
         {data.sc.map((r, i) => (
-          <Card key={i} tone={r.toggleOnly ? "grey" : "amber"}>
+          <Card key={i} tone={r.waived ? "amber" : "grey"}>
             <span>{fmtT(r.at)}</span>
             <b>Table {r.tableId}</b>
             {r.customer && <span>🙋 {r.customer}</span>}
             <span>👤 {r.by || "—"}</span>
-            <span>{r.kind.replace(/^sc-/, "SC ").replace(/-/g, " ")}</span>
-            <span>SC ₹{Math.round(r.valueBefore)} → ₹{Math.round(r.valueAfter)}</span>
+            <span>{r.waived ? "SC waived" : "SC toggled off"}</span>
+            <span>SC ₹{Math.round(r.scBefore)} → ₹{Math.round(r.scAfter)}</span>
             {r.tabTotal > 0 && <span>tab ₹{Math.round(r.tabTotal).toLocaleString("en-IN")}</span>}
+            {r.actions.includes("→") && <span style={{ color: "#666" }}>· {r.actions}</span>}
             <span>📝 {r.reason || <i style={{ color: "#999" }}>no reason</i>}</span>
-            {r.toggleOnly && <span style={{ color: "#666" }}>· at toggle — not in totals</span>}
           </Card>
         ))}
       </Section>
