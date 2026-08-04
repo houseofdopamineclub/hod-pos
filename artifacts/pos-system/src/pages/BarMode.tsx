@@ -5063,8 +5063,21 @@ export function BarReportsModal({ onClose, embedded }: { onClose: () => void; em
 
             {/* WALLETS / WALK-INS / TOTAL COLLECTED — bold tables inside the box */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, marginBottom: 12 }}>
+              {/* 🆕 2026-08-04 (owner: "door says ₹X, bar says more — why?") —
+                  the bar tile is BIGGER than the Door report by design: it also
+                  counts money the door never sees — (a) recharges made at the
+                  bar/online AFTER entry and (b) direct cash/UPI taken at the bar
+                  when a wallet runs out. Break those out so Door + these lines
+                  reconciles to this tile instead of looking wrong. */}
               <StatTable label="WALLETS SCANNED" count={scanned.length}
-                rows={[["Total Collected", fmtRs(sumCollected(scanned))], ["Total Redeemed", fmtRs(sumRedeemed(scanned))]]} />
+                rows={[
+                  ["Total Collected", fmtRs(sumCollected(scanned))],
+                  ...(scanned.reduce((s, c) => s + (Number((c as any).topUpTotal) || 0), 0) > 0
+                    ? [["· incl. recharges after entry", fmtRs(scanned.reduce((s, c) => s + (Number((c as any).topUpTotal) || 0), 0))] as [string, string]] : []),
+                  ...(scanned.reduce((s, c) => s + directMoney(c), 0) > 0
+                    ? [["· incl. paid direct at bar", fmtRs(scanned.reduce((s, c) => s + directMoney(c), 0))] as [string, string]] : []),
+                  ["Total Redeemed", fmtRs(sumRedeemed(scanned))],
+                ]} />
               <StatTable label="WALK-INS" count={walkins.length}
                 rows={[["Total Collected", fmtRs(sumCollected(walkins))], ["Total Redeemed", fmtRs(sumRedeemed(walkins))]]} />
               <StatTable label="TOTAL COLLECTED" count={activated.length + ncCollectedCount}

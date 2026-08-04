@@ -941,6 +941,25 @@ export default function KitchenMode() {
                     <span style={{ display: "inline-block", padding: "2px 10px", borderRadius: 6, border: "2px solid #000", background: "#FF90E8", fontSize: 13, fontWeight: 900, color: "#000", flexShrink: 0 }}>
                       {r.tableLabel || "—"}
                     </span>
+                    {/* 🆕 2026-08-04 (owner) — PREPARATION TIME: fired → bumped, so the
+                        chef sees how long each dish took. ≤15 min green, 15–20 amber,
+                        >20 red. Missing/garbled stamps (legacy rows, clock skew → negative)
+                        show a grey "—" instead of a wrong number. */}
+                    {(() => {
+                      let mins: number | null = null;
+                      try {
+                        const f = r.firedAt?.toDate?.()?.getTime?.();
+                        const b = r.readyAt?.toDate?.()?.getTime?.();
+                        if (f && b && b >= f) mins = Math.round((b - f) / 60000);
+                      } catch { /* keep null */ }
+                      const bg = mins == null ? "#E5E5E0" : mins <= 15 ? "#23A094" : mins <= 20 ? "#FFC900" : "#FF5733";
+                      const fg = mins == null ? "#6B6B6B" : mins <= 15 ? "#fff" : "#000";
+                      return (
+                        <span title="Preparation time (fired → bumped)" style={{ display: "inline-block", minWidth: 64, textAlign: "center", padding: "2px 8px", borderRadius: 6, border: "2px solid #000", background: bg, color: fg, fontSize: 12, fontWeight: 900, flexShrink: 0 }}>
+                          {mins == null ? "—" : `⏱ ${mins}m`}
+                        </span>
+                      );
+                    })()}
                     {stBadge((r.station || "main") as KdsStation)}
                     {r.readyBy && <span style={{ fontSize: 11, fontWeight: 700, color: "#6B6B6B", flexShrink: 0 }}>✓ {r.readyBy}</span>}
                     {/* 🆕 2026-07-03 (Khushi — "bump once, we can't get back") — ↩ UNBUMP

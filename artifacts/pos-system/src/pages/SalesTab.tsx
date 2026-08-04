@@ -1483,13 +1483,20 @@ function NcDashboard({
     L.push(`COUNTS IN SALES - Bill due outstanding now (bar),${Math.round(runBar)}`);
     L.push(`COUNTS IN SALES - Bill due outstanding now (captain),${Math.round(runCaptain)}`);
     L.push("");
-    L.push("TYPE,IN SALES?,PERSON,PHONE,ROLE,BY,NIGHT,ITEMS,ITEM VALUE (Rs),SC (Rs),GST (Rs),BILLED (Rs),PAID (Rs),BALANCE (Rs),STATUS,APPROVED BY");
+    // 🆕 2026-08-04 (owner: "where is the NC bill number for owners in the
+    // Excel?") — NC BILL NO column added. Uses the REAL register serial stamped
+    // at log time (ncInvoiceNumber, e.g. NC2627001). Older rows logged before
+    // the serial existed have none → blank, by design (never invent a number
+    // in a money report).
+    L.push("TYPE,NC BILL NO,IN SALES?,PERSON,PHONE,ROLE,BY,NIGHT,ITEMS,ITEM VALUE (Rs),SC (Rs),GST (Rs),BILLED (Rs),PAID (Rs),BALANCE (Rs),STATUS,APPROVED BY");
     const itemsOf = (d: BillDueDoc) => (d.items || []).map((it) => `${it.qty}x ${it.n}`).join(" | ");
     const statusOf = (d: BillDueDoc) =>
       d.status === "cleared" ? "SETTLED" : d.waived ? "WAIVED" : (d.status || "OPEN").toUpperCase();
+    const ncNoOf = (d: BillDueDoc) =>
+      String((d as BillDueDoc & { ncInvoiceNumber?: string | null }).ncInvoiceNumber || "");
     const push = (type: string, inSales: string, d: BillDueDoc, vals: { value: number; sc: number; gst: number; billed: number; paid: number; bal: number }) =>
       L.push([
-        type, inSales, d.customerName || "", d.customerPhone || "", d.role || "",
+        type, ncNoOf(d), inSales, d.customerName || "", d.customerPhone || "", d.role || "",
         d.staff || (d.staffEmployeeId ? "CAPTAIN/STAFF" : "BAR"),
         d.lastRoundNight || d.operationalNight || "", itemsOf(d),
         Math.round(vals.value), Math.round(vals.sc), Math.round(vals.gst),
@@ -1504,7 +1511,7 @@ function NcDashboard({
     compRows.forEach((d) => push("NC COMP", "NO", d, { value: compValue(d), sc: 0, gst: 0, billed: compValue(d), paid: 0, bal: 0 }));
     captainComps.forEach((c) =>
       L.push([
-        "CAPTAIN COMP BILL", "NO", c.name || "", "", "", "CAPTAIN/STAFF", c.night || "",
+        "CAPTAIN COMP BILL", String((c as any).ncInvoiceNumber || (c as any).billNumber || ""), "NO", c.name || "", "", "", "CAPTAIN/STAFF", c.night || "",
         c.tableId ? `Table ${c.tableId}` : "", Math.round(c.value || 0), 0, 0,
         Math.round(c.value || 0), 0, 0, "COMPED", c.approvedBy || "",
       ].map(esc).join(",")));
