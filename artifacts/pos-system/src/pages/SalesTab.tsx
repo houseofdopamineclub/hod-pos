@@ -181,7 +181,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
     return m;
   }, [MENU_ITEMS]);
   const autoLoaded = useRef(false);
-  const [subTab, setSubTab] = useState<"venue" | "nc" | "door" | "bar" | "captain">("venue");
+  const [subTab, setSubTab] = useState<"venue" | "nc" | "door" | "bar" | "captain" | "sales">("venue");
 
   const applyPreset = (p: Preset) => {
     setPreset(p);
@@ -912,7 +912,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
           three per-mode reports (Door / Bar / Captain) consolidated here. Only the
           active sub-tab mounts, so its Firestore subscriptions run on demand. */}
       {!ownerView && <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
-        {([["venue", "💰 VENUE SALES"], ["nc", "🎟️ NC"], ["door", "🚪 DOOR REPORTS"], ["bar", "🍸 BAR REPORTS"], ["captain", "🪩 CAPTAIN REPORTS"]] as const).map(([k, lbl]) => (
+        {([["venue", "💰 VENUE SALES"], ["nc", "🎟️ NC"], ["door", "🚪 DOOR REPORTS"], ["bar", "🍸 BAR REPORTS"], ["captain", "🪩 CAPTAIN REPORTS"], ["sales", "📊 SALES REPORT"]] as const).map(([k, lbl]) => (
           <button key={k} onClick={() => setSubTab(k)}
             style={{
               padding: "14px 24px", borderRadius: 12, border: `2px solid ${C.ink}`, cursor: "pointer",
@@ -936,6 +936,11 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       )}
       {subTab === "captain" && (
         <LiveReports />
+      )}
+      {/* 🆕 2026-08-04 (owner) — SALES REPORT: Digitory-style summary sheet,
+          every rupee from the SAME GST engine as the Audit report. */}
+      {subTab === "sales" && (
+        <SalesReportTab today={today} menuInfo={menuInfo} foodNames={foodNames} />
       )}
 
       {subTab === "venue" && (<>
@@ -1954,5 +1959,220 @@ function NcTable({ head, rows, highlightCol }: { head: string[]; rows: string[][
         ))}
       </tbody>
     </table>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  📊 SALES REPORT — Boss → Sales → SALES REPORT sub-tab (2026-08-04, owner)
+//  Digitory-style summary sheet (SALES / TAXES / DISCOUNT / PAYMENT /
+//  SERVICE / DEPARTMENT). EVERY rupee comes from the SAME GST engine as the
+//  Audit GST report (fetchGstRange: same deduped invoices, same NC handling,
+//  same prePayment exclusion) — so Net / Tax / Total / payment split match
+//  the audit CSV to the rupee, always. Only Guest Count (and the Average Per
+//  Cover derived from it) reads the settled-table records, because printed
+//  bills don't carry a party size; it is display-only context.
+// ─────────────────────────────────────────────────────────────────────────
+function SalesReportTab({ today, menuInfo, foodNames }: {
+  today: string;
+  menuInfo: Map<string, { group: string; isAlcohol: boolean }>;
+  foodNames: Set<string>;
+}) {
+  const [preset, setPreset] = useState<Preset>("today");
+  const [start, setStart] = useState(today);
+  const [end, setEnd] = useState(today);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+  const [loadedRange, setLoadedRange] = useState("");
+  type Dept = { qty: number; base: number; net: number };
+  const [rep, setRep] = useState<null | {
+    sum: GstSummary; orders: number; guests: number | null;
+    dept: Record<string, Dept>;
+  }>(null);
+  const seqRef = useRef(0);
+
+  const applyPreset = (p: Preset) => {
+    setPreset(p);
+    if (p !== "custom") { const r = rangeForPreset(p, today); setStart(r.start); setEnd(r.end); }
+  };
+
+  const load = async () => {
+    if (loading) return;
+    let s = start, e = end;
+    if (s > e) { const tmp = s; s = e; e = tmp; setStart(s); setEnd(e); }
+    const seq = ++seqRef.current;
+    setLoading(true); setErr("");
+    try {
+      // guests fetch runs in PARALLEL and FAILS OPEN (guest count is context,
+      // never money) — the GST fetch failing fails the whole load (fail-closed).
+      const guestsP: Promise<number | null> = (async () => {
+        try {
+          const raw = await fetchVenueRange(s, e);
+          const tickets = buildSalesTickets(raw);
+          return tickets.reduce((a, tk) => a + (Number(tk.guests) || 0), 0);
+        } catch { return null; }
+      })();
+      const g = await fetchGstRange(s, e);
+      const guests = await guestsP;
+      if (seq !== seqRef.current) return;
+      // DEPARTMENT SUMMARY — same per-line classification + proportional
+      // discount distribution as the item-wise CSV (GST-truth pipeline).
+      const normName = (n: string) => n.toLowerCase().replace(/\s+/g, " ").trim();
+      const dept: Record<string, Dept> = {};
+      const bump = (k: string, qty: number, base: number, net: number) => {
+        const cur = dept[k] || { qty: 0, base: 0, net: 0 };
+        cur.qty += qty; cur.base += base; cur.net += net; dept[k] = cur;
+      };
+      for (const b of g.invoices) {
+        const lines = (b.items || []).map((it) => {
+          const name = String(it.n || "—");
+          const norm = normName(name);
+          const menu = menuInfo.get(norm);
+          let cls: string;
+          const isFood = it.t === "food" || (it.t == null && (menu?.group === "food" || foodNames.has(norm)));
+          if (isFood) cls = "FOOD";
+          else if (isHodItemTobacco({ n: name })) cls = "SMOKE";
+          else if (it.alc === false || (it.alc == null && menu && !menu.isAlcohol)) cls = "NAB";
+          else cls = "LIQUOR";
+          return { cls, qty: Number(it.qty) || 0, line: (Number(it.p) || 0) * (Number(it.qty) || 0) };
+        }).filter((l) => l.line !== 0 || l.qty !== 0);
+        const S0 = lines.reduce((a, l) => a + l.line, 0);
+        const residual = (b.subtotal || 0) - S0;
+        if (Math.abs(residual) > 0.005) lines.push({ cls: "Others", qty: 0, line: residual });
+        const S = lines.reduce((a, l) => a + l.line, 0);
+        if (lines.length === 0 || S === 0) continue;
+        for (const l of lines) {
+          const disc = (b.discount || 0) * (l.line / S);
+          bump(l.cls, l.qty, l.line, l.line - disc);
+        }
+      }
+      setRep({ sum: g.sum, orders: g.invoices.length, guests, dept });
+      setLoadedRange(s === e ? s : `${s} → ${e}`);
+    } catch {
+      if (seq === seqRef.current) { setErr("Could not load the sales report. Please try again."); setRep(null); }
+    } finally {
+      if (seq === seqRef.current) setLoading(false);
+    }
+  };
+  // auto-load today on first open (same convenience as VENUE SALES)
+  const autoRef = useRef(false);
+  useEffect(() => { if (!autoRef.current) { autoRef.current = true; void load(); } // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const m2 = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const PBtn = ({ id, label }: { id: Preset; label: string }) => (
+    <button onClick={() => applyPreset(id)}
+      style={{ padding: "8px 14px", borderRadius: 8, background: preset === id ? C.ink : C.card, color: preset === id ? "#fff" : C.ink, border: `2px solid ${C.ink}`, fontSize: 13, fontWeight: 800, letterSpacing: 0.3, cursor: "pointer", whiteSpace: "nowrap" }}>
+      {label}
+    </button>
+  );
+  const Sec = ({ title, children }: { title: string; children: React.ReactNode }) => (
+    <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, boxShadow: SHADOW_SM, overflow: "hidden" }}>
+      <div style={{ padding: "10px 14px", background: C.bg, borderBottom: `2px solid ${C.ink}`, fontSize: 12, fontWeight: 900, letterSpacing: 0.8, textTransform: "uppercase" }}>{title}</div>
+      <div>{children}</div>
+    </div>
+  );
+  const Row = ({ label, value, bold }: { label: string; value: string; bold?: boolean }) => (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "9px 14px", borderTop: `1px solid #E5E5E0`, fontSize: 13.5, fontWeight: bold ? 900 : 700 }}>
+      <span>{label}</span>
+      <span style={{ fontFamily: NUM_FONT }}>{value}</span>
+    </div>
+  );
+
+  const s = rep?.sum;
+  const net = s ? s.subtotal - s.discount : 0;
+  const tax = s ? s.cgst + s.sgst : 0;
+  const payRows = s ? BILL_MODE_COLS.map((m) => ({ name: m as string, value: s.byMode[m] || 0 })).filter((r) => Math.abs(r.value) >= 0.5) : [];
+  const payAllocated = s ? BILL_MODE_COLS.reduce((a, m) => a + (s.byMode[m] || 0), 0) : 0;
+  const payOther = s ? s.total - payAllocated : 0;
+  const DEPT_ORDER = ["FOOD", "LIQUOR", "NAB", "SMOKE", "Others"];
+  const deptRows = rep ? DEPT_ORDER.filter((k) => rep.dept[k]).map((k) => ({ label: k, ...rep.dept[k] })) : [];
+  const deptSum = deptRows.reduce((a, r) => ({ qty: a.qty + r.qty, base: a.base + r.base, net: a.net + r.net }), { qty: 0, base: 0, net: 0 });
+
+  return (
+    <>
+      <div style={{ fontSize: 22, fontWeight: 900, letterSpacing: -0.4, marginBottom: 4 }}>📊 Sales Report</div>
+      <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginBottom: 16 }}>
+        Same engine as the Audit GST report — every number here matches that report to the rupee.
+      </div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 16 }}>
+        <PBtn id="today" label="TODAY" /><PBtn id="yesterday" label="YESTERDAY" /><PBtn id="week" label="LAST 7 DAYS" /><PBtn id="month" label="THIS MONTH" /><PBtn id="lastmonth" label="LAST MONTH" /><PBtn id="custom" label="CUSTOM" />
+        <input type="date" value={start} onChange={(ev) => { setPreset("custom"); setStart(ev.target.value); }}
+          style={{ padding: "8px 10px", borderRadius: 8, border: `2px solid ${C.ink}`, fontSize: 13, fontWeight: 700, background: C.card }} />
+        <span style={{ fontWeight: 800 }}>→</span>
+        <input type="date" value={end} onChange={(ev) => { setPreset("custom"); setEnd(ev.target.value); }}
+          style={{ padding: "8px 10px", borderRadius: 8, border: `2px solid ${C.ink}`, fontSize: 13, fontWeight: 700, background: C.card }} />
+        <button onClick={() => void load()} disabled={loading}
+          style={{ padding: "10px 22px", borderRadius: 8, background: loading ? C.grey : C.accent, border: `2px solid ${C.ink}`, color: "#fff", fontSize: 13, fontWeight: 900, letterSpacing: 0.6, cursor: loading ? "wait" : "pointer", boxShadow: SHADOW_SM }}>
+          {loading ? "LOADING…" : "LOAD"}
+        </button>
+        {loadedRange ? <span style={{ fontSize: 12, fontWeight: 800, color: C.grey }}>Date: {loadedRange}</span> : null}
+      </div>
+      {err ? <div style={{ padding: 14, borderRadius: 10, border: `2px solid ${C.ink}`, background: "#FFD6D6", fontWeight: 800, marginBottom: 16 }}>{err}</div> : null}
+      {!rep && !err ? <div style={{ color: C.grey, fontWeight: 700, padding: 30, textAlign: "center" }}>{loading ? "Loading…" : "Pick a range and tap LOAD."}</div> : null}
+      {rep && s ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16, alignItems: "start" }}>
+          <div style={{ display: "grid", gap: 16 }}>
+            <Sec title="Sales">
+              <Row label="Order Count" value={String(rep.orders)} />
+              <Row label="Guest Count" value={rep.guests == null ? "—" : String(rep.guests)} />
+              <Row label="Base Price" value={m2(s.subtotal)} />
+              <Row label="Discount" value={m2(s.discount)} />
+              <Row label="Net Sales" value={m2(net)} />
+              <Row label="Service Charge" value={m2(s.sc)} />
+              <Row label="Tax" value={m2(tax)} />
+              <Row label="Round Off" value={m2(s.roundOff)} />
+              <Row label="Total" value={m2(s.total)} bold />
+              <Row label="Tips" value={m2(0)} />
+              <Row label="Average Per Cover" value={rep.guests ? m2(s.total / rep.guests) : "—"} />
+            </Sec>
+            <Sec title="Taxes">
+              <Row label="CGST - F&B" value={m2(s.cgst)} />
+              <Row label="SGST - F&B" value={m2(s.sgst)} />
+              <Row label="Total" value={m2(tax)} bold />
+            </Sec>
+            <Sec title="Discount Summary">
+              <Row label="Check Discount" value={m2(0)} />
+              <Row label="Item Discount" value={m2(0)} />
+              <Row label="Open Discount" value={m2(s.discount)} />
+              <Row label="Total" value={m2(s.discount)} bold />
+            </Sec>
+          </div>
+          <div style={{ display: "grid", gap: 16 }}>
+            <Sec title="Payment Summary">
+              {payRows.map((r) => <Row key={r.name} label={r.name} value={m2(r.value)} />)}
+              {Math.abs(payOther) >= 0.5 ? <Row label="Other / unallocated" value={m2(payOther)} /> : null}
+              <Row label="Total" value={m2(s.total)} bold />
+            </Sec>
+            <Sec title="Service Summary">
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "9px 14px", borderTop: `1px solid #E5E5E0`, fontSize: 13.5, fontWeight: 700 }}>
+                <span>Table</span>
+                <span style={{ fontFamily: NUM_FONT }}>{rep.orders}</span>
+                <span style={{ fontFamily: NUM_FONT }}>{m2(s.total)}</span>
+              </div>
+              <Row label="Total" value={m2(s.total)} bold />
+            </Sec>
+            <Sec title="Department Summary">
+              <div style={{ display: "grid", gridTemplateColumns: "1.4fr 0.8fr 1fr 1fr", gap: 6, padding: "9px 14px", borderTop: `1px solid #E5E5E0`, fontSize: 11.5, fontWeight: 900, color: C.grey, textTransform: "uppercase", letterSpacing: 0.4 }}>
+                <span>Label</span><span style={{ textAlign: "right" }}>Quantity</span><span style={{ textAlign: "right" }}>Base Price</span><span style={{ textAlign: "right" }}>Net Sales</span>
+              </div>
+              {deptRows.map((r) => (
+                <div key={r.label} style={{ display: "grid", gridTemplateColumns: "1.4fr 0.8fr 1fr 1fr", gap: 6, padding: "9px 14px", borderTop: `1px solid #E5E5E0`, fontSize: 13, fontWeight: 700 }}>
+                  <span>{r.label}</span>
+                  <span style={{ textAlign: "right", fontFamily: NUM_FONT }}>{r.qty}</span>
+                  <span style={{ textAlign: "right", fontFamily: NUM_FONT }}>{m2(r.base)}</span>
+                  <span style={{ textAlign: "right", fontFamily: NUM_FONT }}>{m2(r.net)}</span>
+                </div>
+              ))}
+              <div style={{ display: "grid", gridTemplateColumns: "1.4fr 0.8fr 1fr 1fr", gap: 6, padding: "9px 14px", borderTop: `1px solid #E5E5E0`, fontSize: 13, fontWeight: 900 }}>
+                <span>Total</span>
+                <span style={{ textAlign: "right", fontFamily: NUM_FONT }}>{deptSum.qty}</span>
+                <span style={{ textAlign: "right", fontFamily: NUM_FONT }}>{m2(deptSum.base)}</span>
+                <span style={{ textAlign: "right", fontFamily: NUM_FONT }}>{m2(deptSum.net)}</span>
+              </div>
+            </Sec>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
