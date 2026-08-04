@@ -1494,9 +1494,20 @@ function NcDashboard({
       d.status === "cleared" ? "SETTLED" : d.waived ? "WAIVED" : (d.status || "OPEN").toUpperCase();
     const ncNoOf = (d: BillDueDoc) =>
       String((d as BillDueDoc & { ncInvoiceNumber?: string | null }).ncInvoiceNumber || "");
-    const push = (type: string, inSales: string, d: BillDueDoc, vals: { value: number; sc: number; gst: number; billed: number; paid: number; bal: number }) =>
+    // 🆕 2026-08-04 (owner) — BILL DUE rows are IN SALES, so their bill number
+    // must be the REAL GST serial(s) that appear in the GST/Audit report
+    // (roundInvoiceNumbers, HOD-style — one per punched round; sourceInvoiceNumber(s)
+    // for bills printed before the table moved to Bill Due). NC-series numbers
+    // are for never-in-sales rows only (owners/comps/ladies).
+    const gstNoOf = (d: BillDueDoc) => {
+      const x = d as BillDueDoc & { roundInvoiceNumbers?: string[]; sourceInvoiceNumbers?: string[]; sourceInvoiceNumber?: string | null };
+      const nos = [...(x.roundInvoiceNumbers || []), ...(x.sourceInvoiceNumbers || [])];
+      if (x.sourceInvoiceNumber) nos.push(x.sourceInvoiceNumber);
+      return Array.from(new Set(nos.filter(Boolean))).join(" | ");
+    };
+    const push = (type: string, inSales: string, d: BillDueDoc, vals: { value: number; sc: number; gst: number; billed: number; paid: number; bal: number }, billNoOverride?: string) =>
       L.push([
-        type, ncNoOf(d), inSales, d.customerName || "", d.customerPhone || "", d.role || "",
+        type, billNoOverride !== undefined ? billNoOverride : ncNoOf(d), inSales, d.customerName || "", d.customerPhone || "", d.role || "",
         d.staff || (d.staffEmployeeId ? "CAPTAIN/STAFF" : "BAR"),
         d.lastRoundNight || d.operationalNight || "", itemsOf(d),
         Math.round(vals.value), Math.round(vals.sc), Math.round(vals.gst),
@@ -1518,11 +1529,11 @@ function NcDashboard({
     openBillDue.forEach((d) => push("NC BILL DUE (open)", "YES", d, {
       value: Math.round(d.subtotal || 0), sc: Math.round(d.serviceCharge || 0), gst: Math.round(d.tax || 0),
       billed: billedOf(d), paid: Math.round(d.amountPaid || 0), bal: Math.round(d.balanceDue ?? 0),
-    }));
+    }, gstNoOf(d)));
     settledBillDue.forEach((d) => push("NC BILL DUE (settled)", "YES", d, {
       value: Math.round(d.subtotal || 0), sc: Math.round(d.serviceCharge || 0), gst: Math.round(d.tax || 0),
       billed: billedOf(d), paid: Math.round(d.amountPaid || 0), bal: 0,
-    }));
+    }, gstNoOf(d)));
     const blob = new Blob(["\uFEFF" + L.join("\r\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

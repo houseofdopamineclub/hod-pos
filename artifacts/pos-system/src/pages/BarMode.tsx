@@ -5077,6 +5077,8 @@ export function BarReportsModal({ onClose, embedded }: { onClose: () => void; em
                   ...(scanned.reduce((s, c) => s + directMoney(c), 0) > 0
                     ? [["· incl. paid direct at bar", fmtRs(scanned.reduce((s, c) => s + directMoney(c), 0))] as [string, string]] : []),
                   ["Total Redeemed", fmtRs(sumRedeemed(scanned))],
+                  ...(scanned.reduce((s, c) => s + directApplied(c), 0) > 0
+                    ? [["· incl. shortfall collected at bar", fmtRs(scanned.reduce((s, c) => s + directApplied(c), 0))] as [string, string]] : []),
                 ]} />
               <StatTable label="WALK-INS" count={walkins.length}
                 rows={[["Total Collected", fmtRs(sumCollected(walkins))], ["Total Redeemed", fmtRs(sumRedeemed(walkins))]]} />
