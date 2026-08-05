@@ -35,16 +35,32 @@ interface GuestRow {
   sortVal?: number;
 }
 
-type SubTab = "tables" | "covers" | "guestlist" | "regulars" | "top20" | "aggregators" | "entryonly";
+type SubTab = "tables" | "covers" | "guestlist" | "corporate" | "regulars" | "top20" | "aggregators" | "entryonly";
 const TABS: Array<{ id: SubTab; label: string; extraHead: string }> = [
   { id: "tables",      label: "🍽 TABLES",       extraHead: "TABLE" },
   { id: "covers",      label: "💳 COVERS",       extraHead: "WALLET" },
   { id: "guestlist",   label: "📋 GUESTLIST",    extraHead: "EVENT" },
+  { id: "corporate",   label: "🏢 CORPORATE",    extraHead: "GROUP SIZE" },
   { id: "regulars",    label: "🔁 REGULARS",     extraHead: "VISITS (90 NIGHTS)" },
   { id: "top20",       label: "💰 TOP 20",       extraHead: "BILLED" },
   { id: "aggregators", label: "🛵 AGGREGATORS",  extraHead: "PLATFORM" },
   { id: "entryonly",   label: "🎟 ENTRY ONLY",   extraHead: "PAID" },
 ];
+
+// A cover row belongs in GUEST RELATION → COVERS only when it is a REAL guest
+// wallet — matching the Reports → Wallets/Guestlist logic (2026-08-05 owner:
+// "cover shows 13, report says 1"):
+//   • drop WALKIN-* bar shells & source "walk-in" (owner: no name/number → out)
+//   • drop table-booking covers (tableId/tableType/bookMode "tables")
+//   • drop ghost shells with no identity (no name AND no phone)
+function isRealGuestCover(c: Record<string, unknown>, name: string, phone: string): boolean {
+  const src = String(c.source || "").toLowerCase();
+  if (src === "walk-in" || src === "walkin") return false;
+  if (/^WALKIN[-_ ]?\d*$/i.test(name)) return false;
+  if (c.tableId || c.tableType || String(c.bookMode || "") === "tables") return false;
+  if (!phone && !name) return false;
+  return true;
+}
 
 // Dedupe by phone (rows without a phone dedupe by slug name); keeps first,
 // merges the highest sortVal so Top-20/Regulars never lose the bigger number.
@@ -66,12 +82,17 @@ function aggOf(r: Record<string, unknown>): string {
   return AGG_NAMES[a] || (a.includes("zomato") ? "ZOMATO" : a.includes("swiggy") ? "SWIGGY" : a.includes("eazy") || a.includes("easy") ? "EAZYDINER" : a.toUpperCase());
 }
 
-interface NightData { tables: GuestRow[]; covers: GuestRow[]; guestlist: GuestRow[]; top20: GuestRow[]; aggregators: GuestRow[]; entryonly: GuestRow[] }
-const EMPTY_NIGHT: NightData = { tables: [], covers: [], guestlist: [], top20: [], aggregators: [], entryonly: [] };
+interface NightData { tables: GuestRow[]; covers: GuestRow[]; guestlist: GuestRow[]; corporate: GuestRow[]; top20: GuestRow[]; aggregators: GuestRow[]; entryonly: GuestRow[] }
+const EMPTY_NIGHT: NightData = { tables: [], covers: [], guestlist: [], corporate: [], top20: [], aggregators: [], entryonly: [] };
+
+// Corporate = a group of MORE THAN 15 people (owner spec 2026-08-05).
+const CORPORATE_MIN_GUESTS = 15;
 
 async function loadNight(night: string): Promise<NightData> {
   const startMs = nightStartMs(night);
-  const endMs = startMs + 24 * 3600_000;
+  // Owner 2026-08-05: "only tonight data from 12:00pm to next day 2:00am" —
+  // the service window is noon IST → 2:00 AM next day (14 h).
+  const endMs = startMs + 14 * 3600_000;
 
   // reservations — live + archived (released tables move to tableHistory)
   const resRows: Array<Record<string, unknown>> = [];
@@ -102,8 +123,13 @@ async function loadNight(night: string): Promise<NightData> {
     })().catch(() => [] as Array<Record<string, unknown>>),
     fetchEntryOnlyBookingsForRange(night, night).catch(() => []),
   ]);
+  // Bookings of the night (for CORPORATE group-size scan).
+  const bookingSnap = await getDocsFromServer(
+    query(collection(db, "bookings"), where("date", "==", night), limit(2000)),
+  ).catch(() => null);
 
   const tables: GuestRow[] = []; const aggregators: GuestRow[] = []; const billedByGuest: GuestRow[] = [];
+  const corporate: GuestRow[] = [];
   for (const r of resRows) {
     const name = String(r.customerName || "").trim();
     const phone = digits10(r.phone);
@@ -114,18 +140,38 @@ async function loadNight(night: string): Promise<NightData> {
     if (agg) aggregators.push({ ...row, extra: agg });
     else tables.push(row);
     if (billed > 0) billedByGuest.push({ name: row.name, phone, extra: `₹${billed.toLocaleString("en-IN")}`, sortVal: billed });
+    const party = Number(r.partySize) || 0;
+    if (party > CORPORATE_MIN_GUESTS) {
+      corporate.push({ name: row.name, phone, extra: `${party} guests · ${String(r.tableId || "table")}`, sortVal: party });
+    }
   }
+  bookingSnap?.forEach((d) => {
+    const b = d.data() as Record<string, unknown>;
+    const guests = Number(b.guests) || 0;
+    if (guests <= CORPORATE_MIN_GUESTS) return;
+    const name = String(b.name || "").trim();
+    const phone = digits10(b.phone);
+    if (!name && !phone) return;
+    corporate.push({ name: name || "—", phone, extra: `${guests} guests · booking`, sortVal: guests });
+  });
 
   const covers: GuestRow[] = [];
   coverSnap?.forEach((d) => {
     const c = d.data() as Record<string, unknown>;
     const name = String(c.name || "").trim();
     const phone = digits10(c.phone);
-    if (!name && !phone) return;
+    if (!isRealGuestCover(c, name, phone)) return;
+    // Night window (noon → 2 AM): a cover activated OUTSIDE the window is a
+    // stray from another service; keep un-activated pre-booked covers (their
+    // `date` already matches the night).
+    const actMs = new Date(String(c.activatedAt || "")).getTime();
+    if (!Number.isNaN(actMs) && !(actMs >= startMs && actMs < endMs)) return;
     const used = Math.round(Number(c.coverUsed) || 0);
     const activated = Math.round(Number(c.coverActivated) || 0);
     covers.push({ name: name || "—", phone, extra: `₹${(activated || used).toLocaleString("en-IN")}`, sortVal: used });
-    if (used > 0) billedByGuest.push({ name: name || "—", phone, extra: `₹${used.toLocaleString("en-IN")}`, sortVal: used });
+    if (used > 0 && !/^WALKIN[-_ ]?\d*$/i.test(name)) {
+      billedByGuest.push({ name: name || "—", phone, extra: `₹${used.toLocaleString("en-IN")}`, sortVal: used });
+    }
   });
 
   const guestlist: GuestRow[] = [];
@@ -148,7 +194,7 @@ async function loadNight(night: string): Promise<NightData> {
     .map((r) => ({ ...r, extra: `₹${Math.round(r.sortVal || 0).toLocaleString("en-IN")}` }));
 
   return {
-    tables: dedupe(tables), covers: dedupe(covers), guestlist: dedupe(guestlist),
+    tables: dedupe(tables), covers: dedupe(covers), guestlist: dedupe(guestlist), corporate: dedupe(corporate),
     top20, aggregators: dedupe(aggregators), entryonly: dedupe(entryonly),
   };
 }
