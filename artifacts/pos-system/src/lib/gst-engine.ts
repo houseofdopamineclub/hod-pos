@@ -536,6 +536,26 @@ const ymdList = (fromYmd: string, toYmd: string): string[] => {
   return out;
 };
 
+// 🆕 2026-08-05 (owner: "Whole Venue tiles must match the Sales Report to the
+// rupee") — a night's cache is only TRUSTED once the night has fully SETTLED:
+// 24h after its noon→noon window closes. Bills can land AFTER a night "ends"
+// (bill-record journal flushes when a tablet reconnects the next evening,
+// settle heals, late syncs); a snapshot frozen at 7 AM missed one ₹25,116 bill
+// on 2026-08-04 and the tiles stayed a bill short forever. Until settled, the
+// night recomputes live (exactly what the Sales Report / Audit GST report do),
+// so the two screens can never disagree. Old too-early snapshots fail this
+// check, recompute, and are rewritten once genuinely settled — self-healing.
+const NIGHT_SETTLE_GRACE_MS = 24 * 3600 * 1000;
+const nightSettledAtMs = (night: string): number => {
+  const [y, m, d] = night.split("-").map(Number);
+  // window end = noon IST the NEXT day = 06:30 UTC, + 24h grace
+  return Date.UTC(y, (m || 1) - 1, (d || 1) + 1, 6, 30, 0) + NIGHT_SETTLE_GRACE_MS;
+};
+const cacheTrusted = (night: string, data: Record<string, unknown>): boolean => {
+  const at = Date.parse(String(data._at || ""));
+  return Number.isFinite(at) && at >= nightSettledAtMs(night);
+};
+
 const parseCachedNight = (data: Record<string, unknown>): GstNightSummary | null => {
   if (Number(data._schema) !== GST_NIGHT_SCHEMA) return null; // stale math → miss
   const n = emptyNight();
@@ -557,7 +577,9 @@ const readLocalNight = (night: string): GstNightSummary | null => {
   try {
     const raw = localStorage.getItem(LOCAL_KEY(night));
     if (!raw) return null;
-    return parseCachedNight(JSON.parse(raw) as Record<string, unknown>);
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    if (!cacheTrusted(night, data)) return null; // snapshot frozen before the night settled → recompute live
+    return parseCachedNight(data);
   } catch { return null; }
 };
 const writeLocalNight = (night: string, n: GstNightSummary) => {
@@ -601,7 +623,9 @@ export async function fetchGstRangeCached(
     try {
       const snap = await getDoc(doc(db, GST_NIGHT_COL, night));
       if (!snap.exists()) return;
-      const n = parseCachedNight(snap.data() as Record<string, unknown>);
+      const data = snap.data() as Record<string, unknown>;
+      if (!cacheTrusted(night, data)) return; // snapshot frozen before the night settled → recompute live
+      const n = parseCachedNight(data);
       if (n) { cached.set(night, n); writeLocalNight(night, n); }
     } catch { /* miss → live compute below */ }
   }));
@@ -616,7 +640,10 @@ export async function fetchGstRangeCached(
     for (const night of missing) {
       const n = live[night] || emptyNight(); // dead night → cached as zeros (scanned once, never again)
       perNight[night] = n;
-      if (closed(night)) {
+      if (closed(night) && Date.now() >= nightSettledAtMs(night)) {
+        // only snapshot a night once it has fully SETTLED (see cacheTrusted) —
+        // an earlier snapshot would be rejected on read anyway and could hide
+        // late-landing bills (journal flushes / heals) from the money tiles.
         writeLocalNight(night, n); // device cache — works even without the Firestore rule
         // Fire-and-forget shared cache write — a rules-denied write must never break the load.
         setDoc(doc(db, GST_NIGHT_COL, night), {
