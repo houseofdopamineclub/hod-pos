@@ -17,12 +17,12 @@ import { fetchNcForRange, type BillDueDoc } from "@/lib/bill-due";
 // (no firebase imports) so it can be unit-tested; re-exported here so every
 // existing import site keeps working unchanged.
 import {
-  BILL_MODE_COLS, singleModeCol, baseRef, opNight,
+  BILL_MODE_COLS, singleModeCol, baseRef, opNight, regNight,
   dropVoidedBills, applySettledPayFallback, buildGstInvoices,
   type BillModeCol, type SettledPayInfo,
 } from "./gst-register";
 export {
-  BILL_MODE_COLS, singleModeCol, baseRef, opNight,
+  BILL_MODE_COLS, singleModeCol, baseRef, opNight, regNight,
   dropVoidedBills, applySettledPayFallback, buildGstInvoices,
   type BillModeCol, type SettledPayInfo,
 };
@@ -475,7 +475,7 @@ export interface GstRangeResult {
 // range compute — numbers can never be wrong because of the cache, and
 // GST_NIGHT_SCHEMA bumps invalidate every stale doc when the math changes.
 // ─────────────────────────────────────────────────────────────────────────────
-export const GST_NIGHT_SCHEMA = 17; // 17 = superseded fallback-serial prints dropped: a "<ref>-N" print (serial allocation timed out) whose table+night+guest later got a REAL HOD-serial settle invoice is an interim paper, not its own register row (688718-1 "Unknown" + double-count vs HOD26278363, 2026-07-31); 16 = tableId dropped from the reprint-dedupe identity: same bill serial + same club night = ONE invoice even when the party moved tables between prints (HOD26276517 Proxy-7-DN → FD1 double-counted ₹2,378 Prepaid, 2026-07-26); 15 = cross-night reprint strays dropped: a DUPLICATE-flagged row whose bill number has no original print in the set is a paper copy of another night's invoice, never its own register row (HOD26273121 Jul-17 bill reprinted Jul-21, 2026-07-22); 14 = table-keyed settled-pay heals require amountPaid to match the bill ±₹2 + belt-and-braces split guard (2026-07-20 v2); 13 = Jul-19 accountant fixes: composite-label rows with no split healed from settle records (sum-matched ±₹2), over-tender clamp scales mode columns down to the invoice total, table-keyed heals require amountPaid to match the bill ±₹2 (multi-print proxy tables were inheriting the whole-session payment) (2026-07-20); 12 = VOIDED bills dropped from the register (printed-then-voided prints with no payment info removed after healing pass, 2026-07-16); 11 = settled-pay fallback adds SAFE amount-keyed match (table+night+exact ₹ paid, poisoned on duplicates) for settles lacking an invoiceNumber (2026-07-16); 10 = settled-pay fallback: printed-only bills inherit the settled table record's payment mode/splits ("Unknown (check records)" only when genuinely no record anywhere, 2026-07-16); 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
+export const GST_NIGHT_SCHEMA = 18; // 18 = register night keyed on the ORIGINAL bill moment for duplicates (regNight): a bill reprinted on a LATER day carried at=reprintedAt, escaped "same serial + same night = one invoice", and became its own phantom register row — Sales Report showed 284 invoices / ₹25,116 more than the true 283 (2026-08-04); 17 = superseded fallback-serial prints dropped: a "<ref>-N" print (serial allocation timed out) whose table+night+guest later got a REAL HOD-serial settle invoice is an interim paper, not its own register row (688718-1 "Unknown" + double-count vs HOD26278363, 2026-07-31); 16 = tableId dropped from the reprint-dedupe identity: same bill serial + same club night = ONE invoice even when the party moved tables between prints (HOD26276517 Proxy-7-DN → FD1 double-counted ₹2,378 Prepaid, 2026-07-26); 15 = cross-night reprint strays dropped: a DUPLICATE-flagged row whose bill number has no original print in the set is a paper copy of another night's invoice, never its own register row (HOD26273121 Jul-17 bill reprinted Jul-21, 2026-07-22); 14 = table-keyed settled-pay heals require amountPaid to match the bill ±₹2 + belt-and-braces split guard (2026-07-20 v2); 13 = Jul-19 accountant fixes: composite-label rows with no split healed from settle records (sum-matched ±₹2), over-tender clamp scales mode columns down to the invoice total, table-keyed heals require amountPaid to match the bill ±₹2 (multi-print proxy tables were inheriting the whole-session payment) (2026-07-20); 12 = VOIDED bills dropped from the register (printed-then-voided prints with no payment info removed after healing pass, 2026-07-16); 11 = settled-pay fallback adds SAFE amount-keyed match (table+night+exact ₹ paid, poisoned on duplicates) for settles lacking an invoiceNumber (2026-07-16); 10 = settled-pay fallback: printed-only bills inherit the settled table record's payment mode/splits ("Unknown (check records)" only when genuinely no record anywhere, 2026-07-16); 9 = BILL DUE flip: every NC punch is a real per-round HOD-serial invoice and STAYS in the register; only serialless legacy slips dropped; settle prints nothing (2026-07-16); 8 = BILL DUE round prints dropped from the register (settle receipt is THE invoice, real GST serial; HOD-serial NC bills survive the zero-GST drop) (2026-07-16); 7 = CASH & CARRY v2 — roundBill rows dedup on FULL bill number, one GST invoice per round (2026-07-16); 6 = inference residual DROPPED not re-added to Prepaid (the actual Jul-15 uncapped-Prepaid bug, 2026-07-16); 5 = covers fetched via getDocsFromServer (invalidates summaries possibly computed from a PARTIAL offline-cache cover set, 2026-07-16); 4 = stamped WALLET tenders capped at running budget (2026-07-16); 3 = running-budget Prepaid cap; 2 = reprint tender inheritance; 1 = initial
 const GST_NIGHT_COL = "gst_night_summaries";
 
 export interface GstNightSummary extends GstSummary {
@@ -501,7 +501,7 @@ export function summarizeGstPerNight(
 ): Record<string, GstNightSummary> {
   const perNight: Record<string, GstNightSummary> = {};
   for (const b of invoices) {
-    const night = opNight(b.at);
+    const night = regNight(b); // duplicates bucket to their ORIGINAL night (schema 18)
     const n = perNight[night] || (perNight[night] = emptyNight());
     const g = gstBreakup(b);
     n.subtotal += b.subtotal; n.discount += b.discount; n.sc += b.serviceCharge;
@@ -637,6 +637,18 @@ export async function fetchGstRangeCached(
   if (missing.length > 0) {
     const g = await fetchGstRange(missing[0], missing[missing.length - 1]);
     const live = summarizeGstPerNight(g.invoices, g.fillModeAmts, isFood);
+    // 🛡 2026-08-05 — BELT-AND-BRACES: if any invoice bucketed to a night key
+    // OUTSIDE the requested span (odd timestamps / future edge cases), fold it
+    // into the nearest requested night instead of silently dropping its money.
+    // The Sales Report sums the same invoice list directly, so this keeps the
+    // tiles ≡ Sales Report by construction.
+    for (const strayKey of Object.keys(live)) {
+      if (missing.includes(strayKey)) continue;
+      const nearest = strayKey < missing[0] ? missing[0] : missing[missing.length - 1];
+      const tgt = live[nearest] || (live[nearest] = emptyNight());
+      addNight(tgt, live[strayKey]);
+      delete live[strayKey];
+    }
     for (const night of missing) {
       const n = live[night] || emptyNight(); // dead night → cached as zeros (scanned once, never again)
       perNight[night] = n;

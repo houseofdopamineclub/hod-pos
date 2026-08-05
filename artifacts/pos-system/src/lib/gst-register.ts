@@ -38,6 +38,15 @@ export const baseRef = (bn: string) => bn.replace(/-\d+$/, "");
 // and merge. Also keys the NC cross-reference, which was ALREADY noon-based.
 export const opNight = (at: string) =>
   new Date(new Date(at).getTime() - 12 * 60 * 60 * 1000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+// 🆕 2026-08-05 (schema 18, owner: Sales Report 284 vs tiles 283, ₹25,116
+// phantom) — REGISTER night for a bill row. Duplicate rows carry `at` =
+// reprintedAt (the reprint EVENT, for the Duplicate Bills window), but the
+// invoice they copy belongs to the ORIGINAL bill's club night (origAt =
+// backdated createdAt). Keying dedupe/heals/voids on the event night let a
+// bill reprinted on a LATER day escape "same serial + same night = one
+// invoice" and become its own phantom register row (double-counted money).
+export const regNight = (b: { at: string; isDuplicate?: boolean; origAt?: string }) =>
+  opNight(b.isDuplicate && b.origAt ? b.origAt : b.at);
 
 export type SettledPayInfo = {
   paymentMode: string;
@@ -60,7 +69,7 @@ export function dropVoidedBills(invoices: RangeBillRow[], voided: Set<string>): 
     const inv = b.billNumber || "";
     const hit =
       (inv && (voided.has(`inv|${inv}`) || voided.has(`inv|${baseRef(inv)}`))) ||
-      voided.has(`amt|${(b.tableId || "").toUpperCase()}|${opNight(b.at)}|${Math.round(b.total || 0)}`);
+      voided.has(`amt|${(b.tableId || "").toUpperCase()}|${regNight(b)}|${Math.round(b.total || 0)}`);
     if (!hit) continue;
     invoices.splice(i, 1);
     dropped++;
@@ -90,7 +99,7 @@ export function applySettledPayFallback(invoices: RangeBillRow[], settled: Map<s
     if (b.paymentMethod && !compositeLabelNoSplit) continue;
     const inv = b.billNumber || "";
     const tbl = (b.tableId || "").toUpperCase();
-    const night = opNight(b.at);
+    const night = regNight(b);
     let hit =
       (inv && (settled.get(`inv|${inv}`) || settled.get(`inv|${baseRef(inv)}`))) ||
       settled.get(`amt|${tbl}|${night}|${Math.round(b.total || 0)}`);
@@ -150,7 +159,7 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
     if (!b.isDuplicate && b.billNumber) originalBillNos.add(_origId(b));
   }
   for (const b of bills) {
-    const night = opNight(b.at);
+    const night = regNight(b); // duplicates key by their ORIGINAL night (schema 18)
     // 🆕 2026-07-16 (CASH & CARRY v2) — roundBill rows are TRUE per-round
     // invoices, each with its own fresh serial: dedup on the FULL bill number
     // (baseRef would collapse legacy HODENT<ref>-N siblings; round bills all
@@ -168,6 +177,9 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
           : `${baseRef(b.billNumber)}|${night}`)
       : `__${b.tableId}__${b.at}`;
     const ex = finalByRef.get(key);
+    // INVARIANT: duplicate rows must either carry correct payment/tenders or
+    // leave them BLANK — a later(-day) duplicate winner inherits the original's
+    // payment info below only when its own fields are empty.
     if (!ex || b.at > ex.at) {
       // 🛡 2026-07-09 — preserve the settled entry's paymentMethod on duplicate
       // reprints (reprints land with the UI-default "cash"; settlement is
@@ -220,11 +232,11 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
     if ((b as { roundBill?: boolean }).roundBill || b.prePayment) continue;
     const cust = _custKey(b.customerName);
     if (!cust) continue; // blank guest name → never infer supersession
-    const night = opNight(b.at);
+    const night = regNight(b);
     const myLines = _lineKeys(b);
     for (const other of finalByRef.values()) {
       if (other === b || !isRealSerial(other.billNumber)) continue;
-      if (opNight(other.at) !== night) continue;
+      if (regNight(other) !== night) continue;
       if (other.tableId !== b.tableId) continue;
       if (_custKey(other.customerName) !== cust) continue;
       if (other.at <= b.at) continue; // the real invoice must be the LATER print
@@ -252,10 +264,10 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
 
   for (const b of bills) {
     if (b.billNumber || !isNcCompReceipt(b.paymentMethod, b.total)) continue;
-    const night = opNight(b.at);
+    const night = regNight(b);
     const ncKey = `__${b.tableId}__${b.at}`;
     for (const [key, inv] of finalByRef.entries()) {
-      if (inv.tableId === b.tableId && opNight(inv.at) === night && inv.billNumber) {
+      if (inv.tableId === b.tableId && regNight(inv) === night && inv.billNumber) {
         // Original preview print belonged to a comped table — exclude it
         // entirely (no money collected, no GST due) and drop the ₹0 receipt.
         finalByRef.delete(key);
@@ -342,7 +354,7 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
       continue;
     }
     const nm = normName(b.customerName);
-    if (nm && ncNightNames.has(`${opNight(b.at)}|${nm}`)) {
+    if (nm && ncNightNames.has(`${regNight(b)}|${nm}`)) {
       finalByRef.delete(key);
       ncCrossRefCount++;
     }

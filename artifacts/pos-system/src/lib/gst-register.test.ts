@@ -9,6 +9,7 @@ import {
   dropVoidedBills,
   applySettledPayFallback,
   opNight,
+  regNight,
   baseRef,
   type SettledPayInfo,
 } from "./gst-register.ts";
@@ -310,6 +311,42 @@ const invNos = (r: { invoices: any[] }) => r.invoices.map((b) => b.billNumber).s
   check("S11 2 AM belongs to previous calendar day's night", opNight(T("02:00", 1)) === "2026-07-20", opNight(T("02:00", 1)), "2026-07-20");
   check("S11 11:59 AM still previous night", opNight(T("11:59", 1)) === "2026-07-20", opNight(T("11:59", 1)), "2026-07-20");
   check("S11 12:01 PM starts the new night", opNight(T("12:01", 1)) === "2026-07-21", opNight(T("12:01", 1)), "2026-07-21");
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// S12 — LATER-DAY REPRINT (schema 18, 2026-08-04 ₹25,116 phantom): a Boss-mode
+// reprint done the NEXT day carries at=reprintedAt (event time) but origAt =
+// the original bill's backdated moment. It must collapse onto the original
+// (ONE invoice), never become its own register row on the reprint's night.
+// ═══════════════════════════════════════════════════════════════════════════
+{
+  const orig = bill({ billNumber: "HOD26280404", at: T("22:00"), paymentMethod: "upi", tenders: [{ method: "upi", amount: 25116 }], total: 25116 });
+  const dup = bill({
+    billNumber: "HOD26280404", isDuplicate: true, paymentMethod: "", tenders: [],
+    total: 25116,
+    at: T("17:00", 1),      // reprint EVENT: next day 5 PM (a DIFFERENT club night)
+    origAt: T("22:00"),     // original moment (backdated createdAt)
+  });
+  const r = buildGstInvoices([orig, dup], []);
+  check("S12 later-day reprint collapses → 1 invoice", r.invoices.length === 1, r.invoices.length, 1);
+  check("S12 money counted once", r.invoices.reduce((a: number, b: any) => a + b.total, 0) === 25116, r.invoices.reduce((a: number, b: any) => a + b.total, 0), 25116);
+  check("S12 payment inherited from original", r.invoices[0]?.tenders?.[0]?.amount === 25116, r.invoices[0]?.tenders, "[upi 25116]");
+  check("S12 regNight uses origAt for duplicates", regNight(dup) === "2026-07-20", regNight(dup), "2026-07-20");
+  // Later-day reprint of a bill from ANOTHER range (original NOT in set) is
+  // still a stray paper copy → dropped, even with origAt present.
+  const strayDup = bill({ billNumber: "HOD26270101", isDuplicate: true, at: T("17:00", 1), origAt: T("22:00", -5) });
+  const r2 = buildGstInvoices([strayDup], []);
+  check("S12 stray later-day reprint still dropped", r2.invoices.length === 0, r2.invoices.length, 0);
+
+  // NC CROSS-REF must still catch a later-day duplicate WINNER: original
+  // no-tender bill comped that night; the duplicate (at = next-day reprint
+  // event) wins the dedupe — the name+ORIGINAL-night NC link must still fire.
+  const orig2 = bill({ billNumber: "HOD26280405", customerName: "RAVI", at: T("22:30"), paymentMethod: "", tenders: [] });
+  const dup2 = bill({ billNumber: "HOD26280405", customerName: "RAVI", isDuplicate: true, at: T("17:00", 1), origAt: T("22:30"), paymentMethod: "", tenders: [] });
+  const nc = [{ kind: "comp", customerName: "RAVI", operationalNight: "2026-07-20" }] as any;
+  const r3 = buildGstInvoices([orig2, dup2], nc);
+  check("S12 NC cross-ref catches later-day duplicate winner", r3.invoices.length === 0, r3.invoices.length, 0);
+  check("S12 NC cross-ref counted", r3.ncCrossRefCount === 1, r3.ncCrossRefCount, 1);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

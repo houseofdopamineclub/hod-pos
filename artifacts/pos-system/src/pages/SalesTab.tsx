@@ -949,7 +949,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 05-Aug B</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 05-Aug C</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}

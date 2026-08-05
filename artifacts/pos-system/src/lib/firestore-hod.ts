@@ -4662,6 +4662,11 @@ export interface RangeBillRow {
    *  duplicate-event timing must come from reprintedAt, never createdAt. */
   reprintedBy?: string;
   reprintedAt?: string;
+  /** 🆕 2026-08-05 — the ORIGINAL bill moment (createdAt ISO), even when `at`
+   *  was swapped to reprintedAt for event-window displays. The GST register
+   *  must key nights off THIS (regNight) or a bill reprinted on a later day
+   *  escapes reprint-dedupe and double-counts (₹25,116 phantom, 2026-08-04). */
+  origAt?: string;
   /** 🆕 2026-07-25 — customer VIEW copy printed before settle. NOT an invoice;
    *  money readers (GST engine, Sales fallback) must skip these rows. */
   prePayment?: boolean;
@@ -4732,6 +4737,9 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           // Duplicates: createdAt is backdated to the original bill (paper
           // fidelity), so the EVENT time is reprintedAt when present.
           at: (data.isDuplicate && data.reprintedAt) ? String(data.reprintedAt) : at,
+          // …but register identity (night keys, reprint-dedupe) must use the
+          // ORIGINAL moment, or a later-day reprint becomes a phantom invoice.
+          origAt: at,
           billNumber: String(data.billNumber || ""), tableId: String(data.tableId || ""),
           floorLabel: data.floorLabel ? String(data.floorLabel) : "",
           customerName: data.customerName ? String(data.customerName) : "",
