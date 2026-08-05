@@ -72,10 +72,17 @@ async function loadReviews(): Promise<ReviewRow[]> {
 
 type Filter = "all" | "happy" | "unhappy" | "comments";
 
+// IST calendar date (YYYY-MM-DD) of a review's timestamp — date filter compares these.
+const istDay = (ts: number) => new Date(ts).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
 export default function ReviewsPage() {
   const [rows, setRows] = useState<ReviewRow[] | null>(null);
   const [err, setErr] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  // 🆕 2026-08-05 (owner) — date range. Blank = ALL DATES (every review ever).
+  const todayIst = istDay(Date.now());
+  const [dFrom, setDFrom] = useState("");
+  const [dTo, setDTo] = useState("");
 
   useEffect(() => {
     let dead = false;
@@ -85,16 +92,30 @@ export default function ReviewsPage() {
     return () => { dead = true; };
   }, []);
 
-  const shown = useMemo(() => {
+  // date filter first (undated legacy rows only pass when no range is set —
+  // they can't be placed on a calendar), then the category filter on top.
+  const dated = useMemo(() => {
     const all = rows || [];
+    let lo = dFrom, hi = dTo;
+    if (lo && hi && lo > hi) { const t = lo; lo = hi; hi = t; }
+    if (!lo && !hi) return all;
+    return all.filter((r) => {
+      if (!r.ts) return false;
+      const d = istDay(r.ts);
+      return (!lo || d >= lo) && (!hi || d <= hi);
+    });
+  }, [rows, dFrom, dTo]);
+
+  const shown = useMemo(() => {
+    const all = dated;
     if (filter === "happy") return all.filter((r) => r.happy);
     if (filter === "unhappy") return all.filter((r) => !r.happy);
     if (filter === "comments") return all.filter((r) => r.comment);
     return all;
-  }, [rows, filter]);
+  }, [dated, filter]);
 
   const summary = useMemo(() => {
-    const all = rows || [];
+    const all = dated;
     const rated = all.filter((r) => r.avg > 0);
     const avg = rated.length ? Math.round((rated.reduce((s, r) => s + r.avg, 0) / rated.length) * 10) / 10 : 0;
     return { total: all.length, avg, happy: all.filter((r) => r.happy).length, withComment: all.filter((r) => r.comment).length };
@@ -119,11 +140,22 @@ export default function ReviewsPage() {
 
   const busy = rows === null;
   const FILTERS: Array<{ id: Filter; label: string; n: number }> = [
-    { id: "all", label: "ALL", n: (rows || []).length },
+    { id: "all", label: "ALL", n: dated.length },
     { id: "happy", label: "😀 4★+ (Google)", n: summary.happy },
-    { id: "unhappy", label: "😐 Mixed / low", n: (rows || []).length - summary.happy },
+    { id: "unhappy", label: "😐 Mixed / low", n: dated.length - summary.happy },
     { id: "comments", label: "💬 With comment", n: summary.withComment },
   ];
+  const dateBtn = (label: string, from: string, to: string) => {
+    const active = dFrom === from && dTo === to;
+    return (
+      <button key={label} onClick={() => { setDFrom(from); setDTo(to); }}
+        className="px-3 py-1.5 text-sm font-black"
+        style={{ ...BOX, background: active ? "#FFC900" : "#fff", boxShadow: "2px 2px 0px #000", cursor: "pointer" }}>
+        {label}
+      </button>
+    );
+  };
+  const shiftDays = (n: number) => istDay(Date.now() - n * 86_400_000);
 
   return (
     <div className="max-w-5xl">
@@ -145,6 +177,24 @@ export default function ReviewsPage() {
             ⬇ Download CSV
           </button>
         </div>
+      </div>
+
+      {/* 🆕 date range — blank pickers = every review ever collected */}
+      <div className="flex flex-wrap items-center gap-2 mb-3">
+        {dateBtn("ALL DATES", "", "")}
+        {dateBtn("TODAY", todayIst, todayIst)}
+        {dateBtn("LAST 7 DAYS", shiftDays(6), todayIst)}
+        {dateBtn("LAST 30 DAYS", shiftDays(29), todayIst)}
+        <span className="text-sm font-black ml-1">From</span>
+        <input type="date" value={dFrom} max={todayIst} onChange={(e) => setDFrom(e.target.value)}
+          className="px-2 py-1 text-sm font-bold" style={{ ...BOX }} />
+        <span className="text-sm font-black">to</span>
+        <input type="date" value={dTo} max={todayIst} onChange={(e) => setDTo(e.target.value)}
+          className="px-2 py-1 text-sm font-bold" style={{ ...BOX }} />
+        {(dFrom || dTo) && (
+          <button onClick={() => { setDFrom(""); setDTo(""); }} className="px-2 py-1 text-sm font-black"
+            style={{ ...BOX, background: "#fff", cursor: "pointer" }}>✕ clear</button>
+        )}
       </div>
 
       {/* filters */}
