@@ -139,7 +139,16 @@ async function loadNight(night: string): Promise<NightData> {
     const row: GuestRow = { name: name || "—", phone, extra: String(r.tableId || ""), sortVal: billed };
     if (agg) aggregators.push({ ...row, extra: agg });
     else tables.push(row);
-    if (billed > 0) billedByGuest.push({ name: row.name, phone, extra: `₹${billed.toLocaleString("en-IN")}`, sortVal: billed });
+    // TOP 20 = REAL MONEY ONLY (owner 2026-08-05: "exclude owner-owned/NC/
+    // BILL DUE/complimentary — only guests who PAID via cash/card/upi/wallet").
+    // amountPaid is the collected tender; NC / BILL DUE / comp settles leave it
+    // 0 so they drop out. Belt-and-braces: also skip NC-ish payment modes.
+    const pm = String(r.paymentMode || "").toUpperCase();
+    const paid = Math.round(Number(r.amountPaid) || 0);
+    const isNoRevenue = pm.includes("NC") || pm.includes("DUE") || pm.includes("OWNER") || pm.includes("COMP");
+    if (paid > 0 && !isNoRevenue) {
+      billedByGuest.push({ name: row.name, phone, extra: `₹${paid.toLocaleString("en-IN")}`, sortVal: paid });
+    }
     const party = Number(r.partySize) || 0;
     if (party > CORPORATE_MIN_GUESTS) {
       corporate.push({ name: row.name, phone, extra: `${party} guests · ${String(r.tableId || "table")}`, sortVal: party });
@@ -169,8 +178,12 @@ async function loadNight(night: string): Promise<NightData> {
     const used = Math.round(Number(c.coverUsed) || 0);
     const activated = Math.round(Number(c.coverActivated) || 0);
     covers.push({ name: name || "—", phone, extra: `₹${(activated || used).toLocaleString("en-IN")}`, sortVal: used });
-    if (used > 0 && !/^WALKIN[-_ ]?\d*$/i.test(name)) {
-      billedByGuest.push({ name: name || "—", phone, extra: `₹${used.toLocaleString("en-IN")}`, sortVal: used });
+    // TOP 20 = REAL MONEY the guest put in: cover activation money (already
+    // includes top-ups) + direct payments collected at the bar. A free/NC/comp
+    // wallet that only redeems (coverUsed>0 but nothing collected) drops out.
+    const paidIn = activated + Math.round(Number(c.directPaidTotal) || 0);
+    if (paidIn > 0 && !/^WALKIN[-_ ]?\d*$/i.test(name)) {
+      billedByGuest.push({ name: name || "—", phone, extra: `₹${paidIn.toLocaleString("en-IN")}`, sortVal: paidIn });
     }
   });
 
