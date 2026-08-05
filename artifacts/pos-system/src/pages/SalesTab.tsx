@@ -947,6 +947,9 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       <div style={{ fontSize: 22, fontWeight: 900, letterSpacing: -0.4, marginBottom: 4 }}>💰 Sales — Whole Venue</div>
       <div style={{ fontSize: 12, fontWeight: 700, color: C.grey, marginBottom: 16 }}>
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
+        {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
+            never a guessing game after a deploy. Bump on every money change. */}
+        {" "}<span style={{ opacity: 0.55 }}>· build 05-Aug B</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
