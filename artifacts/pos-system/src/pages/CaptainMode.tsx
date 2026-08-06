@@ -1689,7 +1689,9 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // platform's published rate (aggDiscount) but freely editable by the captain
   // (no Manager PIN — a gate can be added later). Only used on the aggregator
   // path; the printed customer bill still shows the FULL invoice (gross).
-  const [aggEditDiscount, setAggEditDiscount] = useState<number>(aggDiscount || 0);
+  // 🔴 2026-08-06 — starts at 0, NOT the platform default: no discount may show
+  // in the preview until the captain has typed the amount the platform pays.
+  const [aggEditDiscount, setAggEditDiscount] = useState<number>(0);
   // 🔴 2026-06-26 (Khushi) — track the RAW text the captain typed in the aggregator
   // discount box so confirm() can tell a BLANK field (cleared the prefilled %) apart
   // from a deliberate "0". A blank field must NOT silently settle at full price — it
@@ -3356,9 +3358,11 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
                     <button key={a.value} onClick={() => {
                       setTenderAgg(a.value);
                       setPayMethod("aggregator");
-                      const d = getAggregatorDiscount(a.value) || 0;
-                      setAggEditDiscount(d);
-                      setAggDiscRaw(String(d));
+                      // 🔴 2026-08-06 — no prefill: discount stays 0 until the
+                      // captain types the amount the platform pays.
+                      setAggEditDiscount(0);
+                      setAggDiscRaw("");
+                      setAggAmtRaw("");
                       setDiscountApprovedPct(null);
                       setError("");
                     }}
