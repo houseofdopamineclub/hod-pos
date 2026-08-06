@@ -958,7 +958,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug E</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug F</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
@@ -2299,9 +2299,25 @@ function NcDashboard({
                     <div style={{ fontSize: 11, fontWeight: 800, color: billNosOf(d).length ? "#1D4ED8" : C.grey, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       🧾 {billNosOf(d).length ? billNosOf(d).join(", ") : "no GST bill number (older tab)"}
                     </div>
+                    {/* 🆕 2026-08-07 — WHO collected each payment, WHEN, and how */}
+                    {(d.payments || []).length > 0 && (
+                      <div style={{ display: "grid", gap: 2, marginTop: 4 }}>
+                        {(d.payments || []).map((p, i) => (
+                          <div key={i} style={{ fontSize: 11, fontWeight: 700, color: "#374151" }}>
+                            💰 ₹{Math.round(p.amount).toLocaleString("en-IN")} {String(p.method || "").toUpperCase()}
+                            {p.by ? <> · by <b>{p.by}</b></> : null}
+                            {p.at ? <> · {new Date(p.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</> : null}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   {d.status === "cleared" || sessionSettled.some((x) => x.id === d.id) ? (
                     <div style={{ fontSize: 13, fontWeight: 900, color: "#1D7A46", whiteSpace: "nowrap" }}>✅ SETTLED</div>
+                  ) : (d.payments || []).length > 0 ? (
+                    // money received but balance remains — the partial shows the
+                    // night it was COLLECTED (₹1 test payments land here too)
+                    <div style={{ fontSize: 13, fontWeight: 900, color: "#B26A00", whiteSpace: "nowrap" }}>🟡 PART PAID · ₹{Math.round(balOf(d)).toLocaleString("en-IN")} left</div>
                   ) : (
                     <div style={{ fontSize: 13, fontWeight: 900, color: "#B3261E", whiteSpace: "nowrap" }}>🔴 PENDING ₹{Math.round(balOf(d)).toLocaleString("en-IN")}</div>
                   )}

@@ -786,8 +786,12 @@ async function _fetchBillDueByNightArray(
     return [];
   }
 }
+/** Every billdue tab that RECEIVED MONEY in the range — fully cleared AND
+ *  part-paid (🆕 2026-08-07: partials used to hide until the tab cleared,
+ *  which read as "nothing loads" after a ₹1 test payment). The paymentNights
+ *  match already guarantees at least one payment landed in the range. */
 export async function fetchSettledBillDueRange(start: string, end: string): Promise<BillDueDoc[]> {
-  return _fetchBillDueByNightArray(start, end, "paymentNights", (d) => d.status === "cleared");
+  return _fetchBillDueByNightArray(start, end, "paymentNights", (d) => (d.payments || []).length > 0);
 }
 /** 🆕 2026-08-07 — every billdue tab BILLED (captain settle→bill due / bar
  *  round) in the range, regardless of whether it's paid yet. Keyed on
