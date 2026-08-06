@@ -804,10 +804,16 @@ export async function fetchBillDueByBilledRange(start: string, end: string): Pro
  *  DISPLAY/JOIN ONLY for billdue tabs: the GST register consumes source
  *  serials solely from comp/ladies/owner kinds, so stamping a billdue tab
  *  never suppresses a genuine GST invoice. Returns {stamped, skippedAmbiguous}. */
+export type BillDueBackfillDetail = {
+  /** the ONE serial found (also stamped when the write succeeded) */
+  serial?: string;
+  reason: "found" | "noPrint" | "noLink" | "ambiguous" | "error";
+};
 export async function backfillBillDueInvoiceNumbers(
   tabs: BillDueDoc[],
-): Promise<{ stamped: number; skippedAmbiguous: number }> {
+): Promise<{ stamped: number; skippedAmbiguous: number; details: Record<string, BillDueBackfillDetail> }> {
   let stamped = 0; let skippedAmbiguous = 0;
+  const details: Record<string, BillDueBackfillDetail> = {};
   for (const t of tabs) {
     if (!t.id || t.kind !== "billdue") continue;
     const has = (t.roundInvoiceNumbers || []).length || t.ncInvoiceNumber || t.sourceInvoiceNumber || (t.sourceInvoiceNumbers || []).length;
@@ -815,6 +821,7 @@ export async function backfillBillDueInvoiceNumbers(
     try {
       const found = new Set<string>();
       let badLink = false;
+      let linkedCount = 0; // reservations that ARE this tab's billdue settle
       for (const col of ["tableReservations", "tableHistory"]) {
         const snap = await getDocs(query(collection(db, col), where("billDueTabId", "==", t.id)));
         snap.forEach((d) => {
@@ -824,25 +831,35 @@ export async function backfillBillDueInvoiceNumbers(
           const isBdSettle = r.billDue === true || r.paymentMode === "billdue";
           const empOk = !t.staffEmployeeId || !r.billDueEmployeeId || r.billDueEmployeeId === t.staffEmployeeId;
           if (!isBdSettle || !empOk) { badLink = true; return; }
+          linkedCount++;
           if ((r.billPrintCount || 0) > 0 && r.invoiceNumber) found.add(String(r.invoiceNumber));
         });
       }
       // Exactly ONE agreed serial or nothing — never guess on a money record.
       if (found.size === 1 && !badLink) {
+        const serial = Array.from(found)[0];
+        details[t.id] = { serial, reason: "found" };
         await updateDoc(doc(db, COL, t.id), {
-          sourceInvoiceNumbers: arrayUnion(...Array.from(found)),
+          sourceInvoiceNumbers: arrayUnion(serial),
           sourceInvoiceBackfilledAt: new Date().toISOString(),
           updatedAt: serverTimestamp(),
         });
         stamped++;
       } else if (found.size > 1 || badLink) {
         skippedAmbiguous++;
+        details[t.id] = { reason: "ambiguous" };
+      } else {
+        // nothing found: either the linked table exists but NO bill was ever
+        // printed (staff tabs usually skip the print — the GST invoice prints
+        // at settle), or no linked table at all (pre-July legacy tab).
+        details[t.id] = { reason: linkedCount > 0 ? "noPrint" : "noLink" };
       }
     } catch (e) {
       console.warn("[billDue.backfillInvoiceNumbers] failed for", t.id, e);
+      details[t.id] = { reason: "error" };
     }
   }
-  return { stamped, skippedAmbiguous };
+  return { stamped, skippedAmbiguous, details };
 }
 
 /** All NC BILL DUE tabs that had a PAYMENT on `night` (array-contains). The

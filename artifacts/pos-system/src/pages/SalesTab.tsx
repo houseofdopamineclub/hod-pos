@@ -24,7 +24,7 @@ import { checkManagerPin } from "@/lib/manager-pin";
 import { useStaff } from "@/lib/staff-context";
 import {
   subscribeOpenNc, fetchNcForRange, fetchNcBillDueRoundsForNight, addBillDuePayment,
-  fetchSettledBillDueRange, fetchBillDueByBilledRange, backfillBillDueInvoiceNumbers,
+  fetchSettledBillDueRange, fetchBillDueByBilledRange, backfillBillDueInvoiceNumbers, type BillDueBackfillDetail,
   type BillDueDoc, type NcPaymentMethod,
 } from "@/lib/bill-due";
 // 🆕 2026-06-30 (Khushi) — the per-mode "Live Reports" buttons were removed from
@@ -958,7 +958,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug D</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug E</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
@@ -1457,17 +1457,33 @@ function NcDashboard({
   // moved table reservations onto older tabs that show none.
   const [bfBusy, setBfBusy] = useState(false);
   const [bfMsg, setBfMsg] = useState("");
+  // per-tab lookup result so each row can SAY why it has no number
+  const [bfDetails, setBfDetails] = useState<Record<string, BillDueBackfillDetail>>({});
   const runBackfill = async (tabs: BillDueDoc[]) => {
     if (bfBusy) return;
     setBfBusy(true); setBfMsg("");
     try {
       const res = await backfillBillDueInvoiceNumbers(tabs);
+      setBfDetails((prev) => ({ ...prev, ...res.details }));
       setBfMsg((res.stamped > 0
         ? `✅ Found and attached bill numbers on ${res.stamped} tab(s).`
         : "No printed table bill found for these tabs — they genuinely have no GST bill number (their invoice prints when the tab clears).")
         + (res.skippedAmbiguous ? ` ${res.skippedAmbiguous} tab(s) skipped — more than one possible bill matched, so nothing was attached (safer for the audit).` : ""));
     } finally { setBfBusy(false); }
   };
+  // 🆕 2026-08-07 — AUTO-RUN the lookup once when the pending list arrives:
+  // the button below 100+ rows was invisible, so numbers "never appeared".
+  // Idempotent + strict (writes only a single unambiguous serial), and each
+  // row then explains itself (found serial / bill never printed / no link).
+  const bfAutoRan = useRef(false);
+  useEffect(() => {
+    if (bfAutoRan.current || !canSettleDues) return;
+    const missing = openBillDue.filter((d) => d.kind === "billdue" && billNosOf(d).length === 0);
+    if (!missing.length) return;
+    bfAutoRan.current = true;
+    void runBackfill(missing);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openBillDue, canSettleDues]);
   const billNosOf = (d: BillDueDoc): string[] => {
     const out = new Set<string>();
     for (const s of d.roundInvoiceNumbers || []) if (s) out.add(String(s));
@@ -2181,7 +2197,16 @@ function NcDashboard({
                       </div>
                       {/* 🆕 2026-08-07 — GST bill numbers (same serials as the GST register) */}
                       <div style={{ fontSize: 11, fontWeight: 800, color: billNosOf(d).length ? "#1D4ED8" : C.grey, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                        🧾 {billNosOf(d).length ? billNosOf(d).join(", ") : "no GST bill number yet (older tab)"}
+                        🧾 {(() => {
+                          const nos = billNosOf(d);
+                          if (nos.length) return nos.join(", ");
+                          const det = d.id ? bfDetails[d.id] : undefined;
+                          if (det?.serial) return det.serial; // found just now (stamp may still be syncing)
+                          if (det?.reason === "noPrint") return "no bill was printed for this table — GST invoice prints when you settle";
+                          if (det?.reason === "ambiguous") return "more than one bill matched — check manually (nothing attached)";
+                          if (bfBusy) return "searching for the bill number…";
+                          return "no GST bill number yet (older tab)";
+                        })()}
                       </div>
                     </div>
                     <div style={{ fontSize: 15, fontWeight: 900, color: "#B3261E", whiteSpace: "nowrap" }}>₹{bal.toLocaleString("en-IN")}</div>
