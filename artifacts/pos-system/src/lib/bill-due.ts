@@ -406,6 +406,12 @@ export async function upsertOpenBillDueRound(
   // serial for this round's punch invoice. Serialless punches stay uninvoiced
   // (interim slip) so the settle fallback bills them — no vanished sale.
   punchInvoiced?: boolean,
+  /** 🆕 2026-08-07 — GST invoice number of the numbered table bill already
+   *  printed for the settling table (captain move-to-billdue path). DISPLAY
+   *  ONLY on billdue tabs: the GST register consumes source serials solely
+   *  from comp/ladies/owner kinds (billdue is a REAL sale — its serial must
+   *  never trigger a cross-reference drop). */
+  sourceInvoiceNumber?: string | null,
 ): Promise<{ id: string; balanceDue: number; totalBill: number; created: boolean }> {
   const night = getOperationalNightStr();
   const at = new Date().toISOString();
@@ -447,6 +453,9 @@ export async function upsertOpenBillDueRound(
           totalBill, amountDue: balanceDue, amountPaid, balanceDue,
           status: balanceDue <= 0.5 ? "cleared" : "open",
           lastRoundNight: night, updatedAt: serverTimestamp(),
+          ...(sourceInvoiceNumber
+            ? { sourceInvoiceNumbers: _uniqPush(data.sourceInvoiceNumbers, sourceInvoiceNumber) }
+            : {}),
         });
         return { id: existingOpenId, balanceDue, totalBill, created: false };
       });
@@ -484,6 +493,8 @@ export async function upsertOpenBillDueRound(
     updatedAt: serverTimestamp(),
     lastRoundNight: night,
     clearedAt: null, clearedBy: null,
+    // 🆕 2026-08-07 — table bill serial recorded at creation (captain path)
+    sourceInvoiceNumbers: sourceInvoiceNumber ? [sourceInvoiceNumber] : [],
   });
   return { id: ref.id, balanceDue: totalBill, totalBill, created: true };
 }
@@ -741,6 +752,97 @@ export async function fetchNcBillDueRoundsForNight(night: string): Promise<BillD
     console.warn("[billDue.fetchRoundsForNight] failed", e);
     return [];
   }
+}
+
+/** 🆕 2026-08-07 — SETTLED billdue tabs whose FINAL payment landed in the
+ *  inclusive [start,end] night range. One paymentNights array-contains query
+ *  per night (single-field, auto-indexed), deduped, filtered to cleared
+ *  billdue rows. On-demand only (SETTLED tab LOAD button). FAIL-OPEN → []. */
+export const SETTLED_RANGE_MAX_DAYS = 62;
+async function _fetchBillDueByNightArray(
+  start: string, end: string, field: "paymentNights" | "roundNights",
+  keep: (d: Omit<BillDueDoc, "id">) => boolean,
+): Promise<BillDueDoc[]> {
+  try {
+    const parse = (s: string) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, (m || 1) - 1, d || 1); };
+    const fmt = (dt: Date) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+    const byId = new Map<string, BillDueDoc>();
+    let a = parse(start); let b = parse(end);
+    if (a > b) { const t = a; a = b; b = t; } // reversed dates → swap
+    let cur = a; const last = b; let guard = 0;
+    while (cur <= last && guard++ < SETTLED_RANGE_MAX_DAYS) {
+      const night = fmt(cur);
+      const snap = await getDocs(query(collection(db, COL), where(field, "array-contains", night)));
+      snap.forEach((d) => {
+        const data = d.data() as Omit<BillDueDoc, "id">;
+        if (data.kind === "billdue" && keep(data)) byId.set(d.id, { id: d.id, ...data });
+      });
+      cur.setDate(cur.getDate() + 1);
+    }
+    return Array.from(byId.values()).sort((x, y) =>
+      String(y.clearedAt || y.lastRoundNight || "").localeCompare(String(x.clearedAt || x.lastRoundNight || "")));
+  } catch (e) {
+    console.warn(`[billDue.fetchRange.${field}] failed`, e);
+    return [];
+  }
+}
+export async function fetchSettledBillDueRange(start: string, end: string): Promise<BillDueDoc[]> {
+  return _fetchBillDueByNightArray(start, end, "paymentNights", (d) => d.status === "cleared");
+}
+/** 🆕 2026-08-07 — every billdue tab BILLED (captain settle→bill due / bar
+ *  round) in the range, regardless of whether it's paid yet. Keyed on
+ *  roundNights, so a tab billed in June and paid in July shows under June. */
+export async function fetchBillDueByBilledRange(start: string, end: string): Promise<BillDueDoc[]> {
+  return _fetchBillDueByNightArray(start, end, "roundNights", () => true);
+}
+
+/** 🆕 2026-08-07 — one-shot BACKFILL of missing GST bill numbers on older
+ *  captain billdue tabs. STRICT: the linked reservation must be a genuine
+ *  bill-due settlement (billDue flag / paymentMode "billdue") with print
+ *  evidence, and ALL matches must agree on ONE invoice number — ambiguous or
+ *  mislinked docs are skipped, never stamped (arrayUnion is irreversible).
+ *  DISPLAY/JOIN ONLY for billdue tabs: the GST register consumes source
+ *  serials solely from comp/ladies/owner kinds, so stamping a billdue tab
+ *  never suppresses a genuine GST invoice. Returns {stamped, skippedAmbiguous}. */
+export async function backfillBillDueInvoiceNumbers(
+  tabs: BillDueDoc[],
+): Promise<{ stamped: number; skippedAmbiguous: number }> {
+  let stamped = 0; let skippedAmbiguous = 0;
+  for (const t of tabs) {
+    if (!t.id || t.kind !== "billdue") continue;
+    const has = (t.roundInvoiceNumbers || []).length || t.ncInvoiceNumber || t.sourceInvoiceNumber || (t.sourceInvoiceNumbers || []).length;
+    if (has) continue;
+    try {
+      const found = new Set<string>();
+      let badLink = false;
+      for (const col of ["tableReservations", "tableHistory"]) {
+        const snap = await getDocs(query(collection(db, col), where("billDueTabId", "==", t.id)));
+        snap.forEach((d) => {
+          const r = d.data() as { invoiceNumber?: string; billPrintCount?: number; billDue?: boolean; paymentMode?: string; billDueEmployeeId?: string };
+          // authoritative linkage: must BE a billdue settlement of THIS tab,
+          // by the same staff member when both sides carry an employee id
+          const isBdSettle = r.billDue === true || r.paymentMode === "billdue";
+          const empOk = !t.staffEmployeeId || !r.billDueEmployeeId || r.billDueEmployeeId === t.staffEmployeeId;
+          if (!isBdSettle || !empOk) { badLink = true; return; }
+          if ((r.billPrintCount || 0) > 0 && r.invoiceNumber) found.add(String(r.invoiceNumber));
+        });
+      }
+      // Exactly ONE agreed serial or nothing — never guess on a money record.
+      if (found.size === 1 && !badLink) {
+        await updateDoc(doc(db, COL, t.id), {
+          sourceInvoiceNumbers: arrayUnion(...Array.from(found)),
+          sourceInvoiceBackfilledAt: new Date().toISOString(),
+          updatedAt: serverTimestamp(),
+        });
+        stamped++;
+      } else if (found.size > 1 || badLink) {
+        skippedAmbiguous++;
+      }
+    } catch (e) {
+      console.warn("[billDue.backfillInvoiceNumbers] failed for", t.id, e);
+    }
+  }
+  return { stamped, skippedAmbiguous };
 }
 
 /** All NC BILL DUE tabs that had a PAYMENT on `night` (array-contains). The

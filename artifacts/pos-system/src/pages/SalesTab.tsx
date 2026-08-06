@@ -24,6 +24,7 @@ import { checkManagerPin } from "@/lib/manager-pin";
 import { useStaff } from "@/lib/staff-context";
 import {
   subscribeOpenNc, fetchNcForRange, fetchNcBillDueRoundsForNight, addBillDuePayment,
+  fetchSettledBillDueRange, fetchBillDueByBilledRange, backfillBillDueInvoiceNumbers,
   type BillDueDoc, type NcPaymentMethod,
 } from "@/lib/bill-due";
 // 🆕 2026-06-30 (Khushi) — the per-mode "Live Reports" buttons were removed from
@@ -957,7 +958,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug B</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug D</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
@@ -1379,6 +1380,94 @@ function NcDashboard({
   // register uses: per-punch roundInvoiceNumbers, the NC invoice number, and
   // any absorbed table-bill serials (sourceInvoiceNumber/s).
   const [bdSearch, setBdSearch] = useState("");
+  // 🆕 2026-08-07 — SETTLED tab has its OWN date range (default: this month),
+  // fetched on demand so the accountant sees the month's settled bills without
+  // touching the VENUE SALES loader.
+  const monthStart = useMemo(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`; }, []);
+  const [stStart, setStStart] = useState(monthStart);
+  const [stEnd, setStEnd] = useState(tonight);
+  const [stRows, setStRows] = useState<BillDueDoc[]>([]);
+  const [stLoading, setStLoading] = useState(false);
+  const [stLoadedRange, setStLoadedRange] = useState("");
+  // 🆕 2026-08-07 — range mode: by the night MONEY was collected (settled) or
+  // the night the tab was BILLED (captain settle→bill due / bar round).
+  const [stBy, setStBy] = useState<"paid" | "billed">("paid");
+  const loadSettled = async () => {
+    if (stLoading) return;
+    // range is capped at ~2 months per load (one query per day server-side)
+    const days = Math.abs((new Date(stEnd).getTime() - new Date(stStart).getTime()) / 86400000) + 1;
+    if (days > 62) { setStLoadedRange(""); setStRows([]); setBfMsg(""); alert("Pick a range of 2 months or less — load longer periods month by month."); return; }
+    setStLoading(true);
+    setXcRows(null); setXcMsg("");
+    try {
+      const rows = stBy === "billed"
+        ? await fetchBillDueByBilledRange(stStart, stEnd)
+        : await fetchSettledBillDueRange(stStart, stEnd);
+      setStRows(rows);
+      setStLoadedRange(`${stStart} → ${stEnd} (${stBy === "billed" ? "billed" : "settled"})`);
+    } finally { setStLoading(false); }
+  };
+  // 🆕 2026-08-07 — CROSS-CHECK: compare each loaded tab's billed amount with
+  // the GST register invoices (fetchGstRange = audit truth) matched by serial.
+  const [xcBusy, setXcBusy] = useState(false);
+  const [xcMsg, setXcMsg] = useState("");
+  const [xcRows, setXcRows] = useState<Array<{ name: string; nos: string; tab: number; gst: number; note: string }> | null>(null);
+  const runCrossCheck = async () => {
+    // RANGE-SCOPED: only valid in BY BILLED DATE mode — we compare the rounds
+    // billed INSIDE the picked dates against GST invoices of the SAME dates.
+    // (In settled mode a July-paid June tab would falsely mismatch.)
+    if (xcBusy || !stRows.length || stBy !== "billed") return;
+    setXcBusy(true); setXcMsg(""); setXcRows(null);
+    try {
+      const g = await fetchGstRange(stStart, stEnd);
+      const invTotal = new Map<string, number>();
+      for (const b of g.invoices) {
+        if (b.isDuplicate || b.prePayment) continue;
+        invTotal.set(String(b.billNumber), Math.round(b.total || 0));
+      }
+      const inRange = (n: string) => n >= stStart && n <= stEnd;
+      const bad: Array<{ name: string; nos: string; tab: number; gst: number; note: string }> = [];
+      let ok = 0, noNum = 0, legacy = 0;
+      for (const d of stRows) {
+        // Only the rounds billed inside the picked dates count.
+        const roundsIn = (d.rounds || []).filter((r) => inRange(r.night));
+        const expected = Math.round(roundsIn.reduce((s, r) => s + (r.total || 0), 0));
+        if (!roundsIn.length || expected <= 0) continue; // nothing billed in range (edge merge artifact)
+        const nos = billNosOf(d).filter((n) => !n.startsWith("NC")); // NC serials are the separate NC register
+        const foundNos = nos.filter((n) => invTotal.has(n));
+        if (!nos.length || !foundNos.length) { noNum++; continue; } // no GST serial in these dates — invoice prints at settle
+        const gst = foundNos.reduce((s, n) => s + (invTotal.get(n) || 0), 0);
+        if (Math.abs(gst - expected) <= 2) { ok++; continue; }
+        // Under-shoot explained by legacy rounds not yet invoiced (pre-flip
+        // interim slips — their invoice prints when the tab clears): not a mismatch.
+        const hasUninvoiced = roundsIn.some((r) => !r.punchInvoiced) && gst < expected;
+        if (hasUninvoiced) { legacy++; continue; }
+        bad.push({ name: d.customerName || "—", nos: foundNos.join(", "), tab: expected, gst, note: "amounts differ — check this tab against the printed bill(s)" });
+      }
+      setXcRows(bad);
+      setXcMsg(`Checked ${stRows.length} tab(s) for ${stStart} → ${stEnd}: ✅ ${ok} match the GST report exactly` +
+        (bad.length ? ` · ❌ ${bad.length} mismatch(es) below` : "") +
+        (legacy ? ` · ${legacy} partly invoiced (older rounds invoice when the tab clears — normal)` : "") +
+        (noNum ? ` · ${noNum} with no GST invoice in these dates yet (prints at settle)` : ""));
+    } catch (e) {
+      setXcMsg(`Cross-check failed to load the GST register: ${e instanceof Error ? e.message : String(e)} — try again.`);
+    } finally { setXcBusy(false); }
+  };
+  // 🆕 2026-08-07 — one-tap backfill: copy printed GST bill numbers from the
+  // moved table reservations onto older tabs that show none.
+  const [bfBusy, setBfBusy] = useState(false);
+  const [bfMsg, setBfMsg] = useState("");
+  const runBackfill = async (tabs: BillDueDoc[]) => {
+    if (bfBusy) return;
+    setBfBusy(true); setBfMsg("");
+    try {
+      const res = await backfillBillDueInvoiceNumbers(tabs);
+      setBfMsg((res.stamped > 0
+        ? `✅ Found and attached bill numbers on ${res.stamped} tab(s).`
+        : "No printed table bill found for these tabs — they genuinely have no GST bill number (their invoice prints when the tab clears).")
+        + (res.skippedAmbiguous ? ` ${res.skippedAmbiguous} tab(s) skipped — more than one possible bill matched, so nothing was attached (safer for the audit).` : ""));
+    } finally { setBfBusy(false); }
+  };
   const billNosOf = (d: BillDueDoc): string[] => {
     const out = new Set<string>();
     for (const s of d.roundInvoiceNumbers || []) if (s) out.add(String(s));
@@ -2103,15 +2192,74 @@ function NcDashboard({
                   </div>
                 );
               })}
+            {/* 🆕 2026-08-07 — one-tap backfill for tabs still missing a bill
+                number. Writes to money records → same gate as settling. */}
+            {canSettleDues && filtered.some((d) => billNosOf(d).length === 0) && (
+              <div style={{ textAlign: "center", paddingTop: 6 }}>
+                <button onClick={() => { void runBackfill(filtered.filter((d) => billNosOf(d).length === 0)); }} disabled={bfBusy}
+                  style={{ padding: "10px 18px", borderRadius: 9, background: bfBusy ? "#9a9a9a" : "#fff", border: `2px solid ${C.ink}`, color: C.ink, fontSize: 12, fontWeight: 900, letterSpacing: 0.4, cursor: bfBusy ? "default" : "pointer" }}>
+                  {bfBusy ? "SEARCHING BILLS…" : "🔗 FIND MISSING BILL NUMBERS (older tabs)"}
+                </button>
+                {bfMsg && <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey, marginTop: 6 }}>{bfMsg}</div>}
+              </div>
+            )}
           </div>
           );
         })()) : (() => {
+          const seen = new Set(sessionSettled.map((x) => x.id));
           const merged = [
             ...sessionSettled,
-            ...settledBillDue.filter((d) => !sessionSettled.some((x) => x.id === d.id)),
+            ...stRows.filter((d) => !seen.has(d.id)),
+            ...settledBillDue.filter((d) => !seen.has(d.id) && !stRows.some((x) => x.id === d.id)),
           ].filter(matchesBdSearch);
-          return merged.length === 0 ? (
-            <Empty>{bdSearch.trim() ? `No settled tab matches "${bdSearch.trim()}".` : "No settled tabs yet — tabs settled here appear instantly; press LOAD RANGE under VENUE SALES to also see older ones."}</Empty>
+          return (<>
+          {/* 🆕 2026-08-07 — date picker + LOAD for the settled list (default: this month) */}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+            <input type="date" value={stStart} onChange={(e) => setStStart(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 9, border: `2px solid ${C.ink}`, background: "#fff", fontSize: 12.5, fontWeight: 800, color: "#000" }} />
+            <span style={{ fontWeight: 900, color: C.ink }}>→</span>
+            <input type="date" value={stEnd} onChange={(e) => setStEnd(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 9, border: `2px solid ${C.ink}`, background: "#fff", fontSize: 12.5, fontWeight: 800, color: "#000" }} />
+            {/* by SETTLED date (money collected) vs by BILLED date (tab created) */}
+            <div style={{ display: "flex", borderRadius: 9, border: `2px solid ${C.ink}`, overflow: "hidden" }}>
+              {(["paid", "billed"] as const).map((m) => (
+                <button key={m} onClick={() => setStBy(m)}
+                  style={{ padding: "8px 12px", border: "none", background: stBy === m ? C.ink : "#fff", color: stBy === m ? "#fff" : C.ink, fontSize: 11.5, fontWeight: 900, letterSpacing: 0.3, cursor: "pointer" }}>
+                  {m === "paid" ? "BY SETTLED DATE" : "BY BILLED DATE"}
+                </button>
+              ))}
+            </div>
+            <button onClick={() => { void loadSettled(); }} disabled={stLoading}
+              style={{ padding: "9px 18px", borderRadius: 9, background: stLoading ? "#9a9a9a" : C.pink, border: `2px solid ${C.ink}`, color: C.ink, fontSize: 12, fontWeight: 900, letterSpacing: 0.4, cursor: stLoading ? "default" : "pointer" }}>
+              {stLoading ? "LOADING…" : "📥 LOAD"}
+            </button>
+            {stLoadedRange && <span style={{ fontSize: 11.5, fontWeight: 700, color: C.grey }}>showing {stLoadedRange} · {stRows.length} bill(s)</span>}
+            {stRows.length > 0 && stBy === "billed" && (
+              <button onClick={() => { void runCrossCheck(); }} disabled={xcBusy}
+                style={{ padding: "9px 14px", borderRadius: 9, background: xcBusy ? "#9a9a9a" : "#fff", border: `2px solid ${C.ink}`, color: C.ink, fontSize: 11.5, fontWeight: 900, letterSpacing: 0.3, cursor: xcBusy ? "default" : "pointer" }}>
+                {xcBusy ? "CHECKING vs GST…" : "🧮 CROSS-CHECK vs GST REPORT"}
+              </button>
+            )}
+            {stRows.length > 0 && stBy === "paid" && (
+              <span style={{ fontSize: 11, fontWeight: 700, color: C.grey }}>switch to BY BILLED DATE to cross-check amounts vs the GST report</span>
+            )}
+          </div>
+          {xcMsg && (
+            <div style={{ padding: "10px 12px", borderRadius: 10, background: xcRows && xcRows.length ? "#FDE8E8" : "#EFFAF7", border: `2px solid ${C.ink}`, fontSize: 12, fontWeight: 800, color: "#000", marginBottom: 10 }}>
+              {xcMsg}
+              {xcRows && xcRows.length > 0 && (
+                <div style={{ display: "grid", gap: 4, marginTop: 8 }}>
+                  {xcRows.map((r, i) => (
+                    <div key={i} style={{ fontSize: 11.5, fontWeight: 700 }}>
+                      ❌ {r.name} · 🧾 {r.nos} — tab ₹{r.tab.toLocaleString("en-IN")} vs GST ₹{r.gst.toLocaleString("en-IN")} · {r.note}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {merged.length === 0 ? (
+            <Empty>{bdSearch.trim() ? `No settled tab matches "${bdSearch.trim()}".` : stLoadedRange ? `No settled bill dues between ${stLoadedRange}.` : "Pick the dates above and press LOAD SETTLED to see this month's settled bills. Tabs you settle right here appear instantly."}</Empty>
           ) : (
             <div style={{ display: "grid", gap: 8 }}>
               {merged.map((d) => (
@@ -2127,14 +2275,19 @@ function NcDashboard({
                       🧾 {billNosOf(d).length ? billNosOf(d).join(", ") : "no GST bill number (older tab)"}
                     </div>
                   </div>
-                  <div style={{ fontSize: 13, fontWeight: 900, color: "#1D7A46", whiteSpace: "nowrap" }}>✅ SETTLED</div>
+                  {d.status === "cleared" || sessionSettled.some((x) => x.id === d.id) ? (
+                    <div style={{ fontSize: 13, fontWeight: 900, color: "#1D7A46", whiteSpace: "nowrap" }}>✅ SETTLED</div>
+                  ) : (
+                    <div style={{ fontSize: 13, fontWeight: 900, color: "#B3261E", whiteSpace: "nowrap" }}>🔴 PENDING ₹{Math.round(balOf(d)).toLocaleString("en-IN")}</div>
+                  )}
                 </div>
               ))}
               <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey, textAlign: "center", paddingTop: 4 }}>
-                Older settled tabs show after LOAD RANGE under VENUE SALES — full detail in "Settled NC Bill Due" below.
+                Change the dates above + LOAD SETTLED for another period — full lifetime detail in "Settled NC Bill Due" below.
               </div>
             </div>
-          );
+          )}
+          </>);
         })()}
       </Section>
 

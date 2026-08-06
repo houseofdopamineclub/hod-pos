@@ -2437,6 +2437,14 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             billDueItems,
             `Staff friends & family · ${captainName}${empId ? ` (${empId})` : ""} · Table ${reservation.tableId}` +
               (billDueNote ? ` · ${billDueNote}` : ""),
+            undefined,
+            undefined,
+            // 🆕 2026-08-07 — copy the table's printed GST bill number onto the
+            // tab so the Boss settle panel shows the same serial as the GST
+            // report. Only when print evidence exists (never a stale number).
+            ((reservation.billPrintCount || 0) > 0
+              ? ((reservation as { invoiceNumber?: string }).invoiceNumber || null)
+              : null),
           );
           tabId = tab.id;
           billDueTabRef.current = tabId;
