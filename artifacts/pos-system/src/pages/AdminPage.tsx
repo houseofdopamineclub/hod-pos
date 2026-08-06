@@ -781,7 +781,7 @@ export default function AdminPage() {
     // 🩹 2026-07-13 GHOST-STAFF FIX — also write an explicit `active` boolean
     // so saving a ghost/malformed doc heals its missing field (the server
     // treats a missing `active` as ACTIVE; make the doc say so explicitly).
-    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, active: editStaff.active !== false, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null, menuAccess: !!editStaff.menuAccess, eventsAccess: !!editStaff.eventsAccess } as Partial<StaffMember>;
+    const patch: Partial<StaffMember> = { name, phone: editStaff.phone || "", role, roles, active: editStaff.active !== false, canSettle: !!editStaff.canSettle, canWalletScan: !!editStaff.canWalletScan, kdsAccess: editStaff.kdsAccess || null, menuAccess: !!editStaff.menuAccess, eventsAccess: !!editStaff.eventsAccess, canSettleBillDue: !!editStaff.canSettleBillDue } as Partial<StaffMember>;
     // 🆕 Path A (VITE_STAFF_AUTH=1) — PIN changes go to the setStaffPin cloud
     // function (hashed server-side); the roster doc never carries plaintext.
     if (newPin && !STAFF_AUTH_ENABLED) patch.pin = newPin;
@@ -1347,6 +1347,22 @@ export default function AdminPage() {
                           style={{ background: on ? "#23A094" : "#F4F4F0", color: on ? "#fff" : "#000", border: "2px solid #000", boxShadow: SHADOW_SM, cursor: alwaysEvents ? "not-allowed" : "pointer", opacity: alwaysEvents ? 0.85 : 1 }}>
                           <span>🎟 Events access</span>
                           <span>{on ? (alwaysEvents ? "✅ ALWAYS ON" : "✅ ON") : "OFF"}</span>
+                        </button>
+                      );
+                    })()}
+                    {/* 🆕 2026-08-06 (owner) — SETTLE BILL DUES permission. STRICT:
+                        no implicit admin/manager override — ONLY people switched ON
+                        here can record settlements in Boss → Sales → NC "Pending
+                        Bill Dues". Everyone else sees the list with a locked button. */}
+                    {(() => {
+                      const on = !!editStaff.canSettleBillDue;
+                      return (
+                        <button type="button"
+                          onClick={() => setEditStaff(p => p && ({ ...p, canSettleBillDue: !p.canSettleBillDue }))}
+                          className="w-full px-3 py-2 text-xs font-black uppercase flex items-center justify-between"
+                          style={{ background: on ? "#23A094" : "#F4F4F0", color: on ? "#fff" : "#000", border: "2px solid #000", boxShadow: SHADOW_SM, cursor: "pointer" }}>
+                          <span>💰 Settle bill dues (Boss · Sales)</span>
+                          <span>{on ? "✅ ON" : "OFF"}</span>
                         </button>
                       );
                     })()}

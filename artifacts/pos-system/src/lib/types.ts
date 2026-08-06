@@ -245,6 +245,14 @@ export interface StaffMember {
    * on the home screen after login and can edit events. Set from Boss → Staff.
    */
   eventsAccess?: boolean;
+  /**
+   * 🆕 2026-08-06 (owner) — per-staff "Settle bill dues" permission for the
+   * Boss Mode → Sales → NC "Pending Bill Dues — Settle Here" panel. STRICT
+   * flag: nobody (not even admin/manager) gets it implicitly — only staff the
+   * owner explicitly switches ON can record settlements there. Everyone else
+   * sees the pending list but the SETTLE button is locked (access denied).
+   */
+  canSettleBillDue?: boolean;
   phone?: string;
   active: boolean;
   createdAt?: Timestamp;

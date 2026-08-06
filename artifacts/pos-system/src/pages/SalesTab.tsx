@@ -21,8 +21,10 @@ import {
 } from "@/lib/venue-sales";
 import { isHodItemTobacco, getBillKotPrintsByRange } from "@/lib/firestore-hod";
 import { checkManagerPin } from "@/lib/manager-pin";
+import { useStaff } from "@/lib/staff-context";
 import {
-  subscribeOpenNc, fetchNcForRange, fetchNcBillDueRoundsForNight, type BillDueDoc,
+  subscribeOpenNc, fetchNcForRange, fetchNcBillDueRoundsForNight, addBillDuePayment,
+  type BillDueDoc, type NcPaymentMethod,
 } from "@/lib/bill-due";
 // 🆕 2026-06-30 (Khushi) — the per-mode "Live Reports" buttons were removed from
 // Door / Bar / Captain. Those reports now live here as sub-tabs under Sales. Each
@@ -134,6 +136,12 @@ const MODE_COLORS: Record<string, string> = {
 // range every 3 minutes so tonight's numbers stay live without any tapping.
 export default function SalesTab({ ownerView = false }: { ownerView?: boolean } = {}) {
   const today = useMemo(() => getOperationalNightStr(), []);
+  // 🆕 2026-08-06 (owner) — WHO is logged in, for the bill-due settle
+  // permission. STRICT per-staff flag (Staff CRM → "Settle bill dues"):
+  // no implicit admin/manager pass. ownerView (/venue-sales) has no staff
+  // login → always locked there.
+  const { currentStaff } = useStaff();
+  const canSettleDues = !ownerView && currentStaff?.canSettleBillDue === true;
   const MENU_ITEMS = useEffectiveMenu();
   const foodNames = useMemo(
     () => new Set((MENU_ITEMS as Array<{ group?: string; name?: string }>)
@@ -925,7 +933,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       </div>}
 
       {subTab === "nc" && (
-        <NcDashboard start={loadedBounds?.s || start} end={loadedBounds?.e || end} t={t} loaded={!!result && !!loadedBounds} loading={loading} onLoad={load} loadedRange={loadedRange} dateControls={dateControls} />
+        <NcDashboard canSettleDues={canSettleDues} start={loadedBounds?.s || start} end={loadedBounds?.e || end} t={t} loaded={!!result && !!loadedBounds} loading={loading} onLoad={load} loadedRange={loadedRange} dateControls={dateControls} />
       )}
 
       {subTab === "door" && (
@@ -949,7 +957,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 06-Aug A</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 06-Aug C</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
@@ -1280,11 +1288,13 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
 //  comp list reuses the SAME date range the owner already picked above.
 // ─────────────────────────────────────────────────────────────────────────
 function NcDashboard({
-  start, end, t, loaded, loading, onLoad, loadedRange, dateControls,
+  start, end, t, loaded, loading, onLoad, loadedRange, dateControls, canSettleDues = false,
 }: {
   start: string; end: string; t?: VenueSales; loaded: boolean;
   loading: boolean; onLoad: () => void; loadedRange: string;
   dateControls?: React.ReactNode;
+  /** 🆕 2026-08-06 — strict Staff-CRM flag: may this person record bill-due settlements? */
+  canSettleDues?: boolean;
 }) {
   const [open, setOpen] = useState<BillDueDoc[]>([]);
   const [rangeDocs, setRangeDocs] = useState<BillDueDoc[]>([]);
@@ -1342,6 +1352,76 @@ function NcDashboard({
   // stamped with staffEmployeeId (CaptainMode settle → BILL DUE); bar NC tabs
   // aren't. Display-only tag so captain-made rows are visibly present.
   const byOf = (d: BillDueDoc) => (d.staffEmployeeId ? "👨‍✈️ Captain/Staff" : "🍸 Bar");
+
+  // ── 🆕 2026-08-06 (owner) — SETTLE PENDING BILL DUES from Boss Mode ──────
+  // One consolidated panel: EVERY open bill-due tab (bar NC + captain staff
+  // F&F) with a SETTLE button. Payment writes through the SAME
+  // addBillDuePayment used by Bar/Captain mode (partial carries a balance,
+  // full auto-clears + stamps clearedAt/clearedBy), so reports/GST see it
+  // identically no matter where it was settled. Manager-PIN gated.
+  const [bdPayTarget, setBdPayTarget] = useState<BillDueDoc | null>(null);
+  const [bdPayAmt, setBdPayAmt] = useState<string>("");
+  const [bdPayMethod, setBdPayMethod] = useState<NcPaymentMethod | null>(null);
+  const [bdPayPin, setBdPayPin] = useState("");
+  const [bdPayBusy, setBdPayBusy] = useState(false);
+  const [bdPayErr, setBdPayErr] = useState("");
+  const [bdPayDone, setBdPayDone] = useState("");
+  // 🆕 2026-08-06 (owner) — ACCESS DENIED popup for staff without the
+  // Staff-CRM "Settle bill dues" flag (list stays visible, button locked).
+  const [bdDenied, setBdDenied] = useState(false);
+  const openBdPay = (r: BillDueDoc) => {
+    if (!canSettleDues) { setBdDenied(true); return; }
+    setBdPayTarget(r);
+    setBdPayAmt(String(Math.round(r.balanceDue ?? r.amountDue ?? 0)));
+    setBdPayMethod(null); setBdPayPin(""); setBdPayErr(""); setBdPayDone("");
+  };
+  const submitBdPay = async () => {
+    const r = bdPayTarget;
+    if (!r?.id || bdPayBusy) return;
+    // Belt-and-braces: the modal can't open without the flag, but never let a
+    // settlement record without it either.
+    if (!canSettleDues) { setBdPayErr("Access denied — you don't have bill-due settle permission."); return; }
+    const bal = Math.round(r.balanceDue ?? r.amountDue ?? 0);
+    const amt = Math.floor(Number(bdPayAmt));
+    if (!Number.isFinite(amt) || amt <= 0) { setBdPayErr("Type how much is being settled."); return; }
+    if (amt > bal) { setBdPayErr(`Can't take more than the outstanding ₹${bal.toLocaleString("en-IN")}.`); return; }
+    if (!bdPayMethod) { setBdPayErr("Pick how it was paid — CASH / UPI / CARD / SALARY."); return; }
+    if (!bdPayPin.trim()) { setBdPayErr("Manager PIN required."); return; }
+    // 🔴 GST GUARD — pre-flip legacy tabs (rounds without punchInvoiced, or
+    // ancient docs with no rounds[] at all) must print THE settlement invoice
+    // on full clear, and that printer path lives in Bar Mode only. Blocking
+    // the FULL clear here (partials are fine — they never clear) keeps the
+    // GST register complete. Captain staff tabs are exempt: their table
+    // invoice was already printed at the captain settle.
+    const isBarTab = !r.staffEmployeeId;
+    const rounds = r.rounds || [];
+    const hasUninvoiced = rounds.length > 0 ? rounds.some((rd) => !rd.punchInvoiced) : true;
+    if (isBarTab && hasUninvoiced && amt >= bal) {
+      setBdPayErr("This is an older tab that still needs its GST invoice printed when it clears — settle the FULL amount from Bar Mode's NC panel (a partial payment works fine here).");
+      return;
+    }
+    setBdPayBusy(true); setBdPayErr("");
+    try {
+      const pinOk = await checkManagerPin(bdPayPin.trim());
+      if (!pinOk) { setBdPayErr("Wrong manager PIN."); return; }
+      const res = await addBillDuePayment(r.id, amt, bdPayMethod, "BOSS (Sales)");
+      if (!res.ok) { setBdPayErr("Could not record the settlement — try again."); return; }
+      // Report what was ACTUALLY recorded (res.applied) — the transaction
+      // clamps to the live balance, which may be lower than what was typed
+      // if someone else collected on this tab moments ago.
+      const took = Math.round(res.applied ?? amt);
+      const left = Math.round(res.balanceDue ?? 0);
+      setBdPayDone(left <= 0
+        ? `✅ Tab fully settled — ₹${took.toLocaleString("en-IN")} recorded via ${bdPayMethod.toUpperCase()}.`
+        : `✅ ₹${took.toLocaleString("en-IN")} recorded via ${bdPayMethod.toUpperCase()} — ₹${left.toLocaleString("en-IN")} still outstanding.${took !== amt ? " (Recorded less than typed — the balance had changed.)" : ""}`);
+      // Live open listener refreshes the list by itself; keep the modal open
+      // so the boss reads the confirmation, then closes it.
+    } catch {
+      setBdPayErr("Could not record the settlement — check the connection and try again.");
+    } finally {
+      setBdPayBusy(false);
+    }
+  };
   // 🆕 2026-07-02 (Khushi) — captain COMP bills (whole table comped to ₹0) live
   // on the reservation doc, not on billDue → surface them from the venue-sales
   // aggregate (t.compBills, filled when VENUE SALES range is LOADed).
@@ -1855,6 +1935,40 @@ function NcDashboard({
           ✅ NC BILL DUE — GST + SC CALCULATED · INCLUDED IN GROSS &amp; NET (on the night BILLED)
         </div>
 
+      {/* ── 🆕 2026-08-06 (owner) — PENDING BILL DUES with SETTLE buttons.
+          Every open tab (bar + captain staff F&F), all nights, live. Same
+          addBillDuePayment write as Bar/Captain mode; manager-PIN gated. ── */}
+      <Section title={`🟡 Pending Bill Dues — Settle Here (${openBillDue.length} open · ₹${Math.round(runBar + runCaptain).toLocaleString("en-IN")} outstanding)`}>
+        {openBillDue.length === 0 ? (
+          <Empty>🎉 No pending bill dues — every tab is settled.</Empty>
+        ) : (
+          <div style={{ display: "grid", gap: 8 }}>
+            {[...openBillDue]
+              .sort((a, b) => (b.balanceDue ?? 0) - (a.balanceDue ?? 0))
+              .map((d) => {
+                const bal = Math.round(d.balanceDue ?? d.amountDue ?? 0);
+                return (
+                  <div key={d.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, background: "#fff", border: `2px solid ${C.ink}` }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 900, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        {d.customerName || "—"} <span style={{ fontWeight: 700, color: C.grey }}>· {byOf(d)}</span>
+                      </div>
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey }}>
+                        billed ₹{Math.round(d.totalBill ?? 0).toLocaleString("en-IN")} · paid ₹{Math.round(d.amountPaid ?? 0).toLocaleString("en-IN")} · since {d.operationalNight || "—"}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 15, fontWeight: 900, color: "#B3261E", whiteSpace: "nowrap" }}>₹{bal.toLocaleString("en-IN")}</div>
+                    <button onClick={() => openBdPay(d)}
+                      style={{ padding: "9px 16px", borderRadius: 9, background: canSettleDues ? "#23A094" : "#CFCFC8", border: `2px solid ${C.ink}`, color: canSettleDues ? "#fff" : "#6B6B6B", fontSize: 12, fontWeight: 900, letterSpacing: 0.4, cursor: "pointer", whiteSpace: "nowrap" }}>
+                      {canSettleDues ? "💰 SETTLE" : "🔒 SETTLE"}
+                    </button>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </Section>
+
       {/* ── 🍸 BAR bill due — tonight + running ── */}
       <Section title="🍸 NC BAR Bill Due — Tonight + Running">
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12, marginBottom: 12 }}>
@@ -1941,6 +2055,88 @@ function NcDashboard({
         )}
       </Section>
       </div>
+
+      {/* ── 🆕 2026-08-06 — ACCESS DENIED popup (no settle permission) ── */}
+      {bdDenied && createPortal(
+        <div style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
+          onClick={() => setBdDenied(false)}>
+          <div onClick={(e) => e.stopPropagation()}
+            style={{ width: "100%", maxWidth: 380, background: "#F4F4F0", border: "3px solid #000", borderRadius: 16, padding: 22, boxShadow: "6px 6px 0 #000", textAlign: "center" }}>
+            <div style={{ fontSize: 40, marginBottom: 6 }}>🔒</div>
+            <div style={{ fontSize: 17, fontWeight: 900, color: "#B3261E", letterSpacing: 0.5, marginBottom: 8 }}>ACCESS DENIED</div>
+            <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.5, marginBottom: 16 }}>
+              You don't have permission to settle bill dues.<br />
+              Ask the owner to switch on <b>"Settle bill dues"</b> for you in Boss Mode → Staff.
+            </div>
+            <button onClick={() => setBdDenied(false)}
+              style={{ width: "100%", padding: "12px 0", borderRadius: 10, background: "#000", border: "2px solid #000", color: "#FF90E8", fontSize: 14, fontWeight: 900, letterSpacing: 0.5, cursor: "pointer" }}>
+              OK
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
+
+      {/* ── 🆕 2026-08-06 — SETTLE modal for a pending bill due ── */}
+      {bdPayTarget && createPortal(
+        <div style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
+          onClick={() => { if (!bdPayBusy) setBdPayTarget(null); }}>
+          <div onClick={(e) => e.stopPropagation()}
+            style={{ width: "100%", maxWidth: 420, background: "#F4F4F0", border: "3px solid #000", borderRadius: 16, padding: 20, boxShadow: "6px 6px 0 #000" }}>
+            <div style={{ fontSize: 17, fontWeight: 900, marginBottom: 2 }}>💰 Settle Bill Due</div>
+            <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 10 }}>
+              {bdPayTarget.customerName || "—"} <span style={{ color: C.grey, fontWeight: 700 }}>· {byOf(bdPayTarget)} · outstanding ₹{Math.round(bdPayTarget.balanceDue ?? bdPayTarget.amountDue ?? 0).toLocaleString("en-IN")}</span>
+            </div>
+            {bdPayDone ? (
+              <>
+                <div style={{ padding: "12px 14px", borderRadius: 10, background: "#D9F2EE", border: "2px solid #000", fontSize: 14, fontWeight: 800, marginBottom: 14 }}>{bdPayDone}</div>
+                <button onClick={() => setBdPayTarget(null)}
+                  style={{ width: "100%", padding: "12px 0", borderRadius: 10, background: "#000", border: "2px solid #000", color: "#FF90E8", fontSize: 14, fontWeight: 900, letterSpacing: 0.5, cursor: "pointer" }}>
+                  DONE
+                </button>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>AMOUNT BEING SETTLED (₹) — partial is fine, balance carries</div>
+                <input type="number" value={bdPayAmt} onWheel={(e) => e.currentTarget.blur()}
+                  onChange={(e) => { setBdPayAmt(e.target.value); setBdPayErr(""); }}
+                  style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 17, fontWeight: 900, outline: "none", boxSizing: "border-box", marginBottom: 12 }} />
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>HOW WAS IT PAID?</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
+                  {([["cash", "💵 CASH"], ["upi", "📱 UPI"], ["card", "💳 CARD"], ["salary", "🧑‍🍳 SALARY"]] as [NcPaymentMethod, string][]).map(([m, label]) => (
+                    <button key={m} onClick={() => { setBdPayMethod(m); setBdPayErr(""); }}
+                      style={{ padding: "11px 0", borderRadius: 10, border: "2px solid #000", cursor: "pointer", fontSize: 13, fontWeight: 900,
+                        background: bdPayMethod === m ? "#000" : "#fff", color: bdPayMethod === m ? "#FF90E8" : "#000" }}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {bdPayMethod === "salary" && (
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey, marginBottom: 10 }}>
+                    SALARY = recovered from the staff member's salary — records the payment now, tagged SALARY in reports.
+                  </div>
+                )}
+                <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>MANAGER PIN</div>
+                <input type="password" inputMode="numeric" value={bdPayPin}
+                  onChange={(e) => { setBdPayPin(e.target.value); setBdPayErr(""); }}
+                  style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 17, fontWeight: 900, outline: "none", boxSizing: "border-box", marginBottom: 12 }} />
+                {bdPayErr && <div style={{ fontSize: 12.5, fontWeight: 800, color: "#B3261E", marginBottom: 10 }}>⚠ {bdPayErr}</div>}
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button onClick={() => setBdPayTarget(null)} disabled={bdPayBusy}
+                    style={{ flex: 1, padding: "12px 0", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 13, fontWeight: 900, cursor: "pointer" }}>
+                    CANCEL
+                  </button>
+                  <button onClick={() => { void submitBdPay(); }} disabled={bdPayBusy}
+                    style={{ flex: 2, padding: "12px 0", borderRadius: 10, background: bdPayBusy ? "#9a9a9a" : "#23A094", border: "2px solid #000", color: "#fff", fontSize: 13, fontWeight: 900, letterSpacing: 0.4, cursor: bdPayBusy ? "default" : "pointer" }}>
+                    {bdPayBusy ? "RECORDING…" : "✅ CONFIRM SETTLEMENT"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>,
+        document.body,
+      )}
 
     </div>
   );
