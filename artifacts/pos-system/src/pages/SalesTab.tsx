@@ -957,7 +957,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug A</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug B</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
@@ -1374,6 +1374,26 @@ function NcDashboard({
   // in the SETTLED tab next to PENDING without waiting for a range LOAD).
   const [sessionSettled, setSessionSettled] = useState<BillDueDoc[]>([]);
   const [pendView, setPendView] = useState<"pending" | "settled">("pending");
+  // 🆕 2026-08-07 — accountant search: filter pending/settled by name, phone
+  // or GST bill number. Bill numbers come from the SAME serials the GST
+  // register uses: per-punch roundInvoiceNumbers, the NC invoice number, and
+  // any absorbed table-bill serials (sourceInvoiceNumber/s).
+  const [bdSearch, setBdSearch] = useState("");
+  const billNosOf = (d: BillDueDoc): string[] => {
+    const out = new Set<string>();
+    for (const s of d.roundInvoiceNumbers || []) if (s) out.add(String(s));
+    if (d.ncInvoiceNumber) out.add(String(d.ncInvoiceNumber));
+    if (d.sourceInvoiceNumber) out.add(String(d.sourceInvoiceNumber));
+    for (const s of d.sourceInvoiceNumbers || []) if (s) out.add(String(s));
+    return Array.from(out);
+  };
+  const matchesBdSearch = (d: BillDueDoc): boolean => {
+    const q = bdSearch.trim().toLowerCase();
+    if (!q) return true;
+    if (String(d.customerName || "").toLowerCase().includes(q)) return true;
+    if (String(d.customerPhone || "").replace(/\D/g, "").includes(q.replace(/\D/g, "") || "§")) return true;
+    return billNosOf(d).some((n) => n.toLowerCase().includes(q));
+  };
   // 🆕 2026-08-07 — the whole "NC BILL DUE" green box is now a dropdown.
   const [ncBoxOpen, setNcBoxOpen] = useState(false);
   // Person identity mirrors the tab-creation matcher: phone is AUTHORITATIVE
@@ -2030,7 +2050,7 @@ function NcDashboard({
       <Section title={pendView === "pending"
         ? `🟡 Pending Bill Dues — Settle Here (${openBillDue.length} open · ₹${Math.round(runBar + runCaptain).toLocaleString("en-IN")} outstanding)`
         : `✅ Settled Bill Dues (${sessionSettled.length + settledBillDue.filter((d) => !sessionSettled.some((x) => x.id === d.id)).length})`}>
-        <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap", alignItems: "center" }}>
           {([["pending", "🟡 PENDING"], ["settled", "✅ SETTLED"]] as const).map(([k, label]) => (
             <button key={k} onClick={() => setPendView(k)}
               style={{ padding: "8px 18px", borderRadius: 9, border: `2px solid ${C.ink}`, cursor: "pointer", fontSize: 12, fontWeight: 900, letterSpacing: 0.4,
@@ -2038,13 +2058,26 @@ function NcDashboard({
               {label}
             </button>
           ))}
+          {/* 🆕 2026-08-07 — accountant search: name / phone / GST bill number */}
+          <input value={bdSearch} onChange={(e) => setBdSearch(e.target.value)}
+            placeholder="🔍 Search name / phone / bill number…"
+            style={{ flex: 1, minWidth: 220, padding: "9px 14px", borderRadius: 9, background: "#fff", border: `2px solid ${C.ink}`, fontSize: 13, fontWeight: 800, outline: "none", color: "#000", boxSizing: "border-box" }} />
+          {bdSearch.trim() && (
+            <button onClick={() => setBdSearch("")}
+              style={{ padding: "8px 12px", borderRadius: 9, border: `2px solid ${C.ink}`, background: "#fff", color: C.ink, fontSize: 12, fontWeight: 900, cursor: "pointer" }}>
+              ✕ CLEAR
+            </button>
+          )}
         </div>
-        {pendView === "pending" ? (
-          openBillDue.length === 0 ? (
+        {pendView === "pending" ? ((() => {
+          const filtered = [...openBillDue].filter(matchesBdSearch);
+          return openBillDue.length === 0 ? (
             <Empty>🎉 No pending bill dues — every tab is settled.</Empty>
+          ) : filtered.length === 0 ? (
+            <Empty>No pending bill matches "{bdSearch.trim()}" — check the SETTLED tab or clear the search.</Empty>
           ) : (
           <div style={{ display: "grid", gap: 8 }}>
-            {[...openBillDue]
+            {filtered
               .sort((a, b) => (b.balanceDue ?? 0) - (a.balanceDue ?? 0))
               .map((d) => {
                 const bal = Math.round(d.balanceDue ?? d.amountDue ?? 0);
@@ -2057,6 +2090,10 @@ function NcDashboard({
                       <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey }}>
                         billed ₹{Math.round(d.totalBill ?? 0).toLocaleString("en-IN")} · paid ₹{Math.round(d.amountPaid ?? 0).toLocaleString("en-IN")} · since {d.operationalNight || "—"}
                       </div>
+                      {/* 🆕 2026-08-07 — GST bill numbers (same serials as the GST register) */}
+                      <div style={{ fontSize: 11, fontWeight: 800, color: billNosOf(d).length ? "#1D4ED8" : C.grey, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        🧾 {billNosOf(d).length ? billNosOf(d).join(", ") : "no GST bill number yet (older tab)"}
+                      </div>
                     </div>
                     <div style={{ fontSize: 15, fontWeight: 900, color: "#B3261E", whiteSpace: "nowrap" }}>₹{bal.toLocaleString("en-IN")}</div>
                     <button onClick={() => openBdPay(d)}
@@ -2067,14 +2104,14 @@ function NcDashboard({
                 );
               })}
           </div>
-          )
-        ) : (() => {
+          );
+        })()) : (() => {
           const merged = [
             ...sessionSettled,
             ...settledBillDue.filter((d) => !sessionSettled.some((x) => x.id === d.id)),
-          ];
+          ].filter(matchesBdSearch);
           return merged.length === 0 ? (
-            <Empty>No settled tabs yet — tabs settled here appear instantly; press LOAD RANGE under VENUE SALES to also see older ones.</Empty>
+            <Empty>{bdSearch.trim() ? `No settled tab matches "${bdSearch.trim()}".` : "No settled tabs yet — tabs settled here appear instantly; press LOAD RANGE under VENUE SALES to also see older ones."}</Empty>
           ) : (
             <div style={{ display: "grid", gap: 8 }}>
               {merged.map((d) => (
@@ -2085,6 +2122,9 @@ function NcDashboard({
                     </div>
                     <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey }}>
                       billed ₹{billedOf(d).toLocaleString("en-IN")} · paid ₹{Math.round(d.amountPaid ?? 0).toLocaleString("en-IN")} · settled {d.clearedAt ? new Date(d.clearedAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—"}
+                    </div>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: billNosOf(d).length ? "#1D4ED8" : C.grey, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      🧾 {billNosOf(d).length ? billNosOf(d).join(", ") : "no GST bill number (older tab)"}
                     </div>
                   </div>
                   <div style={{ fontSize: 13, fontWeight: 900, color: "#1D7A46", whiteSpace: "nowrap" }}>✅ SETTLED</div>
