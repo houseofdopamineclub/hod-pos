@@ -957,7 +957,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 06-Aug C</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug A</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
@@ -1366,6 +1366,37 @@ function NcDashboard({
   const [bdPayBusy, setBdPayBusy] = useState(false);
   const [bdPayErr, setBdPayErr] = useState("");
   const [bdPayDone, setBdPayDone] = useState("");
+  // 🆕 2026-08-07 (owner) — settle scope: THIS bill only, or spread the typed
+  // amount across ALL of this person's open tabs (oldest first). Person match
+  // is by normalised customerName — same key the bar uses to reuse a tab.
+  const [bdThisOnly, setBdThisOnly] = useState(true);
+  // 🆕 2026-08-07 — tabs just cleared in THIS session (so they instantly show
+  // in the SETTLED tab next to PENDING without waiting for a range LOAD).
+  const [sessionSettled, setSessionSettled] = useState<BillDueDoc[]>([]);
+  const [pendView, setPendView] = useState<"pending" | "settled">("pending");
+  // 🆕 2026-08-07 — the whole "NC BILL DUE" green box is now a dropdown.
+  const [ncBoxOpen, setNcBoxOpen] = useState(false);
+  // Person identity mirrors the tab-creation matcher: phone is AUTHORITATIVE
+  // when present (last-10 digits); otherwise persisted nameKey + role + staff
+  // id, so two different guests who share a name are never merged.
+  const _ph10 = (d: BillDueDoc) => String(d.customerPhone || "").replace(/\D/g, "").slice(-10);
+  const _nk = (d: BillDueDoc) =>
+    d.nameKey || String(d.customerName || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const personKeyOf = (d: BillDueDoc): string | null => {
+    const ph = _ph10(d);
+    if (ph.length >= 10) return `ph:${ph}`;
+    const nk = _nk(d);
+    if (!nk) return null; // no usable identity → never group
+    return `nm:${nk}|${d.role || ""}|${d.staffEmployeeId || ""}`;
+  };
+  const personTabsOf = (r: BillDueDoc) => {
+    const k = personKeyOf(r);
+    if (!k) return [r];
+    return [...openBillDue]
+      .filter((d) => personKeyOf(d) === k)
+      .sort((a, b) => (a.operationalNight || "").localeCompare(b.operationalNight || ""));
+  };
+  const balOf = (d: BillDueDoc) => Math.round(d.balanceDue ?? d.amountDue ?? 0);
   // 🆕 2026-08-06 (owner) — ACCESS DENIED popup for staff without the
   // Staff-CRM "Settle bill dues" flag (list stays visible, button locked).
   const [bdDenied, setBdDenied] = useState(false);
@@ -1373,7 +1404,25 @@ function NcDashboard({
     if (!canSettleDues) { setBdDenied(true); return; }
     setBdPayTarget(r);
     setBdPayAmt(String(Math.round(r.balanceDue ?? r.amountDue ?? 0)));
+    setBdThisOnly(true);
     setBdPayMethod(null); setBdPayPin(""); setBdPayErr(""); setBdPayDone("");
+  };
+  // Rounds without punchInvoiced (or ancient no-rounds docs) still need their
+  // legacy settle-invoice printed on FULL clear — that printer lives in Bar
+  // Mode only. Captain staff tabs are exempt (table invoice already printed).
+  const needsBarModeFullClear = (d: BillDueDoc) => {
+    if (d.staffEmployeeId) return false;
+    const rounds = d.rounds || [];
+    return rounds.length > 0 ? rounds.some((rd) => !rd.punchInvoiced) : true;
+  };
+  const markSessionSettled = (d: BillDueDoc) => {
+    setSessionSettled((prev) => prev.some((x) => x.id === d.id) ? prev : [{
+      ...d,
+      balanceDue: 0, amountDue: 0, status: "cleared",
+      // cleared = fully paid, so paid == billed (never trust the stale snapshot)
+      amountPaid: billedOf(d),
+      clearedAt: new Date().toISOString(), clearedBy: "BOSS (Sales)",
+    } as BillDueDoc, ...prev]);
   };
   const submitBdPay = async () => {
     const r = bdPayTarget;
@@ -1381,39 +1430,72 @@ function NcDashboard({
     // Belt-and-braces: the modal can't open without the flag, but never let a
     // settlement record without it either.
     if (!canSettleDues) { setBdPayErr("Access denied — you don't have bill-due settle permission."); return; }
-    const bal = Math.round(r.balanceDue ?? r.amountDue ?? 0);
+    const personTabs = personTabsOf(r);
+    const crossMode = !bdThisOnly && personTabs.length > 1;
+    const bal = balOf(r);
+    const capAmt = crossMode ? personTabs.reduce((s, d) => s + balOf(d), 0) : bal;
     const amt = Math.floor(Number(bdPayAmt));
     if (!Number.isFinite(amt) || amt <= 0) { setBdPayErr("Type how much is being settled."); return; }
-    if (amt > bal) { setBdPayErr(`Can't take more than the outstanding ₹${bal.toLocaleString("en-IN")}.`); return; }
+    if (amt > capAmt) { setBdPayErr(`Can't take more than the outstanding ₹${capAmt.toLocaleString("en-IN")}.`); return; }
     if (!bdPayMethod) { setBdPayErr("Pick how it was paid — CASH / UPI / CARD / SALARY."); return; }
     if (!bdPayPin.trim()) { setBdPayErr("Manager PIN required."); return; }
-    // 🔴 GST GUARD — pre-flip legacy tabs (rounds without punchInvoiced, or
-    // ancient docs with no rounds[] at all) must print THE settlement invoice
-    // on full clear, and that printer path lives in Bar Mode only. Blocking
-    // the FULL clear here (partials are fine — they never clear) keeps the
-    // GST register complete. Captain staff tabs are exempt: their table
-    // invoice was already printed at the captain settle.
-    const isBarTab = !r.staffEmployeeId;
-    const rounds = r.rounds || [];
-    const hasUninvoiced = rounds.length > 0 ? rounds.some((rd) => !rd.punchInvoiced) : true;
-    if (isBarTab && hasUninvoiced && amt >= bal) {
-      setBdPayErr("This is an older tab that still needs its GST invoice printed when it clears — settle the FULL amount from Bar Mode's NC panel (a partial payment works fine here).");
-      return;
+    // Allocation plan: THIS bill only, or oldest-first across the person's tabs.
+    let rem = amt;
+    const plan: { tab: BillDueDoc; take: number }[] = [];
+    for (const tab of (crossMode ? personTabs : [r])) {
+      if (rem <= 0) break;
+      const take = Math.min(balOf(tab), rem);
+      if (take > 0) { plan.push({ tab, take }); rem -= take; }
+    }
+    // 🔴 GST GUARD — a FULL clear of a pre-flip legacy bar tab must print its
+    // settlement invoice, and that printer lives in Bar Mode only. Partials
+    // are fine (they never clear). Captain staff tabs are exempt.
+    for (const { tab, take } of plan) {
+      if (needsBarModeFullClear(tab) && take >= balOf(tab)) {
+        setBdPayErr(`"${tab.customerName || "This tab"}" (since ${tab.operationalNight || "—"}) is an older bar tab that still needs its GST invoice printed when it clears — clear THAT one fully from Bar Mode's NC panel (a partial payment works fine here).`);
+        return;
+      }
     }
     setBdPayBusy(true); setBdPayErr("");
     try {
       const pinOk = await checkManagerPin(bdPayPin.trim());
       if (!pinOk) { setBdPayErr("Wrong manager PIN."); return; }
-      const res = await addBillDuePayment(r.id, amt, bdPayMethod, "BOSS (Sales)");
-      if (!res.ok) { setBdPayErr("Could not record the settlement — try again."); return; }
-      // Report what was ACTUALLY recorded (res.applied) — the transaction
-      // clamps to the live balance, which may be lower than what was typed
-      // if someone else collected on this tab moments ago.
-      const took = Math.round(res.applied ?? amt);
-      const left = Math.round(res.balanceDue ?? 0);
-      setBdPayDone(left <= 0
-        ? `✅ Tab fully settled — ₹${took.toLocaleString("en-IN")} recorded via ${bdPayMethod.toUpperCase()}.`
-        : `✅ ₹${took.toLocaleString("en-IN")} recorded via ${bdPayMethod.toUpperCase()} — ₹${left.toLocaleString("en-IN")} still outstanding.${took !== amt ? " (Recorded less than typed — the balance had changed.)" : ""}`);
+      // Record sequentially, oldest tab first. Report what was ACTUALLY
+      // recorded (res.applied) — each transaction clamps to the live balance.
+      // Legacy pre-flip bar tabs carry blockFullClear so a concurrent payment
+      // can never turn our partial into an invoice-skipping full clear.
+      let took = 0; let clearedCount = 0; let failed = false; let blockedLegacy = 0;
+      const liveBal = new Map<string, number>(); // authoritative balances from the txns
+      for (const { tab, take } of plan) {
+        if (!tab.id) continue;
+        const res = await addBillDuePayment(tab.id, take, bdPayMethod, "BOSS (Sales)",
+          needsBarModeFullClear(tab) ? { blockFullClear: true } : undefined);
+        if (res.blocked === "WOULD_CLEAR") { blockedLegacy++; liveBal.set(tab.id, Math.round(res.balanceDue ?? balOf(tab))); continue; }
+        if (!res.ok) { failed = true; break; }
+        took += Math.round(res.applied ?? take);
+        liveBal.set(tab.id, Math.round(res.balanceDue ?? 0));
+        if (Math.round(res.balanceDue ?? 0) <= 0) { clearedCount++; markSessionSettled(tab); }
+      }
+      if ((failed || blockedLegacy) && took <= 0) {
+        setBdPayErr(blockedLegacy
+          ? "This payment would fully clear an older bar tab that still needs its GST invoice printed — clear that tab from Bar Mode's NC panel (a smaller partial works fine here)."
+          : "Could not record the settlement — try again.");
+        return;
+      }
+      // Remaining = live post-payment balances for touched tabs + last-known
+      // balances for untouched ones (the list below refreshes live anyway).
+      const leftPerson = Math.max(0, (crossMode ? personTabs : [r]).reduce(
+        (s, d) => s + (d.id && liveBal.has(d.id) ? (liveBal.get(d.id) || 0) : balOf(d)), 0));
+      const who = r.customerName || "this person";
+      setBdPayDone(
+        (crossMode
+          ? `✅ ₹${took.toLocaleString("en-IN")} recorded via ${bdPayMethod.toUpperCase()} across ${who}'s bills (oldest first)${clearedCount ? ` — ${clearedCount} bill(s) fully settled` : ""}. About ₹${leftPerson.toLocaleString("en-IN")} still outstanding for ${who} (the list below is live).`
+          : leftPerson <= 0
+            ? `✅ Tab fully settled — ₹${took.toLocaleString("en-IN")} recorded via ${bdPayMethod.toUpperCase()}.`
+            : `✅ ₹${took.toLocaleString("en-IN")} recorded via ${bdPayMethod.toUpperCase()} — ₹${leftPerson.toLocaleString("en-IN")} still outstanding.${took !== amt ? " (Recorded less than typed — the balance had changed.)" : ""}`)
+        + (blockedLegacy ? ` ⚠ ${blockedLegacy} older bar tab(s) skipped — they must be fully cleared from Bar Mode so their GST invoice prints.` : "")
+        + (failed ? " ⚠ One payment failed to record — check the list and retry the rest." : ""),
+      );
       // Live open listener refreshes the list by itself; keep the modal open
       // so the boss reads the confirmation, then closes it.
     } catch {
@@ -1931,17 +2013,36 @@ function NcDashboard({
 
       {/* ════ BIG BOX 2 — REAL BILLS (counts in sales) ════ */}
       <div style={{ border: `3px solid ${C.ink}`, borderRadius: 18, background: "#EFFAF7", padding: 14, marginBottom: 26, boxShadow: SHADOW_SM }}>
-        <div style={{ padding: "12px 16px", borderRadius: 12, background: "#D9F2EE", border: `2px solid ${C.ink}`, fontSize: 14, fontWeight: 900, letterSpacing: 0.4, marginBottom: 14 }}>
-          ✅ NC BILL DUE — GST + SC CALCULATED · INCLUDED IN GROSS &amp; NET (on the night BILLED)
+        {/* 🆕 2026-08-07 — this whole green box is now a DROPDOWN (tap to open/close). */}
+        <div onClick={() => setNcBoxOpen((v) => !v)}
+          style={{ padding: "12px 16px", borderRadius: 12, background: "#D9F2EE", border: `2px solid ${C.ink}`, fontSize: 14, fontWeight: 900, letterSpacing: 0.4, marginBottom: ncBoxOpen ? 14 : 0, color: C.ink, cursor: "pointer", display: "flex", alignItems: "center", gap: 10, userSelect: "none" }}>
+          <span style={{ fontSize: 13 }}>{ncBoxOpen ? "▼" : "▶"}</span>
+          <span style={{ flex: 1 }}>✅ NC BILL DUE — GST + SC CALCULATED · INCLUDED IN GROSS &amp; NET (on the night BILLED)</span>
+          <span style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, whiteSpace: "nowrap" }}>{ncBoxOpen ? "tap to close" : `${openBillDue.length} open · ₹${Math.round(runBar + runCaptain).toLocaleString("en-IN")} — tap to open`}</span>
         </div>
 
+      {ncBoxOpen && (<>
       {/* ── 🆕 2026-08-06 (owner) — PENDING BILL DUES with SETTLE buttons.
           Every open tab (bar + captain staff F&F), all nights, live. Same
-          addBillDuePayment write as Bar/Captain mode; manager-PIN gated. ── */}
-      <Section title={`🟡 Pending Bill Dues — Settle Here (${openBillDue.length} open · ₹${Math.round(runBar + runCaptain).toLocaleString("en-IN")} outstanding)`}>
-        {openBillDue.length === 0 ? (
-          <Empty>🎉 No pending bill dues — every tab is settled.</Empty>
-        ) : (
+          addBillDuePayment write as Bar/Captain mode; manager-PIN gated.
+          🆕 2026-08-07 — PENDING | SETTLED tabs: a tab settled here jumps to
+          SETTLED instantly (session list merged with the loaded range). ── */}
+      <Section title={pendView === "pending"
+        ? `🟡 Pending Bill Dues — Settle Here (${openBillDue.length} open · ₹${Math.round(runBar + runCaptain).toLocaleString("en-IN")} outstanding)`
+        : `✅ Settled Bill Dues (${sessionSettled.length + settledBillDue.filter((d) => !sessionSettled.some((x) => x.id === d.id)).length})`}>
+        <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+          {([["pending", "🟡 PENDING"], ["settled", "✅ SETTLED"]] as const).map(([k, label]) => (
+            <button key={k} onClick={() => setPendView(k)}
+              style={{ padding: "8px 18px", borderRadius: 9, border: `2px solid ${C.ink}`, cursor: "pointer", fontSize: 12, fontWeight: 900, letterSpacing: 0.4,
+                background: pendView === k ? "#000" : "#fff", color: pendView === k ? "#FF90E8" : C.ink }}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {pendView === "pending" ? (
+          openBillDue.length === 0 ? (
+            <Empty>🎉 No pending bill dues — every tab is settled.</Empty>
+          ) : (
           <div style={{ display: "grid", gap: 8 }}>
             {[...openBillDue]
               .sort((a, b) => (b.balanceDue ?? 0) - (a.balanceDue ?? 0))
@@ -1950,7 +2051,7 @@ function NcDashboard({
                 return (
                   <div key={d.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, background: "#fff", border: `2px solid ${C.ink}` }}>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 13.5, fontWeight: 900, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 900, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: C.ink }}>
                         {d.customerName || "—"} <span style={{ fontWeight: 700, color: C.grey }}>· {byOf(d)}</span>
                       </div>
                       <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey }}>
@@ -1966,7 +2067,35 @@ function NcDashboard({
                 );
               })}
           </div>
-        )}
+          )
+        ) : (() => {
+          const merged = [
+            ...sessionSettled,
+            ...settledBillDue.filter((d) => !sessionSettled.some((x) => x.id === d.id)),
+          ];
+          return merged.length === 0 ? (
+            <Empty>No settled tabs yet — tabs settled here appear instantly; press LOAD RANGE under VENUE SALES to also see older ones.</Empty>
+          ) : (
+            <div style={{ display: "grid", gap: 8 }}>
+              {merged.map((d) => (
+                <div key={d.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, background: "#EFFAF7", border: `2px solid ${C.ink}` }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 900, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", color: C.ink }}>
+                      {d.customerName || "—"} <span style={{ fontWeight: 700, color: C.grey }}>· {byOf(d)}</span>
+                    </div>
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey }}>
+                      billed ₹{billedOf(d).toLocaleString("en-IN")} · paid ₹{Math.round(d.amountPaid ?? 0).toLocaleString("en-IN")} · settled {d.clearedAt ? new Date(d.clearedAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "—"}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 900, color: "#1D7A46", whiteSpace: "nowrap" }}>✅ SETTLED</div>
+                </div>
+              ))}
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey, textAlign: "center", paddingTop: 4 }}>
+                Older settled tabs show after LOAD RANGE under VENUE SALES — full detail in "Settled NC Bill Due" below.
+              </div>
+            </div>
+          );
+        })()}
       </Section>
 
       {/* ── 🍸 BAR bill due — tonight + running ── */}
@@ -2054,6 +2183,7 @@ function NcDashboard({
           />
         )}
       </Section>
+      </>)}
       </div>
 
       {/* ── 🆕 2026-08-06 — ACCESS DENIED popup (no settle permission) ── */}
@@ -2061,7 +2191,7 @@ function NcDashboard({
         <div style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
           onClick={() => setBdDenied(false)}>
           <div onClick={(e) => e.stopPropagation()}
-            style={{ width: "100%", maxWidth: 380, background: "#F4F4F0", border: "3px solid #000", borderRadius: 16, padding: 22, boxShadow: "6px 6px 0 #000", textAlign: "center" }}>
+            style={{ width: "100%", maxWidth: 380, background: "#F4F4F0", border: "3px solid #000", borderRadius: 16, padding: 22, boxShadow: "6px 6px 0 #000", textAlign: "center", color: "#000" }}>
             <div style={{ fontSize: 40, marginBottom: 6 }}>🔒</div>
             <div style={{ fontSize: 17, fontWeight: 900, color: "#B3261E", letterSpacing: 0.5, marginBottom: 8 }}>ACCESS DENIED</div>
             <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.5, marginBottom: 16 }}>
@@ -2082,14 +2212,46 @@ function NcDashboard({
         <div style={{ position: "fixed", inset: 0, zIndex: 10000, background: "rgba(0,0,0,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
           onClick={() => { if (!bdPayBusy) setBdPayTarget(null); }}>
           <div onClick={(e) => e.stopPropagation()}
-            style={{ width: "100%", maxWidth: 420, background: "#F4F4F0", border: "3px solid #000", borderRadius: 16, padding: 20, boxShadow: "6px 6px 0 #000" }}>
-            <div style={{ fontSize: 17, fontWeight: 900, marginBottom: 2 }}>💰 Settle Bill Due</div>
-            <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 10 }}>
-              {bdPayTarget.customerName || "—"} <span style={{ color: C.grey, fontWeight: 700 }}>· {byOf(bdPayTarget)} · outstanding ₹{Math.round(bdPayTarget.balanceDue ?? bdPayTarget.amountDue ?? 0).toLocaleString("en-IN")}</span>
-            </div>
+            style={{ width: "100%", maxWidth: 420, background: "#F4F4F0", border: "3px solid #000", borderRadius: 16, padding: 20, boxShadow: "6px 6px 0 #000", color: "#000" }}>
+            {(() => {
+              const pt = personTabsOf(bdPayTarget);
+              const personTotal = pt.reduce((s, d) => s + balOf(d), 0);
+              const who = bdPayTarget.customerName || "—";
+              return (
+                <>
+                  <div style={{ fontSize: 17, fontWeight: 900, marginBottom: 2, color: "#000" }}>💰 Settle Bill Due</div>
+                  <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 8, color: "#000" }}>
+                    {who} <span style={{ color: C.grey, fontWeight: 700 }}>· {byOf(bdPayTarget)} · this bill ₹{balOf(bdPayTarget).toLocaleString("en-IN")} · since {bdPayTarget.operationalNight || "—"}</span>
+                  </div>
+                  {/* 🆕 2026-08-07 — the person's TOTAL, bold on top, + scope choice */}
+                  <div style={{ padding: "10px 12px", borderRadius: 10, background: "#FFF3C4", border: "2px solid #000", fontSize: 14, fontWeight: 900, marginBottom: 10, color: "#000" }}>
+                    TOTAL OUTSTANDING for {who} = ₹{personTotal.toLocaleString("en-IN")}{pt.length > 1 ? ` (across ${pt.length} bills)` : ""}
+                  </div>
+                  {pt.length > 1 && !bdPayDone && (
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
+                      {([[true, `📄 THIS BILL ONLY (₹${balOf(bdPayTarget).toLocaleString("en-IN")})`], [false, `🧾 ALL ${pt.length} BILLS (₹${personTotal.toLocaleString("en-IN")})`]] as [boolean, string][]).map(([v, label]) => (
+                        <button key={String(v)} onClick={() => {
+                          setBdThisOnly(v); setBdPayErr("");
+                          setBdPayAmt(String(v ? balOf(bdPayTarget) : personTotal));
+                        }}
+                          style={{ padding: "10px 6px", borderRadius: 10, border: "2px solid #000", cursor: "pointer", fontSize: 11.5, fontWeight: 900, lineHeight: 1.3,
+                            background: bdThisOnly === v ? "#000" : "#fff", color: bdThisOnly === v ? "#FF90E8" : "#000" }}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {pt.length > 1 && !bdThisOnly && !bdPayDone && (
+                    <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey, marginBottom: 10 }}>
+                      The amount you type is knocked off {who}'s bills OLDEST FIRST — any leftover balance stays pending.
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             {bdPayDone ? (
               <>
-                <div style={{ padding: "12px 14px", borderRadius: 10, background: "#D9F2EE", border: "2px solid #000", fontSize: 14, fontWeight: 800, marginBottom: 14 }}>{bdPayDone}</div>
+                <div style={{ padding: "12px 14px", borderRadius: 10, background: "#D9F2EE", border: "2px solid #000", fontSize: 14, fontWeight: 800, marginBottom: 14, color: "#000" }}>{bdPayDone}</div>
                 <button onClick={() => setBdPayTarget(null)}
                   style={{ width: "100%", padding: "12px 0", borderRadius: 10, background: "#000", border: "2px solid #000", color: "#FF90E8", fontSize: 14, fontWeight: 900, letterSpacing: 0.5, cursor: "pointer" }}>
                   DONE
@@ -2100,7 +2262,7 @@ function NcDashboard({
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>AMOUNT BEING SETTLED (₹) — partial is fine, balance carries</div>
                 <input type="number" value={bdPayAmt} onWheel={(e) => e.currentTarget.blur()}
                   onChange={(e) => { setBdPayAmt(e.target.value); setBdPayErr(""); }}
-                  style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 17, fontWeight: 900, outline: "none", boxSizing: "border-box", marginBottom: 12 }} />
+                  style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 17, fontWeight: 900, outline: "none", boxSizing: "border-box", marginBottom: 12, color: "#000" }} />
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>HOW WAS IT PAID?</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
                   {([["cash", "💵 CASH"], ["upi", "📱 UPI"], ["card", "💳 CARD"], ["salary", "🧑‍🍳 SALARY"]] as [NcPaymentMethod, string][]).map(([m, label]) => (
@@ -2119,11 +2281,11 @@ function NcDashboard({
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>MANAGER PIN</div>
                 <input type="password" inputMode="numeric" value={bdPayPin}
                   onChange={(e) => { setBdPayPin(e.target.value); setBdPayErr(""); }}
-                  style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 17, fontWeight: 900, outline: "none", boxSizing: "border-box", marginBottom: 12 }} />
+                  style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 17, fontWeight: 900, outline: "none", boxSizing: "border-box", marginBottom: 12, color: "#000" }} />
                 {bdPayErr && <div style={{ fontSize: 12.5, fontWeight: 800, color: "#B3261E", marginBottom: 10 }}>⚠ {bdPayErr}</div>}
                 <div style={{ display: "flex", gap: 8 }}>
                   <button onClick={() => setBdPayTarget(null)} disabled={bdPayBusy}
-                    style={{ flex: 1, padding: "12px 0", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 13, fontWeight: 900, cursor: "pointer" }}>
+                    style={{ flex: 1, padding: "12px 0", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 13, fontWeight: 900, cursor: "pointer", color: "#000" }}>
                     CANCEL
                   </button>
                   <button onClick={() => { void submitBdPay(); }} disabled={bdPayBusy}

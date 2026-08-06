@@ -595,7 +595,12 @@ export async function upsertOpenOwnerRound(
  *  balance + status inside a transaction. Overpay is clamped to the balance. */
 export async function addBillDuePayment(
   id: string, amountInput: number, method: NcPaymentMethod, by: string,
-): Promise<{ ok: boolean; balanceDue?: number; applied?: number }> {
+  // 🆕 2026-08-07 — blockFullClear: abort INSIDE the transaction if this
+  // payment would fully clear the tab (legacy pre-flip bar tabs must clear
+  // via Bar Mode so their settle invoice prints). Checking inside the txn
+  // closes the race where a concurrent payment turns a partial into a clear.
+  opts?: { blockFullClear?: boolean },
+): Promise<{ ok: boolean; balanceDue?: number; applied?: number; blocked?: "WOULD_CLEAR" }> {
   const night = getOperationalNightStr();
   try {
     return await runTransaction(db, async (txn) => {
@@ -617,6 +622,9 @@ export async function addBillDuePayment(
       const amountPaid = _round2(paidSoFar + applied);
       const balanceDue = _round2(totalBill - amountPaid);
       const cleared = balanceDue <= 0.5;
+      if (cleared && opts?.blockFullClear) {
+        return { ok: false, balanceDue: balance, applied: 0, blocked: "WOULD_CLEAR" as const };
+      }
       txn.update(ref, {
         payments,
         paymentNights: _uniqPush(data.paymentNights, night),
