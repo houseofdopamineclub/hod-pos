@@ -1695,6 +1695,14 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // from a deliberate "0". A blank field must NOT silently settle at full price — it
   // pops a reminder of the platform's preset % so the captain enters the right value.
   const [aggDiscRaw, setAggDiscRaw] = useState<string>(aggDiscount != null ? String(aggDiscount) : "");
+  // 🆕 2026-08-06 (owner: accountant found platform-mix-ups) — captains no longer
+  // type the platform DISCOUNT %; they type the AMOUNT the platform actually pays
+  // (straight off the Swiggy/Zomato/EazyDiner screen) and the % is derived by a
+  // solver against the pre-tax discount-first breakdown. Starts BLANK on purpose
+  // (the old prefilled % let captains confirm without looking); blank is guarded
+  // at Confirm. aggEditDiscount keeps holding the DERIVED % so every downstream
+  // reader (payload, notes, reports, confirm popups) is untouched.
+  const [aggAmtRaw, setAggAmtRaw] = useState<string>("");
   // 🔴 2026-05-26 (Khushi) — track the discount % that was already approved
   // via Manager PIN, so confirm() can re-check at commit time without
   // double-prompting when the captain pre-approved in the input onBlur.
@@ -1824,6 +1832,45 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   const aggregatorNetAmount = payMethod === "aggregator"
     ? Math.round(aggBase)
     : undefined;
+  // 🆕 2026-08-06 — AMOUNT-RECEIVED aggregator entry (owner request, accountant
+  // found captains mixing up Swiggy/Zomato/EazyDiner discounts).
+  // aggInvoiceNet0 = what the platform would owe at 0% discount (full invoice
+  // minus any wallet already redeemed) — the reference "invoice total" shown to
+  // the captain and the upper bound for the typed amount.
+  const gross0 = computeHodBreakdownAdjusted(allItems, 0, serviceCharge, scRatePct / 100).grandTotal;
+  const aggInvoiceNet0 = Math.max(0, Math.round((gross0 - walletPaidSoFar) * 100) / 100);
+  // Solve for the pre-tax discount % whose discount-first breakdown nets the
+  // typed amount. grandTotal(d) is monotonically non-increasing in d, so a
+  // simple bisection converges; result rounded to 2 decimals. NO 50% cap by
+  // owner decision 2026-08-06 (real platform discounts land at 51–52%): the
+  // typed amount is the truth and everything is tracked.
+  const netAtPct = (pct: number): number => {
+    const g = computeHodBreakdownAdjusted(allItems, pct, serviceCharge, scRatePct / 100).grandTotal;
+    return Math.max(0, Math.round((g - walletPaidSoFar) * 100) / 100);
+  };
+  // Bisection to float precision, then snapped to 4 decimals (2 decimals is too
+  // coarse on big bills: 0.01% of ₹100k = ₹10 steps — the typed rupee amount
+  // would be unreachable). The snap candidate whose recomputed net lands CLOSEST
+  // to the typed amount wins; confirm() re-verifies within ₹1 (wallet paise can
+  // make an exact integer unreachable) and blocks the settle otherwise.
+  const solveAggPctFromAmount = (received: number): number => {
+    let lo = 0, hi = 100;
+    for (let i = 0; i < 48; i++) {
+      const mid = (lo + hi) / 2;
+      if (netAtPct(mid) > received) lo = mid; else hi = mid;
+    }
+    const base = Math.round(((lo + hi) / 2) * 10000) / 10000;
+    let best = Math.min(100, Math.max(0, base));
+    let bestErr = Math.abs(netAtPct(best) - received);
+    for (const step of [-0.0002, -0.0001, 0.0001, 0.0002]) {
+      const c = Math.min(100, Math.max(0, Math.round((base + step) * 10000) / 10000));
+      const err = Math.abs(netAtPct(c) - received);
+      if (err < bestErr) { best = c; bestErr = err; }
+    }
+    return best;
+  };
+  // Display-only rounding — aggEditDiscount may carry 4 decimals for exactness.
+  const aggDiscDisplay = Math.round((aggEditDiscount || 0) * 100) / 100;
 
   // 🆕 2026-06-30 (Khushi) — the EFFECTIVE aggregator platform for this settle.
   // Aggregator BOOKING → the booking's platform (aggName). IN-HOUSE bill paid via
@@ -1859,7 +1906,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
       const floor: TabletFloor = tableFloorForId(reservation.tableId);
       const noteParts = ["PRE-PAYMENT — NOT A TAX INVOICE — NOT SETTLED"];
       if (walletPaidSoFar > 0) noteParts.push(`Wallet redeemed ₹${Math.round(walletPaidSoFar)} — BALANCE TO PAY ₹${Math.round(payable)}`);
-      if (payMethod === "aggregator" && (aggEditDiscount || 0) > 0) noteParts.push(`${effAggShort} ${aggEditDiscount}% platform discount applied`);
+      if (payMethod === "aggregator" && (aggEditDiscount || 0) > 0) noteParts.push(`${effAggShort} ${aggDiscDisplay}% platform discount applied`);
       const ok = await printBill({
         tableId: reservation.tableId, reservationId: reservation._docId, floorLabel: reservation.floorLabel,
         customerName: reservation.customerName, partySize: (reservation as any).partySize,
@@ -2464,12 +2511,29 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
     // cleared the prefilled platform discount and left the field empty, don't
     // silently settle at full price. Remind them of the platform's preset % and
     // make them type the correct discount (30, 32, or 0) before Confirm Payment.
-    if (payMethod === "aggregator" && aggDiscRaw.trim() === "") {
+    // 🆕 2026-08-06 — the guard now watches the AMOUNT box (aggAmtRaw): captains
+    // type what the platform pays; a blank box must never settle at full price.
+    if (payMethod === "aggregator" && aggAmtRaw.trim() === "") {
       setShowAggDiscWarn(true);
       // Persistent inline backup after the popup is dismissed — stays until the
-      // captain types a discount (onChange clears it).
-      setError(`⚠ Enter the ${effAggShort} discount % (this platform is ${effAggDefault}%) — type ${effAggDefault}, 32, or 0, then Confirm Payment.`);
+      // captain types an amount (onChange clears it).
+      setError(`⚠ Type the amount ${effAggShort} pays (from the ${effAggShort} screen) — the discount calculates itself. Then Confirm Payment.`);
       return;
+    }
+    // 🆕 2026-08-06 — COMMIT-TIME TRUTH CHECK: what gets recorded must be the
+    // amount the captain typed (±₹1 only when wallet paise make an exact rupee
+    // unreachable). Any bigger drift (stale solver state, items changed under an
+    // open modal, bad input) blocks the settle instead of writing wrong money.
+    if (payMethod === "aggregator") {
+      const typedAmt = Math.floor(Number(aggAmtRaw));
+      if (!Number.isFinite(typedAmt) || typedAmt < 0) {
+        setError(`⚠ The ${effAggShort} amount looks invalid — clear the box and retype it.`);
+        return;
+      }
+      if (Math.abs((aggregatorNetAmount ?? finalAmount) - typedAmt) > 1) {
+        setError(`⚠ Amount changed — the bill recalculated to ₹${aggregatorNetAmount ?? finalAmount} but you typed ₹${typedAmt}. Retype the ${effAggShort} amount and Confirm again.`);
+        return;
+      }
     }
     // 🆕 2026-06-26 (Khushi) — AGGREGATOR discount reminder. When a platform
     // discount is applied (e.g. Swiggy 30%), tapping Confirm Payment first shows
@@ -2479,8 +2543,8 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
     // a confirmation, not an approval.)
     if (payMethod === "aggregator" && (aggEditDiscount || 0) > 0) {
       const proceed = await centeredConfirm(
-        `${effAggShort} ${aggEditDiscount}% discount applied`,
-        `The guest paid ${effAggShort} after a ${aggEditDiscount}% discount.\n` +
+        `${effAggShort} ${aggDiscDisplay}% discount applied`,
+        `The guest paid ${effAggShort} after a ${aggDiscDisplay}% discount.\n` +
           `Discount is applied BEFORE service charge & GST (like in-house bills).\n` +
           `Bill total after discount: ₹${finalAmount} — venue collects ₹${aggregatorNetAmount ?? finalAmount}${walletPaidSoFar > 0 ? ` (+ ₹${Math.round(walletPaidSoFar)} wallet already redeemed)` : ""}.\n\n` +
           `Are you sure you want to settle this bill?`,
@@ -2498,7 +2562,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
     if (payMethod === "aggregator" && !isAggregator) {
       const ok = await requireManagerPin(
         `Settle ₹${finalAmount} bill as PAID BY ${effAggShort}\n` +
-        `(${aggEditDiscount}% discount — venue collects ₹${aggregatorNetAmount ?? finalAmount} net)\n\n` +
+        `(${aggDiscDisplay}% discount — venue collects ₹${aggregatorNetAmount ?? finalAmount} net)\n\n` +
         `Manager PIN required to record an in-house bill as ${effAggShort}-paid.`
       );
       if (!ok) { setError(`Manager PIN required to settle via ${effAggShort}.`); return; }
@@ -2882,7 +2946,7 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               fontSize: 12, color: "#FF5733", lineHeight: 1.5 }}>
               {/* 🆕 2026-07-15 — pre-tax model: the platform % is applied BEFORE
                   SC/GST (like in-house), so the printed bill = the discounted total. */}
-              ℹ {formatINR(finalAmount)} is PRINTED to the guest{aggEditDiscount > 0 ? <> (after {effAggShort.toUpperCase()} {aggEditDiscount}% off, taken before SC &amp; GST)</> : null}.
+              ℹ {formatINR(finalAmount)} is PRINTED to the guest{aggEditDiscount > 0 ? <> (after {effAggShort.toUpperCase()} {aggDiscDisplay}% off, taken before SC &amp; GST)</> : null}.
               {walletPaidSoFar > 0 && <> Wallet redeemed {formatINR(walletPaidSoFar)} — {effAggShort.toUpperCase()} covers the remaining {formatINR(payable)}.</>}
               {aggEditDiscount > 0
                 ? <> Venue collects <b>{formatINR(aggregatorNetAmount || 0)}</b>{walletPaidSoFar > 0 ? <> from the platform (+ {formatINR(walletPaidSoFar)} wallet)</> : null}.</>
@@ -3182,50 +3246,64 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
                 </button>
               </div>
             )}
-            {/* 🆕 2026-06-26 (Khushi) — EDITABLE aggregator discount. Prefilled with
-                the platform's published rate; the captain can change it freely. The
-                guest's printed bill stays at full price; the venue COLLECTS gross −
-                this %. Net shown live below. */}
+            {/* 🆕 2026-08-06 (owner) — AMOUNT-RECEIVED entry replaces the discount-%
+                box. The captain copies the payable amount from the platform's own
+                screen; the pre-tax discount % is solved from it (aggEditDiscount).
+                The guest's printed bill stays at full price; live math shown below. */}
             {payMethod === "aggregator" && (
               <div style={{ marginTop: 12 }}>
                 <div style={{ fontSize: 13, color: "#6B6B6B", marginBottom: 6, fontWeight: 700 }}>
-                  {effAggShort} discount % <span style={{ color: "#6B6B6B", fontWeight: 600, fontSize: 11 }}>· venue collects the net</span>
+                  Amount {effAggShort} pays (₹) <span style={{ color: "#6B6B6B", fontWeight: 600, fontSize: 11 }}>· type it from the {effAggShort} screen — discount auto-calculates</span>
                 </div>
-                {/* 🔴 2026-06-26 (Khushi) — onWheel blur: a focused number input
-                    changes its value on trackpad/mouse scroll, so the discount
-                    silently crept up/down while the captain scrolled the modal.
-                    Blurring on wheel makes the field STATIC — only typing changes it. */}
-                <input type="number" value={aggDiscRaw}
+                {/* 🔴 onWheel blur kept from the old % field: a focused number input
+                    changes on trackpad scroll — only typing may change money. */}
+                <input type="number" value={aggAmtRaw}
                   onWheel={(e) => e.currentTarget.blur()}
                   onChange={(e) => {
                     const raw = e.target.value;
-                    // 🔴 2026-06-27 (Khushi) — aggregator discount must obey the
-                    // SAME 50% cap as in-house (was clamped to 100, so 60% slipped
-                    // through). Keep blank ("") distinct from 0 for the blank-guard.
+                    // Keep blank ("") distinct from 0 for the blank-guard at Confirm.
                     if (raw.trim() === "") {
+                      setAggAmtRaw("");
                       setAggDiscRaw("");
                       setAggEditDiscount(0);
                       if (error) setError("");
                       return;
                     }
-                    let n = Math.max(0, Number(raw) || 0);
-                    if (n > CAPTAIN_DISCOUNT_MAX) {
-                      n = CAPTAIN_DISCOUNT_MAX;
-                      setAggDiscRaw(String(n));
+                    // Whole rupees only; anything non-finite or negative is
+                    // treated as not-entered (blank guard will catch it).
+                    const parsed = Number(raw);
+                    if (!Number.isFinite(parsed) || parsed < 0) {
+                      setAggAmtRaw("");
+                      setAggDiscRaw("");
+                      setAggEditDiscount(0);
+                      return;
+                    }
+                    let amt = Math.floor(parsed);
+                    if (amt > aggInvoiceNet0) {
+                      // The platform can never pay MORE than the invoice.
+                      amt = aggInvoiceNet0;
+                      setAggAmtRaw(String(amt));
                       void centeredAlert(
-                        "DISCOUNT CAPPED",
-                        `Aggregator discount is capped at ${CAPTAIN_DISCOUNT_MAX}%.\nAsk a manager to apply anything higher.`,
+                        "MORE THAN THE INVOICE",
+                        `${effAggShort} can't pay more than the invoice total of ₹${aggInvoiceNet0}.\nCheck the amount on the ${effAggShort} screen.`,
                         "error",
                         true,
                       );
                     } else {
-                      setAggDiscRaw(raw);
+                      setAggAmtRaw(String(amt));
                     }
-                    setAggEditDiscount(n);
+                    const pct = solveAggPctFromAmount(amt);
+                    setAggEditDiscount(pct);
+                    setAggDiscRaw(String(pct));
                     if (error) setError("");
                   }}
-                  placeholder={`e.g. ${effAggDefault}`} min={0} max={CAPTAIN_DISCOUNT_MAX}
+                  placeholder={`invoice ₹${aggInvoiceNet0} — type what ${effAggShort} pays`} min={0} max={aggInvoiceNet0}
                   style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 17, fontWeight: 800, outline: "none", boxSizing: "border-box", fontFamily: "'Manrope','Space Grotesk',sans-serif" }} />
+                {aggAmtRaw.trim() !== "" && (
+                  <div style={{ marginTop: 6, fontSize: 12.5, fontWeight: 700, color: "#000", background: "#FBF3D6", border: "2px solid #000", borderRadius: 8, padding: "7px 10px" }}>
+                    {effAggShort} pays ₹{Math.max(0, Number(aggAmtRaw) || 0)} of the ₹{aggInvoiceNet0} invoice → {aggDiscDisplay}% discount (₹{discountAmt} off items, before SC &amp; GST)
+                  </div>
+                )}
                 <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8, background: "#E6F5F2", border: "2px solid #23A094", display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
                   <span style={{ fontSize: 12, fontWeight: 800, color: "#23A094", letterSpacing: 0.3 }}>VENUE COLLECTS (NET)</span>
                   <span style={{ fontSize: 19, fontWeight: 900, color: "#23A094" }}>{formatINR(aggregatorNetAmount ?? finalAmount)}</span>
@@ -3614,18 +3692,18 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               padding: 24, color: "#000", fontFamily: "inherit" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
               <span style={{ fontSize: 26 }}>⚠️</span>
-              <span style={{ fontSize: 16, fontWeight: 900, color: "#FF4D4D", letterSpacing: 1, textTransform: "uppercase" }}>Enter The Discount First</span>
+              <span style={{ fontSize: 16, fontWeight: 900, color: "#FF4D4D", letterSpacing: 1, textTransform: "uppercase" }}>Enter The Amount First</span>
             </div>
 
             <div style={{ padding: "18px 16px", marginBottom: 16, borderRadius: 12,
               background: "#FFF0EC", border: "2px solid #FF4D4D", textAlign: "center" }}>
               <div style={{ fontSize: 13, fontWeight: 800, color: "#6B6B6B", letterSpacing: 0.6, marginBottom: 6 }}>{(aggShortName || "AGGREGATOR").toUpperCase()} TABLE</div>
-              <div style={{ fontSize: 44, fontWeight: 900, color: "#111", lineHeight: 1 }}>{aggDiscount}%</div>
-              <div style={{ fontSize: 13, color: "#6B6B6B", fontWeight: 600, marginTop: 6 }}>discount applies to this table</div>
+              <div style={{ fontSize: 44, fontWeight: 900, color: "#111", lineHeight: 1 }}>₹?</div>
+              <div style={{ fontSize: 13, color: "#6B6B6B", fontWeight: 600, marginTop: 6 }}>how much does the platform pay for this table?</div>
             </div>
 
             <div style={{ fontSize: 16, color: "#000", fontWeight: 700, lineHeight: 1.5, marginBottom: 18, textAlign: "center" }}>
-              The discount box is blank. Type the correct discount — <span style={{ fontWeight: 900 }}>{aggDiscount}</span>, 32, or <span style={{ fontWeight: 900 }}>0</span> for none — then tap Confirm Payment.
+              The amount box is blank. Open the {aggShortName || "platform"} screen, read the payable amount, type it in the box — the discount calculates itself — then tap Confirm Payment.
             </div>
 
             <button onClick={() => setShowAggDiscWarn(false)}
