@@ -546,7 +546,7 @@ const ymdList = (fromYmd: string, toYmd: string): string[] => {
 // so the two screens can never disagree. Old too-early snapshots fail this
 // check, recompute, and are rewritten once genuinely settled — self-healing.
 const NIGHT_SETTLE_GRACE_MS = 24 * 3600 * 1000;
-const nightSettledAtMs = (night: string): number => {
+export const nightSettledAtMs = (night: string): number => {
   const [y, m, d] = night.split("-").map(Number);
   // window end = noon IST the NEXT day = 06:30 UTC, + 24h grace
   return Date.UTC(y, (m || 1) - 1, (d || 1) + 1, 6, 30, 0) + NIGHT_SETTLE_GRACE_MS;

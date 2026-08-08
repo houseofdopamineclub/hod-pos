@@ -1654,6 +1654,63 @@ export function buildAccountSummary(
 export const SUMMARY_SCHEMA = 15; // 15 = 🆕 CASH & CARRY v2 — roundBill wallet entries SUMMED per wallet (legacy latest-non-dup kept) (2026-07-16); 14 = 🆕 status:"voided" tables skipped like cancelled — no more phantom RUNNING orders (2026-07-16); 13 = aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
+// ─────────────────────────────────────────────────────────────────────────
+// 📱 DEVICE-LOCAL cache layer (localStorage) — 2026-08-08 (owner: "instant").
+// The Firestore summary cache above still costs a network round-trip on EVERY
+// open (~1-2s on venue wifi). This mirrors the GST engine's device cache:
+// once a night has fully SETTLED (noon→noon window closed + 24h grace — same
+// rule as gst-engine, late journal flushes / heals can land money after the
+// night "ends"), its summary is saved on the tablet and read back with ZERO
+// network. Untrusted (too-recent) entries are still used for the INSTANT
+// first paint via peekVenueSalesLocal, but the real load re-verifies them.
+// Accelerator only — quota/parse errors are swallowed, never a truth source.
+// ─────────────────────────────────────────────────────────────────────────
+const VENUE_SETTLE_GRACE_MS = 24 * 3600 * 1000;
+/** Ms after which a night can never change again: noon IST next day + 24h. */
+function venueNightSettledAtMs(night: string): number {
+  const [y, m, d] = night.split("-").map(Number);
+  return Date.UTC(y || 0, (m || 1) - 1, (d || 1) + 1, 6, 30, 0) + VENUE_SETTLE_GRACE_MS;
+}
+const VENUE_LS_KEY = (night: string) => `hod.venueNight.${night}`;
+function readLocalVenue(night: string, requireSettled: boolean): VenueSales | null {
+  try {
+    const raw = localStorage.getItem(VENUE_LS_KEY(night));
+    if (!raw) return null;
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    if (num(data._schema) !== SUMMARY_SCHEMA) return null; // stale math → miss
+    if (requireSettled) {
+      const at = Date.parse(String(data._at || ""));
+      if (!Number.isFinite(at) || at < venueNightSettledAtMs(night)) return null;
+    }
+    return summaryFromDoc(night, data);
+  } catch { return null; }
+}
+function writeLocalVenue(night: string, s: VenueSales): void {
+  try {
+    localStorage.setItem(VENUE_LS_KEY(night), JSON.stringify({ ...s, night, _schema: SUMMARY_SCHEMA, _at: new Date().toISOString() }));
+  } catch { /* quota / private mode — ignore */ }
+}
+
+/** ⚡ Synchronous, zero-network peek for the INSTANT first paint. Returns a
+ *  provisional result only when EVERY night in the range is CLOSED (< today)
+ *  and has a schema-matching device-cached summary (settled or not — the
+ *  caller MUST still run getVenueSalesCached afterward and replace this).
+ *  Any miss → null → caller just shows the normal loading state. */
+export function peekVenueSalesLocal(start: string, end: string, today: string): VenueSalesResult | null {
+  let s = start, e = end;
+  if (s > e) { const t = s; s = e; e = t; }
+  const nights = listNights(s, e);
+  if (!nights.length || nights[nights.length - 1] >= today) return null; // touches tonight → live only
+  const perNight: VenueSales[] = [];
+  for (const n of nights) {
+    const c = readLocalVenue(n, false);
+    if (!c) return null;
+    perNight.push(c);
+  }
+  const nonEmpty = perNight.filter((x) => !isEmptyNight(x));
+  return { total: sumSales(nonEmpty), perNight: nonEmpty };
+}
+
 /** Inclusive list of YYYY-MM-DD nights from `start` to `end` (calendar days). */
 function listNights(start: string, end: string): string[] {
   const out: string[] = [];
@@ -1781,6 +1838,7 @@ async function readSummaryCache(start: string, end: string): Promise<Map<string,
  *  cache stays stale until the fix is retried / schema next bumps. */
 export async function invalidateNightSummary(night: string): Promise<void> {
   if (!night) return;
+  try { localStorage.removeItem(VENUE_LS_KEY(night)); } catch { /* ignore */ }
   try {
     await setDoc(doc(db, SUMMARY_COL, night), { night, _schema: 0, _invalidatedAt: Date.now() });
   } catch {
@@ -1821,6 +1879,12 @@ export async function getVenueSalesCached(
   let s = start, e = end;
   if (s > e) { const t = s; s = e; e = t; }
   const nights = listNights(s, e);
+  // The shared Firestore summary read ALWAYS runs for closed nights — the
+  // device cache is a PAINT accelerator (peekVenueSalesLocal), never a truth
+  // source: a correction made on another tablet lands in daily_summaries
+  // (invalidateNightSummary → schema-0 doc → recompute), and this read is how
+  // every device picks it up. LS entries are refreshed from the shared answer
+  // below, so a corrected night self-heals on all tablets on the next load.
   const cache = await readSummaryCache(s, e);
 
   const perNight: VenueSales[] = [];
@@ -1831,8 +1895,10 @@ export async function getVenueSalesCached(
   for (const n of nights) {
     if (n >= today) { liveNights.push(n); continue; } // current/future → live
     const c = cache.get(n);
-    if (c) { perNight.push(c); fromCache++; }
-    else closedMissing.push(n);
+    if (c) {
+      perNight.push(c); fromCache++;
+      if (Date.now() >= venueNightSettledAtMs(n)) writeLocalVenue(n, c); // keep the instant-paint copy in sync
+    } else closedMissing.push(n);
   }
 
   // compute + persist missing CLOSED nights (one bounding-range raw fetch)
@@ -1847,6 +1913,7 @@ export async function getVenueSalesCached(
       const summ = byNight.get(n) || zeroSales(n);
       perNight.push(summ);
       computed++;
+      if (Date.now() >= venueNightSettledAtMs(n)) writeLocalVenue(n, summ); // device cache — instant next time
       void writeSummaryCache(n, summ); // fire-and-forget, fail-open
     }
   }

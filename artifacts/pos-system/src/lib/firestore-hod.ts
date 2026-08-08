@@ -8109,8 +8109,89 @@ function _toStoredBill(id: string, d: Record<string, unknown>): StoredBillDoc {
  *  case/whitespace tolerant). Tries the raw input, trimmed-uppercase, and —
  *  when the user typed only the numeric tail (e.g. "123" or "00123") — the
  *  full HOD/<fy>/NNNNN serial for the current + previous fiscal year. */
-export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDoc[]> {
+/** Synthesize a printable StoredBillDoc from an NC LEDGER row (billDue). */
+function _ledgerToStoredBill(id: string, d: Record<string, unknown>, fallbackSerial?: string): StoredBillDoc {
+  const items = (Array.isArray(d.items) ? d.items : []) as Array<{ n: string; p: number; qty: number; t?: "food" | "drink" }>;
+  const sub = Number(d.subtotal) || items.reduce((s2, it) => s2 + (it.qty || 0) * (it.p || 0), 0);
+  const sc = Number(d.serviceCharge) || 0;
+  const tax = Number(d.tax) || 0;
+  const tot = Number(d.totalBill) || sub + sc + tax;
+  const ts = d.createdAt as { toMillis?: () => number } | null | undefined;
+  return {
+    id: `billdue:${id}`,
+    billNumber: String(d.ncInvoiceNumber || fallbackSerial || ""),
+    tableId: "NC",
+    floorLabel: `NC · ${String(d.role || d.kind || "").toUpperCase()}`.trim(),
+    customerName: String(d.customerName || ""),
+    partySize: null,
+    staff: String(d.staff || ""),
+    items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t, alc: it.t === "food" ? false : true })),
+    amounts: { subtotal: sub, serviceCharge: sc, cgst: tax / 2, sgst: tax / 2, discount: 0, roundOff: 0, total: tot },
+    paymentMethod: String(d.paymentMethod || "NC").toUpperCase(),
+    tenders: null,
+    isDuplicate: false,
+    roundBill: false,
+    approvedBy: String(d.approvedBy || ""),
+    notes: "",
+    time: "",
+    createdAtMs: ts?.toMillis ? ts.toMillis() : null,
+    tabletFloor: null,
+  };
+}
+
+/** Operational night (7 AM IST shift — the SAME formula as
+ *  getOperationalNightStr, which stamps billDue.night and every other night
+ *  key; NOT the GST report's noon window) a stored print belongs to — used to
+ *  filter NC listings by the accountant-picked day so prints and ledger rows
+ *  agree on the day by construction. */
+function _nightOfMs(ms: number | null): string {
+  if (!ms) return "";
+  return new Date(ms - 7 * 60 * 60 * 1000).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
+export async function searchPrintedBills(rawQuery: string, nightYmd?: string): Promise<StoredBillDoc[]> {
   const q0 = String(rawQuery || "").trim();
+  const night = String(nightYmd || "").trim();
+
+  // 📅 2026-08-08 (accountant: "last week's NC bills don't show") — the
+  // generic NC listing below is capped at the 40 NEWEST prints, which at
+  // venue volume covers only ~1-2 days: older NC bills exist but never make
+  // the list. A picked DATE lists THAT night's NC bills from BOTH sources —
+  // stored posKOTs prints AND the billDue NC ledger (comp/owner rows whose
+  // print never carried the NC serial) — with no recency cap in the way.
+  if (night) {
+    const byNo = new Map<string, StoredBillDoc>();
+    const term = q0 && q0.toUpperCase() !== "NC" ? q0.toLowerCase() : "";
+    const [printsSnap, ledgerSnap] = await Promise.all([
+      getDocsFromServer(query(
+        collection(db, "posKOTs"),
+        where("kind", "==", "bill"),
+        where("tableId", "==", "NC"),
+      )),
+      getDocsFromServer(query(
+        collection(db, "billDue"),
+        where("night", "==", night),
+      )),
+    ]);
+    printsSnap.forEach((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      const b = _toStoredBill(docSnap.id, d);
+      if (_nightOfMs(b.createdAtMs) !== night) return;
+      if (term && !(`${b.customerName} ${b.approvedBy} ${b.billNumber}`.toLowerCase().includes(term))) return;
+      byNo.set(b.billNumber || b.id, b);
+    });
+    ledgerSnap.forEach((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      const serial = String(d.ncInvoiceNumber || "");
+      if (!serial) return; // no register serial → nothing printable to duplicate
+      if (byNo.has(serial)) return; // real stored print wins over a synthesized one
+      const b = _ledgerToStoredBill(docSnap.id, d);
+      if (term && !(`${b.customerName} ${b.approvedBy} ${b.billNumber}`.toLowerCase().includes(term))) return;
+      byNo.set(serial, b);
+    });
+    return Array.from(byNo.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)).slice(0, 100);
+  }
+
   if (!q0) return [];
   const candidates = new Set<string>([q0, q0.toUpperCase()]);
   const numTail = q0.match(/^\d{1,5}$/);
@@ -8144,33 +8225,7 @@ export async function searchPrintedBills(rawQuery: string): Promise<StoredBillDo
         where("ncInvoiceNumber", "==", cand),
       ));
       snap.forEach((docSnap) => {
-        const d = docSnap.data() as Record<string, unknown>;
-        const items = (Array.isArray(d.items) ? d.items : []) as Array<{ n: string; p: number; qty: number; t?: "food" | "drink" }>;
-        const sub = Number(d.subtotal) || items.reduce((s2, it) => s2 + (it.qty || 0) * (it.p || 0), 0);
-        const sc = Number(d.serviceCharge) || 0;
-        const tax = Number(d.tax) || 0;
-        const tot = Number(d.totalBill) || sub + sc + tax;
-        const ts = d.createdAt as { toMillis?: () => number } | null | undefined;
-        ledgerHits.push({
-          id: `billdue:${docSnap.id}`,
-          billNumber: String(d.ncInvoiceNumber || cand),
-          tableId: "NC",
-          floorLabel: `NC · ${String(d.role || d.kind || "").toUpperCase()}`.trim(),
-          customerName: String(d.customerName || ""),
-          partySize: null,
-          staff: String(d.staff || ""),
-          items: items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t, alc: it.t === "food" ? false : true })),
-          amounts: { subtotal: sub, serviceCharge: sc, cgst: tax / 2, sgst: tax / 2, discount: 0, roundOff: 0, total: tot },
-          paymentMethod: String(d.paymentMethod || "NC").toUpperCase(),
-          tenders: null,
-          isDuplicate: false,
-          roundBill: false,
-          approvedBy: String(d.approvedBy || ""),
-          notes: "",
-          time: "",
-          createdAtMs: ts?.toMillis ? ts.toMillis() : null,
-          tabletFloor: null,
-        });
+        ledgerHits.push(_ledgerToStoredBill(docSnap.id, docSnap.data() as Record<string, unknown>, cand));
       });
     } catch (e) {
       console.error("[searchPrintedBills] NC ledger query failed for", cand, e);

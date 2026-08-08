@@ -15,7 +15,7 @@ import {
 import { getOperationalNightStr, zeroTenderMix, addCoverTender, tenderMixTotal, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
 import {
-  getVenueSalesCached, fetchVenueRange, buildSalesTickets,
+  getVenueSalesCached, peekVenueSalesLocal, fetchVenueRange, buildSalesTickets,
   buildRunningTickets, buildAccountSummary,
   type VenueSalesResult, type VenueSales, type PaymentMix,
 } from "@/lib/venue-sales";
@@ -36,7 +36,7 @@ import { BarReportsModal } from "./BarMode";
 // 🆕 2026-07-16 — the headline money tiles + the payment-mode table now come
 // from the SAME engine as the accountant-tested GST report (AuditPage CSV):
 // noon→noon club nights, reprint-dedup, NC exclusion, HODENT Prepaid cap.
-import { fetchGstRange, fetchGstRangeCached, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
+import { fetchGstRange, fetchGstRangeCached, nightSettledAtMs, GST_NIGHT_SCHEMA, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
 import { doorFloorForTable } from "@/lib/door-tables";
 
 // ── Gumroad theme tokens (match LiveReports / AdminPage) ──
@@ -209,6 +209,16 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       // AFTER the venue fetch finished, so total wall time was engine A +
       // engine B; now it's max(A, B). Errors still surface via setErr inside.
       void loadReconcile({ s, e });
+      // ⚡ 2026-08-08 (owner: "instant") — if every night in the range is a
+      // past night already saved on THIS tablet, paint those numbers NOW
+      // (zero network), then let the real load below verify + replace them.
+      const peek = peekVenueSalesLocal(s, e, today);
+      if (peek) {
+        setResult(peek);
+        setLoadedRange(s === e ? s : `${s} → ${e}`);
+        setLoadedBounds({ s, e });
+        setCacheNote("Saved on this device — double-checking…");
+      }
       const res = await getVenueSalesCached(s, e, today, foodNames);
       setResult(res);
       setLoadedRange(s === e ? s : `${s} → ${e}`);
@@ -958,7 +968,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug H</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 08-Aug B</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
@@ -2686,6 +2696,32 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
     if (p !== "custom") { const r = rangeForPreset(p, today); setStart(r.start); setEnd(r.end); }
   };
 
+  // ⚡ 2026-08-08 (owner: "instant") — device cache for the WHOLE report,
+  // keyed by exact date range. Once a range's LAST night has fully settled
+  // (noon close + 24h grace, same rule as the GST night cache) its numbers
+  // can never change again, so a saved copy is final: render it with ZERO
+  // network and skip the fetch entirely. Schema-guarded by GST_NIGHT_SCHEMA
+  // (the engine whose math produced it). Accelerator only — any parse/quota
+  // error falls through to the normal live load.
+  const REP_LS_KEY = (s: string, e: string) => `hod.salesRep.${s}_${e}`;
+  const rangeSettled = (e: string) => Date.now() >= nightSettledAtMs(e);
+  const readRepCache = (s: string, e: string): null | { sum: GstSummary; orders: number; guests: number | null; dept: Record<string, Dept> } => {
+    try {
+      if (!rangeSettled(e)) return null;
+      const raw = localStorage.getItem(REP_LS_KEY(s, e));
+      if (!raw) return null;
+      const d = JSON.parse(raw) as { _schema?: number; rep?: { sum: GstSummary; orders: number; guests: number | null; dept: Record<string, Dept> } };
+      if (Number(d._schema) !== GST_NIGHT_SCHEMA || !d.rep) return null;
+      return d.rep;
+    } catch { return null; }
+  };
+  const writeRepCache = (s: string, e: string, rep: { sum: GstSummary; orders: number; guests: number | null; dept: Record<string, Dept> }) => {
+    try {
+      if (!rangeSettled(e)) return; // still-moving range — never freeze it
+      localStorage.setItem(REP_LS_KEY(s, e), JSON.stringify({ _schema: GST_NIGHT_SCHEMA, _at: new Date().toISOString(), rep }));
+    } catch { /* quota / private mode — ignore */ }
+  };
+
   const load = async () => {
     if (loading) return;
     let s = start, e = end;
@@ -2693,8 +2729,19 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
     const seq = ++seqRef.current;
     setLoading(true); setErr("");
     try {
+      // ⚡ settled range already saved on this tablet → paint it INSTANTLY,
+      // then keep going: the live fetch below re-verifies and replaces it
+      // (a correction made on another tablet, or a menu re-classification,
+      // must never stay hidden behind a frozen local copy).
+      const cachedRep = readRepCache(s, e);
+      if (cachedRep) {
+        setRep(cachedRep);
+        setLoadedRange(s === e ? s : `${s} → ${e}`);
+      }
       // guests fetch runs in PARALLEL and FAILS OPEN (guest count is context,
       // never money) — the GST fetch failing fails the whole load (fail-closed).
+      // It no longer BLOCKS the report either: money renders as soon as the
+      // GST engine answers; the guest count fills in when it arrives.
       const guestsP: Promise<number | null> = (async () => {
         try {
           const raw = await fetchVenueRange(s, e);
@@ -2703,7 +2750,6 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
         } catch { return null; }
       })();
       const g = await fetchGstRange(s, e);
-      const guests = await guestsP;
       if (seq !== seqRef.current) return;
       // DEPARTMENT SUMMARY — same per-line classification + proportional
       // discount distribution as the item-wise CSV (GST-truth pipeline).
@@ -2736,8 +2782,15 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
           bump(l.cls, l.qty, l.line, l.line - disc);
         }
       }
-      setRep({ sum: g.sum, orders: g.invoices.length, guests, dept });
+      // money renders NOW; the guest count fills in when its fetch lands
+      setRep({ sum: g.sum, orders: g.invoices.length, guests: null, dept });
       setLoadedRange(s === e ? s : `${s} → ${e}`);
+      void guestsP.then((guests) => {
+        if (seq !== seqRef.current) return;
+        const full = { sum: g.sum, orders: g.invoices.length, guests, dept };
+        setRep(full);
+        writeRepCache(s, e, full); // save only the complete report (with guests)
+      });
     } catch {
       if (seq === seqRef.current) { setErr("Could not load the sales report. Please try again."); setRep(null); }
     } finally {

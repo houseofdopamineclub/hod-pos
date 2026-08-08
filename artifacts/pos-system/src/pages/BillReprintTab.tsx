@@ -29,6 +29,7 @@ const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
 
 export default function BillReprintTab({ staffName }: { staffName: string }) {
   const [q, setQ] = useState("");
+  const [day, setDay] = useState(""); // 📅 optional — list a specific night's NC bills
   const [busy, setBusy] = useState(false);
   const [searched, setSearched] = useState(false);
   const [error, setError] = useState("");
@@ -38,10 +39,10 @@ export default function BillReprintTab({ staffName }: { staffName: string }) {
 
   const runSearch = async () => {
     const query = q.trim();
-    if (!query || busy) return;
+    if ((!query && !day) || busy) return;
     setBusy(true); setError(""); setSearched(false); setBills([]);
     try {
-      const found = await searchPrintedBills(query);
+      const found = await searchPrintedBills(query, day || undefined);
       setBills(found);
       setSearched(true);
     } catch {
@@ -78,28 +79,35 @@ export default function BillReprintTab({ staffName }: { staffName: string }) {
         <div className="text-sm font-black mb-1">🧾 REPRINT A PAST BILL</div>
         <div className="text-xs font-medium mb-3" style={{ color: "#444" }}>
           Type the bill number printed on the paper — full (HOD/2026-27/00123) or just the digits (123).
-          <b> NC &amp; BILL DUE bills:</b> type the NC number, the guest&apos;s name, or just <b>NC</b> to list all recent NC bills.
+          <b> NC &amp; BILL DUE bills:</b> type the NC number, the guest&apos;s name, or just <b>NC</b> to list recent NC bills —
+          or <b>pick a date</b> to list EVERY NC bill of that night (older days don&apos;t show in the recent list).
           Reprints are marked <b>DUPLICATE</b>. Bills before 13 Jul 2026 are not available.
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
           <input
             type="text" value={q} onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") void runSearch(); }}
             placeholder="Bill number, NC number, guest name, or NC…"
             className="flex-1 px-4 py-2 text-sm font-bold"
+            style={{ ...BOX, minWidth: 220 }}
+          />
+          <input
+            type="date" value={day} onChange={(e) => setDay(e.target.value)}
+            title="List every NC bill of this night"
+            className="px-3 py-2 text-sm font-bold"
             style={BOX}
           />
           <button
-            onClick={() => void runSearch()} disabled={busy || !q.trim()}
+            onClick={() => void runSearch()} disabled={busy || (!q.trim() && !day)}
             className="px-5 py-2 text-sm font-black"
-            style={{ background: busy || !q.trim() ? "#ddd" : "#FF90E8", border: "2px solid #000", color: "#000", boxShadow: SHADOW_SM }}>
+            style={{ background: busy || (!q.trim() && !day) ? "#ddd" : "#FF90E8", border: "2px solid #000", color: "#000", boxShadow: SHADOW_SM }}>
             {busy ? "SEARCHING…" : "🔍 SEARCH"}
           </button>
         </div>
         {error && <div className="mt-2 text-xs font-bold" style={{ color: "#c00" }}>{error}</div>}
         {searched && bills.length === 0 && !error && (
           <div className="mt-2 text-xs font-bold">
-            No bill found for “{q.trim()}”. Check the number — and note bills printed before 13 Jul 2026 can't be searched.
+            No bill found{q.trim() ? <> for “{q.trim()}”</> : null}{day ? <> on {day}</> : null}. Check the number/date — and note bills printed before 13 Jul 2026 can't be searched.
           </div>
         )}
       </div>
