@@ -51,6 +51,9 @@ import {
   // ~90s after a KOT fires; any destination still un-printed raises a loud
   // on-tablet warning so the bar/kitchen printer gets checked IN THE MOMENT.
   getStuckKotDestinations, KOT_STUCK_ALERT_DELAY_MS,
+  // 🆕 2026-08-07 (staff) — SPLIT BILL: non-alcoholic drinks go on the FOOD
+  // paper; tobacco (stored alc:false too) must stay on the DRINKS paper.
+  isHodItemTobacco,
 } from "@/lib/firestore-hod";
 // 🆕 2026-05-20 (Khushi) — Floor-plan dashboard replaces the list view. The
 // HOD_TABLES const is ported from hodclub-patched/index.html so what captain
@@ -1942,8 +1945,13 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   const handleSplitBillPrint = async () => {
     if (splitBillBusy || prePayBusy) return;
     const liveItems = allItems.filter((it) => it && (it.qty || 0) > 0);
-    const foodItems = liveItems.filter((it) => (it.t || "drink") === "food");
-    const drinkItems = liveItems.filter((it) => (it.t || "drink") !== "food");
+    // 🆕 2026-08-07 (staff request) — NON-ALCOHOLIC beverages (Red Bull, coke,
+    // juices…) ride the FOOD paper, not the liquor paper. Tobacco/hookah items
+    // are stored alc:false too, so they're explicitly kept on the DRINKS paper.
+    const onFoodPaper = (it: (typeof liveItems)[number]) =>
+      (it.t || "drink") === "food" || (it.alc === false && !isHodItemTobacco(it));
+    const foodItems = liveItems.filter(onFoodPaper);
+    const drinkItems = liveItems.filter((it) => !onFoodPaper(it));
     if (foodItems.length === 0 || drinkItems.length === 0) {
       setError(foodItems.length === 0
         ? "Nothing to split — this tab has no food items (print the normal bill)."

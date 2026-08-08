@@ -958,7 +958,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug F</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 07-Aug H</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
@@ -1367,6 +1367,8 @@ function NcDashboard({
   const [bdPayBusy, setBdPayBusy] = useState(false);
   const [bdPayErr, setBdPayErr] = useState("");
   const [bdPayDone, setBdPayDone] = useState("");
+  // 🆕 2026-08-07 — allocation receipt: exactly which bill each rupee landed on
+  const [bdPayReceipt, setBdPayReceipt] = useState<string[]>([]);
   // 🆕 2026-08-07 (owner) — settle scope: THIS bill only, or spread the typed
   // amount across ALL of this person's open tabs (oldest first). Person match
   // is by normalised customerName — same key the bar uses to reuse a tab.
@@ -1530,7 +1532,7 @@ function NcDashboard({
     setBdPayTarget(r);
     setBdPayAmt(String(Math.round(r.balanceDue ?? r.amountDue ?? 0)));
     setBdThisOnly(true);
-    setBdPayMethod(null); setBdPayPin(""); setBdPayErr(""); setBdPayDone("");
+    setBdPayMethod(null); setBdPayPin(""); setBdPayErr(""); setBdPayDone(""); setBdPayReceipt([]);
   };
   // Rounds without punchInvoiced (or ancient no-rounds docs) still need their
   // legacy settle-invoice printed on FULL clear — that printer lives in Bar
@@ -1591,16 +1593,25 @@ function NcDashboard({
       // can never turn our partial into an invoice-skipping full clear.
       let took = 0; let clearedCount = 0; let failed = false; let blockedLegacy = 0;
       const liveBal = new Map<string, number>(); // authoritative balances from the txns
+      const receipt: string[] = []; // 🆕 allocation receipt — which bill got what
+      const labelOf = (tab: BillDueDoc) => {
+        const nos = billNosOf(tab);
+        return nos.length ? `bill ${nos.join(", ")}` : `tab since ${tab.operationalNight || "—"} (no GST bill no.)`;
+      };
       for (const { tab, take } of plan) {
         if (!tab.id) continue;
         const res = await addBillDuePayment(tab.id, take, bdPayMethod, "BOSS (Sales)",
           needsBarModeFullClear(tab) ? { blockFullClear: true } : undefined);
         if (res.blocked === "WOULD_CLEAR") { blockedLegacy++; liveBal.set(tab.id, Math.round(res.balanceDue ?? balOf(tab))); continue; }
         if (!res.ok) { failed = true; break; }
-        took += Math.round(res.applied ?? take);
-        liveBal.set(tab.id, Math.round(res.balanceDue ?? 0));
-        if (Math.round(res.balanceDue ?? 0) <= 0) { clearedCount++; markSessionSettled(tab); }
+        const applied = Math.round(res.applied ?? take);
+        const left = Math.round(res.balanceDue ?? 0);
+        took += applied;
+        liveBal.set(tab.id, left);
+        receipt.push(`₹${applied.toLocaleString("en-IN")} → ${labelOf(tab)}${left <= 0 ? " — CLEARED ✅" : ` — ₹${left.toLocaleString("en-IN")} left`}`);
+        if (left <= 0) { clearedCount++; markSessionSettled(tab); }
       }
+      setBdPayReceipt(receipt);
       if ((failed || blockedLegacy) && took <= 0) {
         setBdPayErr(blockedLegacy
           ? "This payment would fully clear an older bar tab that still needs its GST invoice printed — clear that tab from Bar Mode's NC panel (a smaller partial works fine here)."
@@ -2485,7 +2496,18 @@ function NcDashboard({
             })()}
             {bdPayDone ? (
               <>
-                <div style={{ padding: "12px 14px", borderRadius: 10, background: "#D9F2EE", border: "2px solid #000", fontSize: 14, fontWeight: 800, marginBottom: 14, color: "#000" }}>{bdPayDone}</div>
+                <div style={{ padding: "12px 14px", borderRadius: 10, background: "#D9F2EE", border: "2px solid #000", fontSize: 14, fontWeight: 800, marginBottom: bdPayReceipt.length ? 10 : 14, color: "#000" }}>{bdPayDone}</div>
+                {/* 🆕 allocation receipt — exactly which bill each rupee landed on */}
+                {bdPayReceipt.length > 0 && (
+                  <div style={{ padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", marginBottom: 14 }}>
+                    <div style={{ fontSize: 11, fontWeight: 900, color: "#6B6B6B", letterSpacing: 0.4, marginBottom: 6 }}>WHERE THE MONEY WENT</div>
+                    <div style={{ display: "grid", gap: 4 }}>
+                      {bdPayReceipt.map((line, i) => (
+                        <div key={i} style={{ fontSize: 12.5, fontWeight: 800, color: "#000" }}>{line}</div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <button onClick={() => setBdPayTarget(null)}
                   style={{ width: "100%", padding: "12px 0", borderRadius: 10, background: "#000", border: "2px solid #000", color: "#FF90E8", fontSize: 14, fontWeight: 900, letterSpacing: 0.5, cursor: "pointer" }}>
                   DONE
