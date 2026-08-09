@@ -7,7 +7,7 @@ import {
   sha256, searchCovers, searchBookingsAndGuestlist, subscribeToCover, rechargeCover, recordPendingDirectPayment, activateCoverOrder, parkBarOrder, subscribeBarParkedCovers, healBarParkedFlag,
   logBarSession, printKOT, printBill, recordWalletBillPrint, voidWalletBill, voidWalletRound, printBillVoid, printKOTVoid,
   recordPendingPaymentScreenshot,
-  getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, allocateInvoiceNumber, allocateNcInvoiceNumber,
+  getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, moveParkedOrderToNewWalkin, allocateInvoiceNumber, allocateNcInvoiceNumber,
   coverDocIdFor, subscribeToCoversForNight, subscribeToBookingsForNights, sumPaidEntryCollected, type HodBooking, getTabletFloor, setTabletFloor,
   // 2026-05-21 — KDS (Kitchen Display) — write food items to chef screen on KOT fire,
   // listen for ready-bumps so bartender can run-the-pass when food is up.
@@ -396,8 +396,11 @@ function DiscountModal({ current, onApply, onClose }: {
   );
 }
 
-function WalletOverlay({ cover, staffName, onClose, openNonce }: {
+function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: {
   cover: HodCover; staffName: string; onClose: () => void; openNonce?: number;
+  /** 🆕 2026-08-09 — shared-walk-in rescue: rebind this overlay to a freshly
+   *  minted walk-in after the cashier's pending order was moved onto it. */
+  onSwitchCover?: (cv: HodCover) => void;
   // (PARK & NEXT v2) — no onParked callback needed: the bar-home parked strip
   // is now fed live by subscribeBarParkedCovers (barParked flag on the cover).
 }) {
@@ -1644,6 +1647,34 @@ function WalletOverlay({ cover, staffName, onClose, openNonce }: {
       const msg = e?.message || String(e);
       if (msg.startsWith("COOLDOWN:")) {
         const [, secs, by] = msg.split(":");
+        // 🆕 2026-08-09 (cashier collision) — on a WALK-IN, when the wallet was
+        // just activated by a DIFFERENT cashier, the two counters almost
+        // certainly grabbed the same walk-in for two separate customers.
+        // "Activate again" would print BOTH orders onto one shared tab —
+        // offer to MOVE this cashier's pending items to a fresh walk-in
+        // instead (no re-punching). CANCEL falls through to the old popup for
+        // the rare genuine same-tab case.
+        const byClean = String(by || "").trim();
+        const otherCashier = !!byClean && byClean.toLowerCase() !== staffName.trim().toLowerCase();
+        if (isWalkinCover && otherCashier && onSwitchCover) {
+          const move = await centeredConfirm(
+            "⚠ SHARED WALK-IN!",
+            `${byClean} billed on this walk-in ${secs}s ago from another counter — your order looks like a SEPARATE customer.\n\nMove YOUR items to a NEW walk-in?\n(Recommended — keeps the two bills separate. Nothing to re-punch.)`,
+            "YES — NEW WALK-IN", "NO — SAME BILL", true,
+          );
+          if (move) {
+            try {
+              const fresh = await moveParkedOrderToNewWalkin(cover.id, staffName,
+                { items: allItems, scOn, discountPct: barDiscPct, note: roundNote.trim() });
+              showToast(`✅ Moved to ${fresh.name} — now tap PRINT KOT + BILL again`);
+              onSwitchCover(fresh);
+            } catch (e2) {
+              showToast(`❌ Move failed: ${(e2 as Error)?.message || e2} — order unchanged, try again`);
+            }
+            setActBusy(false);
+            return false;
+          }
+        }
         if (await centeredConfirm("ACTIVATE AGAIN?", `This wallet was activated ${secs}s ago by ${by}.\n\nActivate again for ₹${total}?`, "YES", "CANCEL", true)) {
           // 🆕 2026-08-01 (31-Jul invoice-loss fix) — the confirmed retry now
           // RE-RUNS the full doActivate flow with force:true instead of the
@@ -4415,7 +4446,7 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
           onOpen={() => { setScanNonce((n) => n + 1); setActiveCover(previewCover); setPreviewCover(null); }}
         />
       )}
-      {activeCover && <WalletOverlay key={activeCover.id} cover={activeCover} staffName={staffName} openNonce={scanNonce} onClose={() => { setActiveCover(null); setResults([]); }} />}
+      {activeCover && <WalletOverlay key={activeCover.id} cover={activeCover} staffName={staffName} openNonce={scanNonce} onClose={() => { setActiveCover(null); setResults([]); }} onSwitchCover={(cv) => { setScanNonce((n) => n + 1); setActiveCover(cv); }} />}
       {ncOpen && <NcModal staffName={staffName} priorRows={billDueRows} onClose={() => setNcOpen(false)} />}
 
       {/* 🆕 v3.114 (Khushi LIVE): in-app modal for "no wallet found" QR scans.

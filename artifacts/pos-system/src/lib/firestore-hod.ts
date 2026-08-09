@@ -1649,19 +1649,10 @@ export async function ensureZeroBalanceCoverForGuest(input: {
 // NO order and NO money: no round carries items, no transactions, and every
 // money field is ₹0. Conservative on purpose — ANY sign of activity makes it
 // NOT empty, so a number with a real order/payment is never recycled.
-function _isEmptyWalkin(d: Record<string, unknown> | undefined): boolean {
-  if (!d) return false;
-  const rounds = Array.isArray(d.tabRounds) ? (d.tabRounds as Array<{ items?: unknown[] }>) : [];
-  const hasItems = rounds.some((r) => r && Array.isArray(r.items) && r.items.length > 0);
-  const pend = d.pendingOrder as { items?: unknown[] } | undefined;
-  const hasPending = !!pend && Array.isArray(pend.items) && pend.items.length > 0;
-  const txns = Array.isArray(d.transactions) ? (d.transactions as unknown[]) : [];
-  const money =
-    (Number(d.coverBalance) || 0) + (Number(d.coverUsed) || 0) +
-    (Number(d.coverPaid) || 0) + (Number(d.coverActivated) || 0) +
-    (Number(d.topUpTotal) || 0) + (Number(d.pendingTopUp) || 0);
-  return !hasItems && !hasPending && txns.length === 0 && money === 0;
-}
+// 🆕 2026-08-09 — the empty/reuse decision now lives in walkin-reuse.ts (pure,
+// no firebase) so the offline test harness covers it. See that file for the
+// two-cashiers-both-got-WALKIN-3 story.
+import { _walkinReuseOk } from "./walkin-reuse";
 
 export async function createBarWalkinCover(staffName: string): Promise<HodCover> {
   await authReady;
@@ -1687,13 +1678,29 @@ export async function createBarWalkinCover(staffName: string): Promise<HodCover>
     if (cur > 0) {
       const topRef = doc(db, COVERS_COL, `WALKIN-${ymd}-${cur}`);
       const topSnap = await txn.get(topRef);
-      if (topSnap.exists() && _isEmptyWalkin(topSnap.data() as Record<string, unknown>)) {
+      // 🆕 2026-08-09 — reuse only the CASHIER'S OWN abandoned number (or a
+      // 10-min-stale one). See _walkinReuseOk: a just-created empty walk-in
+      // from ANOTHER counter must NOT be handed out twice.
+      if (topSnap.exists() && _walkinReuseOk(topSnap.data() as Record<string, unknown>, staffName, Date.now())) {
         seq = cur; // reuse the abandoned (empty) number
       }
     }
     // ── all reads done; writes below (Firestore requires reads-before-writes) ──
     const refStr = `WALKIN-${ymd}-${seq}`;
-    const cv: Record<string, unknown> = {
+    const cv: Record<string, unknown> = _walkinCoverTemplate(refStr, seq, today, expDate, staffName);
+    txn.set(counterRef, { seq, updatedAt: new Date().toISOString() }, { merge: true });
+    txn.set(doc(db, COVERS_COL, refStr), cv);
+    return { docId: refStr, cover: cv };
+  });
+  return { id: docId, ...cover } as HodCover;
+}
+
+/** The canonical zero-balance walk-in cover doc (shared by CREATE and the
+ *  shared-walk-in MOVE rescue so the two can never drift apart). */
+function _walkinCoverTemplate(
+  refStr: string, seq: number, today: string, expDate: Date, staffName: string,
+): Record<string, unknown> {
+  return {
       bookingId: refStr,
       ref: refStr,
       name: `WALKIN-${seq}`,
@@ -1734,11 +1741,90 @@ export async function createBarWalkinCover(staffName: string): Promise<HodCover>
       // 🔒 2026-07-09 — secret token prevents cover-ID enumeration on the
       // customer wallet. Generated at cover creation; stamped on every outbound link.
       walletSecret: generateWalletSecret(),
+  };
+}
+
+// 🆕 2026-08-09 (cashier collision rescue) — move THIS cashier's pending
+// (parked) order — and any direct payment he already collected for it — off a
+// SHARED walk-in onto a brand-new walk-in, atomically. Used by the "moved to
+// a new walk-in" path when the ACTIVATE-AGAIN popup detects a different
+// cashier used the same walk-in seconds ago. If the old cover carries no
+// parked round (the order only lives in this tablet's cart), the caller's
+// `fallback` items seed the new walk-in's pending round instead, so the
+// cashier NEVER has to re-punch.
+export async function moveParkedOrderToNewWalkin(
+  oldCoverId: string,
+  staffName: string,
+  fallback?: { items: HodOrderItem[]; scOn: boolean; discountPct: number; note?: string },
+): Promise<HodCover> {
+  await authReady;
+  const today = getOperationalNightStr();
+  const expDate = getCoverExpiryFor(today);
+  const counterRef = doc(db, "posCounters", `walkin-${today}`);
+  const ymd = today.replace(/-/g, "");
+  const oldRef = doc(db, COVERS_COL, oldCoverId);
+  const now = new Date().toISOString();
+
+  const { docId, cover } = await withTxnTimeout(runTransaction(db, async (txn) => {
+    const [ctrSnap, oldSnap] = [await txn.get(counterRef), await txn.get(oldRef)];
+    if (!oldSnap.exists()) throw new Error("Walk-in not found");
+    const od = oldSnap.data() as Record<string, unknown>;
+    const rounds = (Array.isArray(od.tabRounds) ? od.tabRounds : []) as HodTabRound[];
+    const parkedIdx = rounds.findIndex((rd) =>
+      rd && rd.status === "preparing" && (rd as unknown as { source?: string }).source === "bar_parked");
+
+    // The round that travels: the parked round if the cover has one, else the
+    // caller's in-cart items (normalized the same way parkBarOrder does).
+    let moving: HodTabRound | null = parkedIdx >= 0 ? rounds[parkedIdx] : null;
+    if (!moving && fallback && fallback.items.length > 0) {
+      const normItems = fallback.items.map((it) => ({
+        n: it.n, p: it.p, qty: it.qty, cat: it.cat || "",
+        t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true),
+        ...(it.v ? { v: it.v } : {}), ...(it.note ? { note: it.note } : {}),
+      })) as HodOrderItem[];
+      moving = {
+        roundNum: 1,
+        items: normItems,
+        roundTotal: Math.round(computeHodBreakdownAdjusted(normItems, fallback.discountPct, fallback.scOn).grandTotal),
+        status: "preparing" as const,
+        placedAt: now, placedBy: staffName,
+        source: "bar_parked",
+        scOn: fallback.scOn, discountPct: fallback.discountPct,
+        ...(fallback.note ? { note: fallback.note.slice(0, 120) } : {}),
+      } as HodTabRound;
+    }
+    if (!moving) throw new Error("No pending order to move");
+
+    // Any DIRECT payment already collected for this pending bill travels too —
+    // whatever pendingDirect remains on the shared cover is THIS cashier's
+    // collect (an earlier activation by the other cashier consumed its own).
+    const pd = od.pendingDirect || null;
+
+    const cur = (ctrSnap.exists() ? (ctrSnap.data().seq as number) : 0) || 0;
+    const seq = cur + 1; // always a FRESH number — never reuse during a rescue
+    const refStr = `WALKIN-${ymd}-${seq}`;
+    const cv: Record<string, unknown> = {
+      ..._walkinCoverTemplate(refStr, seq, today, expDate, staffName),
+      tabRounds: [{ ...moving, roundNum: 1 }],
+      barParked: true,
+      barParkedAt: now,
+      ...(pd ? { pendingDirect: pd } : {}),
+      movedFromCover: oldCoverId, // audit breadcrumb
     };
-    txn.set(counterRef, { seq, updatedAt: new Date().toISOString() }, { merge: true });
+
+    // Strip the moved round + payment off the OLD (shared) walk-in.
+    const remaining = parkedIdx >= 0 ? rounds.filter((_, i) => i !== parkedIdx) : rounds;
+    const stillParked = remaining.some((rd) =>
+      rd && rd.status === "preparing" && (rd as unknown as { source?: string }).source === "bar_parked");
+    txn.update(oldRef, {
+      tabRounds: remaining,
+      barParked: stillParked,
+      ...(pd ? { pendingDirect: deleteField() } : {}),
+    });
+    txn.set(counterRef, { seq, updatedAt: now }, { merge: true });
     txn.set(doc(db, COVERS_COL, refStr), cv);
     return { docId: refStr, cover: cv };
-  });
+  }));
   return { id: docId, ...cover } as HodCover;
 }
 
