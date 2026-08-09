@@ -3,7 +3,7 @@ import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import {
   upsertOpenBillDueRound, upsertOpenOwnerRound, addBillDuePayment, subscribeOpenNc,
-  createBillDue, checkCompCap, getNextToken, NC_COMP_CAP,
+  createBillDue, ensurePartialBillDueRow, checkCompCap, getNextToken, NC_COMP_CAP,
   type BillDueDoc, type NcPaymentMethod, type BillDueItem,
 } from "@/lib/bill-due";
 import { StaffLogin } from "@/components/StaffLogin";
@@ -2393,7 +2393,140 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
     // NOTHING is written. The table is settled as movedToBillDue (₹0 collected
     // now) so it's EXCLUDED from Net/Gross (the NC tab accrues the sale instead).
     if (payMethod === "billdue") {
-      if (walletPaidSoFar > 0) { setError("Undo the wallet redemption(s) before moving this bill to BILL DUE."); return; }
+      // 🆕 2026-08-09 (accountant request) — PARTIAL bill-due. Wallet already
+      // redeemed part of the bill; the REMAINDER (`payable`) goes onto a BILL
+      // DUE receivable instead of forcing an undo. UNLIKE the whole-bill flow
+      // below, the table stays a REAL settle: full GST invoice with tenders
+      // WALLET + BILL DUE (the "Bill Due" GST column), counted in Net/Gross.
+      // The ledger row carries NO items (amount-only receivable) so the sale
+      // can never be accrued twice — GST truth lives on the table's invoice.
+      if (walletPaidSoFar > 0) {
+        if (payable <= 0) { setError("Wallet already covers the whole bill — settle as WALLET instead."); return; }
+        const pEmpId = currentStaff?.id || "";
+        if (!billDueApproved) {
+          const noteInput = await centeredTextPrompt(
+            "BILL DUE NOTES",
+            "BILL DUE remainder — comments (who owes it / why). Optional:",
+            { brutalist: true, defaultValue: billDueNoteRef.current || "" },
+          );
+          billDueNoteRef.current = (noteInput || "").trim();
+          const approverInput = await centeredTextPrompt(
+            "APPROVED BY",
+            "BILL DUE — approved by (manager name):",
+            { brutalist: true, defaultValue: billDueApproverRef.current || "" },
+          );
+          billDueApproverRef.current = (approverInput || "").trim();
+          const ok = await requireManagerApproval(
+            `PARTIAL BILL DUE — wallet already paid ₹${Math.round(walletPaidSoFar)} of the ₹${finalAmount} bill.\n` +
+            `Move the REMAINING ₹${Math.round(payable)} to BILL DUE (collected later).\n` +
+            `Guest: ${reservation.customerName || "Guest"} · Table ${reservation.tableId}\n` +
+            (billDueApproverRef.current ? `Approved by: ${billDueApproverRef.current}\n` : "") +
+            (billDueNoteRef.current ? `Notes: ${billDueNoteRef.current}\n` : "") +
+            `\nManager OTP/PIN required.`,
+            { by: captainName, tableId: reservation.tableId, amount: Math.round(payable) },
+          );
+          if (!ok) { setError("Manager approval required for a BILL DUE remainder."); return; }
+          setBillDueApproved(true);
+        }
+        const pApprover = billDueApproverRef.current || "Manager (OTP/PIN)";
+        const pNote = billDueNoteRef.current;
+        setSaving(true);
+        try {
+          // MONEY-SAFETY (architect-hardened 2026-08-09): the receivable row id
+          // is DETERMINISTIC per table (bdp_<docId>) and transaction-created
+          // only-if-absent — a crash between row creation and settle, a tablet
+          // reload, or a SECOND tablet retrying all converge on the SAME single
+          // row. A duplicate collectible due can never be minted.
+          const tabId = await ensurePartialBillDueRow(reservation._docId, {
+              customerName: reservation.customerName || "Guest",
+              customerPhone: (reservation as { customerPhone?: string }).customerPhone || "",
+              role: "OTHER",
+              approvedBy: pApprover,
+              // NO items — this row is an amount-only receivable. The sale +
+              // GST live on the table's own settled invoice (tender BILL DUE);
+              // items here would double-count the sale on the NC ledger.
+              items: [],
+              amountDue: Math.round(payable),
+              staff: captainName,
+              staffEmployeeId: pEmpId || null,
+              kind: "billdue",
+              subtotal: 0, serviceCharge: 0, tax: 0,
+              totalBill: Math.round(payable),
+              amountPaid: 0, balanceDue: Math.round(payable),
+              // Deterministic join to the table's printed GST bill (if printed).
+              sourceInvoiceNumber: ((reservation.billPrintCount || 0) > 0
+                ? ((reservation as { invoiceNumber?: string }).invoiceNumber || null)
+                : null),
+              token: null,
+              nameKey: null,
+            } as Parameters<typeof ensurePartialBillDueRow>[1]);
+          billDueTabRef.current = tabId;
+          await markTablePaid(reservation._docId, {
+            // amount = TOTAL bill (wallet + due) — same semantics as every
+            // wallet settle; walletPaidAmount isolates the wallet slice.
+            amount: finalAmount,
+            method: "wallet+billdue",
+            captainName,
+            walletPaidAmount: walletPaidSoFar,
+            // Tender split for reports/GST heal: the non-wallet side is DUE.
+            splits: [{ method: "billdue", amount: Math.round(payable) }],
+            billDuePartial: true,
+            billDueValue: Math.round(payable),
+            billDueTabId: tabId,
+            billDueEmployeeId: pEmpId || undefined,
+            discountPercent: discountPct || undefined,
+            discountAmount: discountAmt || undefined,
+            serviceChargeAmount: scAmt || undefined,
+            serviceChargeApplied: serviceCharge,
+            taxAmount: taxAmt || undefined,
+          }, reservation.bookingRef);
+          // Settle receipt: full invoice with WALLET + BILL DUE tender lines.
+          try {
+            const printItems = allItems
+              .filter((it) => it && (it.qty || 0) > 0)
+              .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: it.t, alc: it.alc }));
+            if (printItems.length > 0) {
+              const floor: TabletFloor = tableFloorForId(reservation.tableId);
+              const pBillBase = reservation._docId.slice(-6).toUpperCase();
+              const pPrevCount = reservation.billPrintCount || 0;
+              const { billNumber: pBillNumber, isDuplicate: pIsDuplicate } =
+                await resolveTableInvoiceNumber(
+                  reservation._docId, (reservation as any).invoiceNumber,
+                  `${pBillBase}-${pPrevCount + 1}`, pPrevCount > 0,
+                  { by: captainName, total: finalAmount, discountPct, aggregator: aggName, billNumberBase: pBillBase },
+                );
+              const pTenders = [
+                { method: "WALLET", amount: Math.round(walletPaidSoFar) },
+                { method: "BILL DUE", amount: Math.round(payable) },
+              ];
+              const pSum = pTenders.reduce((s, t) => s + t.amount, 0);
+              const pDelta = Math.round(finalAmount) - pSum;
+              if (pDelta !== 0) pTenders[pTenders.length - 1].amount += pDelta;
+              printBill({
+                tableId: reservation.tableId, reservationId: reservation._docId, floorLabel: reservation.floorLabel,
+                customerName: reservation.customerName, partySize: (reservation as any).partySize, staff: captainName,
+                items: printItems,
+                amounts: {
+                  subtotal: discBreakdown.subtotal, serviceCharge: scAmt,
+                  cgst: discBreakdown.cgst, sgst: discBreakdown.sgst,
+                  discount: discountAmt, roundOff: 0, total: finalAmount,
+                  discountPct,
+                },
+                paymentMethod: "WALLET + BILL DUE",
+                tenders: pTenders,
+                approvedBy: pApprover,
+                notes: pNote,
+                billNumber: pBillNumber, isDuplicate: pIsDuplicate, tabletFloor: floor,
+                reprintReason: pIsDuplicate ? "settle receipt printed again (system)" : undefined,
+              }).catch((e) => console.warn("[partial billdue settle print] failed", e));
+            }
+          } catch { /* best-effort — settlement is already saved */ }
+          clearSettleRequest(reservation._docId);
+          onClose();
+        } catch (e: any) { setError(e.message || String(e)); }
+        setSaving(false);
+        return;
+      }
       const empId = currentStaff?.id || "";
       if (!billDueApproved) {
         // Capture the comments + who approved BEFORE the manager gate so both

@@ -275,6 +275,36 @@ export async function createBillDue(input: Omit<BillDueDoc, "status" | "createdA
   return ref.id;
 }
 
+/** 🆕 2026-08-09 (architect hardening) — PARTIAL bill-due receivable with a
+ *  DURABLE idempotency key. The whole-modal `billDueTabRef` dedupe only lives
+ *  in memory: if row creation succeeded but the settle write failed (or the
+ *  tablet reloaded, or a SECOND tablet retried the same table), a plain
+ *  `addDoc` would mint a duplicate collectible due → guest overcharged later.
+ *  Fix: the row id is deterministic per table reservation (`bdp_<docId>`), and
+ *  a transaction creates it only if absent — every retry from every tablet
+ *  converges on the SAME single row. An existing row is never rewritten (it
+ *  may already carry payments/cleared status from a later collection). */
+export async function ensurePartialBillDueRow(
+  reservationDocId: string,
+  input: Omit<BillDueDoc, "status" | "createdAt" | "id" | "operationalNight">,
+): Promise<string> {
+  const id = `bdp_${reservationDocId}`;
+  await runTransaction(db, async (txn) => {
+    const ref = doc(db, COL, id);
+    const snap = await txn.get(ref);
+    if (snap.exists()) return; // already created by an earlier attempt / other tablet
+    txn.set(ref, {
+      ...input,
+      operationalNight: getOperationalNightStr(),
+      status: "open",
+      createdAt: serverTimestamp(),
+      clearedAt: null,
+      clearedBy: null,
+    });
+  });
+  return id;
+}
+
 /** 🆕 v3.184 — RUNNING TAB append. When the same NC guest orders another
  *  round, we DON'T create a second row (avoids duplicates + lets the single
  *  ₹1000 comp span the whole tab). Instead we merge the open row's items with

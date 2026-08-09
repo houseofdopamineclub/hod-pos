@@ -3770,7 +3770,22 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
     try { const url = new URL(data); ref = url.searchParams.get("verify") || url.searchParams.get("wallet") || url.searchParams.get("ref") || data; } catch {}
     try {
       const cover = await getCoverByRef(ref);
-      if (cover) tryOpenCover(cover);
+      if (cover) {
+        // 🆕 2026-08-09 (SIDDU/Nithish live incident) — a guest showed an OLD
+        // wallet link from a past night (WhatsApp history); scanning its QR
+        // opened another customer's expired wallet and rounds. NEVER open an
+        // expired cover from a scan — tell the cashier exactly what happened.
+        const _e = effectiveExpiryMs(cover.expiresAt);
+        if (_e != null && _e < Date.now()) {
+          await centeredConfirm(
+            "⛔ OLD WALLET SCANNED",
+            `This QR belongs to "${cover.name || cover.ref}" from ${cover.date || "a previous night"} — that wallet has EXPIRED.\n\nThe guest has opened an OLD link (probably from WhatsApp history). Ask them for TONIGHT'S wallet QR/link, or find them by name/phone in search.`,
+            "OK", "CLOSE", true,
+          );
+          return;
+        }
+        tryOpenCover(cover);
+      }
       else setNoWalletQr(ref);
     } catch { setNoWalletQr(ref); }
   };

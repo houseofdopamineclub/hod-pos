@@ -3276,6 +3276,20 @@ export async function findCoverForRedemption(
     });
     return cands[0];
   };
+  // 🆕 2026-08-09 (SIDDU/Nithish live incident) — a scan must NEVER open a
+  // PREVIOUS night's wallet. The guest had an old 25-Jul wallet link in his
+  // WhatsApp; scanning its QR resolved the expired cover and showed another
+  // customer's rounds. Live (unexpired) covers always win; if ONLY expired
+  // covers match, we refuse with a clear message instead of opening them.
+  const isLiveCover = (c: HodCover): boolean => {
+    const e = effectiveExpiryMs(c.expiresAt);
+    return e == null || e >= Date.now();
+  };
+  const expiredRefusal = (c: HodCover) => ({
+    ok: false as const,
+    reason: `⛔ OLD WALLET — "${c.name || c.ref || "unknown"}" from ${c.date || "a previous night"} (expired). ` +
+      `This is NOT tonight's wallet. Ask the guest to use TONIGHT'S QR/link from the door.`,
+  });
 
   // 1. HOD-XXX ref lookup. The active cover doc id is `coverDocIdFor(bookingId)`
   //    NOT the public ref — for table-source bookings or aggregator-mint covers
@@ -3312,7 +3326,12 @@ export async function findCoverForRedemption(
     }
     // Dedupe by doc id.
     const seen = new Set<string>();
-    const unique = candidates.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+    const uniqueAll = candidates.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+    // 🆕 2026-08-09 — expired covers can never win over live ones; if the ref
+    // matches ONLY expired covers, refuse loudly (do NOT fall through to the
+    // phone fallback — it would just re-find the same stale wallet).
+    const unique = uniqueAll.filter(isLiveCover);
+    if (!unique.length && uniqueAll.length) return expiredRefusal(pickBest(uniqueAll) as HodCover);
     const best = pickBest(unique);
     if (best) {
       // Prefer the one with balance > 0 if tied — orphan stubs at 0 must lose.
@@ -3337,7 +3356,11 @@ export async function findCoverForRedemption(
       }
     }
     const seen = new Set<string>();
-    const unique = candidates.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+    const uniqueAll = candidates.filter((c) => (seen.has(c.id) ? false : (seen.add(c.id), true)));
+    // 🆕 2026-08-09 — same phone across nights (family/shared numbers) used to
+    // resolve LAST month's wallet. Only tonight's live covers count here.
+    const unique = uniqueAll.filter(isLiveCover);
+    if (!unique.length && uniqueAll.length) return expiredRefusal(pickBest(uniqueAll) as HodCover);
     const withBal = unique.filter((c) => (c.coverBalance || 0) > 0);
     const best = pickBest(withBal) || pickBest(unique);
     if (best) return { ok: true, cover: best };
@@ -3697,6 +3720,13 @@ export async function markTablePaid(
     billDueValue?: number;
     billDueTabId?: string;
     billDueEmployeeId?: string;
+    /** 🆕 2026-08-09 (accountant request) — PARTIAL bill-due settle: the wallet
+     *  covered part of the bill and the REMAINDER is owed on a billDue ledger
+     *  row. UNLIKE the whole-bill `billDue` flag above, the table remains a
+     *  REAL settle: it stays IN Net/Gross and keeps its full GST invoice
+     *  (tenders WALLET + BILL DUE); only the remainder is a receivable, linked
+     *  via billDueTabId. `movedToBillDue` is deliberately NOT stamped. */
+    billDuePartial?: boolean;
     /** 🆕 2026-07-07 (Khushi) — OWNERS settle from Captain mode (replaces the old
      *  COMPLIMENTARY option). Rides on the same `billDue`/`movedToBillDue`
      *  exclusion path (table is NOT counted in Net/Gross — the NC kind:"owner"
@@ -3732,6 +3762,14 @@ export async function markTablePaid(
     if (payment.billDueTabId) upd.billDueTabId = payment.billDueTabId;
     if (payment.billDueEmployeeId) upd.billDueEmployeeId = payment.billDueEmployeeId;
     if (payment.ownerTab) upd.ownerTab = true; // OWNERS — value lives on the NC owner tab
+  }
+  // 🆕 2026-08-09 — PARTIAL bill-due: receivable linkage only, NO movedToBillDue
+  // (the table stays a real, GST-counted settle — see option doc above).
+  if (payment.billDuePartial) {
+    upd.billDuePartial = true;
+    if (payment.billDueValue !== undefined) upd.billDueValue = payment.billDueValue;
+    if (payment.billDueTabId) upd.billDueTabId = payment.billDueTabId;
+    if (payment.billDueEmployeeId) upd.billDueEmployeeId = payment.billDueEmployeeId;
   }
   if (payment.walletPaidAmount !== undefined && payment.walletPaidAmount > 0) {
     upd.walletPaidAmount = payment.walletPaidAmount;
