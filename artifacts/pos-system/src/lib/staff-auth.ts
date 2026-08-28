@@ -15,6 +15,11 @@
 import { signInWithCustomToken } from "firebase/auth";
 import { auth } from "./firebase";
 import type { StaffMember } from "./types";
+import type {
+  HodBusinessEnquiry,
+  HodBusinessEnquiryCursor,
+  HodBusinessEnquiryStatus,
+} from "./firestore-hod";
 
 export const STAFF_AUTH_ENABLED: boolean =
   (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_STAFF_AUTH === "1";
@@ -152,4 +157,43 @@ export async function serverSetStaffPin(targetEmpId: string, newPin: string): Pr
     console.warn("[staff-auth] setStaffPin failed", e);
     return { ok: false, reason: "network" };
   }
+}
+
+async function businessEnquiriesPost(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Manager login required");
+  const idToken = await user.getIdToken();
+  const { status, json } = await post("/businessEnquiriesAdmin", body, idToken);
+  if (!json?.ok) {
+    if (status === 403) throw new Error("Manager access required");
+    throw new Error("Could not update DM enquiries");
+  }
+  return json;
+}
+
+export async function serverFetchBusinessEnquiriesPage(
+  cursor: HodBusinessEnquiryCursor | null,
+  pageSize = 50,
+): Promise<{ data: HodBusinessEnquiry[]; nextCursor: HodBusinessEnquiryCursor | null }> {
+  const json = await businessEnquiriesPost({ action: "list", cursor, pageSize });
+  return {
+    data: Array.isArray(json.data) ? json.data as HodBusinessEnquiry[] : [],
+    nextCursor: json.nextCursor && typeof json.nextCursor === "object"
+      ? json.nextCursor as unknown as HodBusinessEnquiryCursor
+      : null,
+  };
+}
+
+export async function serverUpdateBusinessEnquiryStatus(
+  id: string,
+  status: HodBusinessEnquiryStatus,
+): Promise<void> {
+  await businessEnquiriesPost({ action: "status", id, status });
+}
+
+export async function serverUpdateBusinessEnquiryNotes(
+  id: string,
+  staffNotes: string,
+): Promise<void> {
+  await businessEnquiriesPost({ action: "notes", id, staffNotes });
 }

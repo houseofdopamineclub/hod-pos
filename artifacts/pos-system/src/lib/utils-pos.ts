@@ -58,9 +58,29 @@ export function getTodayString(): string {
 // 7am→7am (shift -7h, 02 Jun 2026). NOTE: cover EXPIRY below is INTENTIONALLY
 // left at next-day NOON so no cover ever expires earlier than before this
 // change — covers created in the 7am–noon window simply get longer validity.
-export function getOperationalNightStr(): string {
-  const shifted = new Date(Date.now() - 7 * 60 * 60 * 1000);
+export function getOperationalNightStr(now: Date = new Date()): string {
+  const shifted = new Date(now.getTime() - 7 * 60 * 60 * 1000);
   return shifted.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
+export function getHourIST(now: Date = new Date()): number {
+  return Number(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).format(now));
+}
+
+export function isCoupleGuestlistCoverDue(
+  guestType: unknown,
+  eventNight: unknown,
+  now: Date = new Date(),
+): boolean {
+  const normalizedType = String(guestType || "").toLowerCase();
+  if (normalizedType !== "couple" && normalizedType !== "guestlist_couple") return false;
+  if (String(eventNight || "").slice(0, 10) !== getOperationalNightStr(now)) return false;
+  const hour = getHourIST(now);
+  return hour >= 21 || hour < 7;
 }
 
 // ── PAYMENT-METHOD ("tender") breakdown ───────────────────────────────

@@ -1,6 +1,6 @@
 import {
   collection, doc, getDoc, getDocs, getDocsFromServer, setDoc, updateDoc, addDoc, deleteDoc,
-  onSnapshot, query, where, orderBy, limit, increment, arrayUnion,
+  onSnapshot, query, where, orderBy, limit, increment, arrayUnion, startAfter,
   serverTimestamp, runTransaction, Timestamp, deleteField, writeBatch, type Unsubscribe,
 } from "firebase/firestore";
 import { db, authReady, storage } from "./firebase";
@@ -10205,4 +10205,38 @@ export async function fixBarRoundPaymentMode(opts: {
       });
     }
   });
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// 🆕 DM ENQUIRIES / BOSS MODE
+// ════════════════════════════════════════════════════════════════════════
+export interface HodBusinessEnquiry {
+  id: string;
+  category?: "collaboration" | "dj";
+  source?: "instagram" | "whatsapp";
+  sourceUserId?: string;
+  instagramUsername?: string;
+  phone?: string;
+  followerCount?: number;
+  collaborationType?: "paid" | "barter" | "open";
+  expectedAmount?: number;
+  proposal?: string;
+  artistName?: string;
+  preferredAmount?: number;
+  feePreference?: "amount" | "negotiable" | "open";
+  genre?: string;
+  city?: string;
+  mediaLink?: string;
+  originalMessage?: string;
+  status?: "incomplete" | "new" | "reviewing" | "contacted" | "approved" | "declined" | "spam";
+  staffNotes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  submittedAt?: string;
+}
+
+export type HodBusinessEnquiryStatus = NonNullable<HodBusinessEnquiry["status"]>;
+export interface HodBusinessEnquiryCursor {
+  createdAtMs: number;
+  id: string;
 }

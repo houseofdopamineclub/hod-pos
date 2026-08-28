@@ -122,7 +122,7 @@ import {
   EDC_CLIENT_TIMEOUT_MS,
   type EdcVendor, type EdcTransactionDoc,
 } from "@/lib/edc-charge";
-import { getOperationalNightStr, getCoverExpiryFor, zeroTenderMix, tenderMixTotal, addCoverTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
+import { getOperationalNightStr, getCoverExpiryFor, isCoupleGuestlistCoverDue, zeroTenderMix, tenderMixTotal, addCoverTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { unmarkGuestArrived, markGuestArrived, addToWaitlist, linkCoverToTable, subscribeToDoorPricingSettings, subscribeToCoversForNight, subscribeWaitlist } from "@/lib/firestore-hod";
 import WaitlistView from "@/components/WaitlistView";
 import WaitlistAutoMatch from "@/components/WaitlistAutoMatch";
@@ -1085,7 +1085,10 @@ function CheckInPaymentModal({
   onConfirmed: (result: { checkedInAt: string; wasNew: boolean }) => void;
 }) {
   const isCash = !!(booking.paymentId && booking.paymentId.startsWith("cash_"));
-  const paidOnline = isCash ? 0 : (booking.total || 0);
+  const isExplicitlyUnpaid = (booking as any).payAtVenue === true
+    || (booking as any).paymentVerified === false
+    || !booking.paymentId;
+  const paidOnline = (!isCash && !isExplicitlyUnpaid) ? (booking.total || 0) : 0;
   const defaultAmt = isEntryOnly
     ? String(booking.total || 0)            // record entry-fee collected; wallet stays ₹0
     : String(booking.total || paidOnline || 0);
@@ -1125,7 +1128,7 @@ function CheckInPaymentModal({
       // design entries (guest list, ₹0-priced tiers, prepaid-online) are exempt.
       const _expectedDue = Math.max(0, Math.round(Number(booking.total) || 0));
       const _collectedNow = isEntryOnly ? amt : walletAmt;
-      const _isComp = _expectedDue > 0 && paidOnline === 0 && _collectedNow === 0 && !booking._isGuestList;
+      const _isComp = _expectedDue > 0 && paidOnline === 0 && _collectedNow === 0;
       if (_isComp) {
         const ok = await requireDoorManagerPin(
           `Comp / free entry for ${booking.name || "guest"} — they were expected to pay ₹${_expectedDue.toLocaleString("en-IN")}.`,
@@ -1458,8 +1461,37 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
   // wallet stub + WhatsApp fired. Same rule as describeBooking().
   const isGuestList = !!booking._isGuestList ||
     String((booking as any).entryType || "").toLowerCase().startsWith("guestlist");
-  const paidOnline = isGuestList ? 0 : (isCash ? 0 : (booking.total || 0));
-  const payAtVenue = isCash ? (booking.total || 0) : 0;
+  const guestlistType = String((booking as any).type || (booking as any).entryType || "").toLowerCase();
+  const guestlistNight = String(
+    (booking as any).operationalNight
+    || (booking as any).eventDate
+    || eventDate
+    || eventDateById?.[booking.eventId || ""]
+    || booking.date
+    || "",
+  ).slice(0, 10);
+  const coupleGuestlistCoverDue = isGuestList
+    && isCoupleGuestlistCoverDue(guestlistType, guestlistNight);
+  const guestlistCoverAmount = Math.max(
+    0,
+    Number((booking as any).coverAmount || (coupleGuestlistCoverDue ? booking.total : 0) || 0),
+  );
+  const isExplicitlyUnpaid = (booking as any).payAtVenue === true
+    || (booking as any).paymentVerified === false
+    || !booking.paymentId;
+  const paidOnline = isGuestList || isCash || isExplicitlyUnpaid ? 0 : (booking.total || 0);
+  const payAtVenue = coupleGuestlistCoverDue
+    ? guestlistCoverAmount
+    : ((isCash || isExplicitlyUnpaid) ? (booking.total || 0) : 0);
+  const paymentBooking = coupleGuestlistCoverDue
+    ? {
+        ...booking,
+        total: guestlistCoverAmount,
+        payAtVenue: true,
+        paymentVerified: false,
+        coverAmount: guestlistCoverAmount,
+      } as HodBooking
+    : booking;
 
   // 🔴 2026-05-21 (Khushi) — Check-in now opens CheckInPaymentModal instead
   // of running silently. Door girl picks amount + payment method, then
@@ -1489,6 +1521,15 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
 
   const handleLadiesFreeEntry = async () => {
     if (freeBusy) return;
+    const freshCoupleCoverDue = isGuestList && isCoupleGuestlistCoverDue(
+      guestlistType,
+      guestlistNight,
+    );
+    if (freshCoupleCoverDue) {
+      setShowFreeConfirm(false);
+      openCheckInModal();
+      return;
+    }
     setFreeBusy(true);
     try {
       // 🆕 2026-06-18 v3.315 (Khushi) — source-aware FREE ENTRY. A scanned
@@ -1549,6 +1590,13 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
   const openCheckInModal = () => {
     if (done) {
       toast({ title: `Already checked in: ${booking.name || "Guest"}`, description: "No action taken.", duration: 3000 });
+      return;
+    }
+    if (coupleGuestlistCoverDue && guestlistCoverAmount <= 0) {
+      showAppAlert(
+        "This couple arrived after 9 PM, but the live event cover amount is missing. Do not use FREE ENTRY. Add them through BUY COVERS with the live couple amount.",
+        "COUPLE COVER REQUIRED"
+      );
       return;
     }
     // 🆕 2026-05-27 v3.73 (Khushi LIVE-NIGHT) — scanner table-assigned gate.
@@ -1743,6 +1791,9 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
             }
             return { txt: `✓ COVER ACTIVATED · ₹${coverActivated.toLocaleString("en-IN")}`, color: "#fff", bg: "#23A094", bd: "#000" };
           }
+          if (coupleGuestlistCoverDue) {
+            return { txt: `💵 COUPLE COVER DUE · ₹${guestlistCoverAmount.toLocaleString("en-IN")}`, color: "#000", bg: "#FFD700", bd: "#000" };
+          }
           if (isGuestList) {
             return { txt: "🎁 GUEST LIST · FREE ENTRY", color: "#3D3D3D", bg: "#fff", bd: "#000" };
           }
@@ -1852,7 +1903,7 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
         // primary CTA to FREE ENTRY (matches the guestlist v3.99 pattern).
         // Everything else (Stag/Couple BUY COVERS, entry-only, tables, etc.)
         // keeps the existing CHECK IN GUEST → payment modal flow.
-        (isLadiesFreeCovers || isGuestList) ? (
+        (isLadiesFreeCovers || (isGuestList && !coupleGuestlistCoverDue)) ? (
           <button onClick={() => setShowFreeConfirm(true)} disabled={freeBusy}
             style={{ width: "100%", padding: 16, borderRadius: 8, background: "#23A094", border: "2px solid #000", color: "#fff", fontSize: 16, fontWeight: 900, cursor: "pointer", letterSpacing: .4, fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif", boxShadow: "none" }}>
             {freeBusy ? "ACTIVATING…" : "🎁 FREE ENTRY"}
@@ -1860,14 +1911,14 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
         ) : (
           <button onClick={openCheckInModal}
             style={{ width: "100%", padding: 16, borderRadius: 8, background: "#23A094", border: "2px solid #000", color: "#fff", fontSize: 16, fontWeight: 900, cursor: "pointer", letterSpacing: .4, fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif", boxShadow: "none" }}>
-            ✅ CHECK IN GUEST
+            {coupleGuestlistCoverDue ? "💵 COLLECT COUPLE COVER" : "✅ CHECK IN GUEST"}
           </button>
         )
       )}
 
       {showCheckInModal && (
         <CheckInPaymentModal
-          booking={booking}
+          booking={paymentBooking}
           isEntryOnly={isEntryOnly}
           source={ciSource}
           sourceKey={ciKey}
@@ -3321,6 +3372,23 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
     // CHECK-IN path → open modal (amount + payment method)
     if (!wasCheckedIn) {
       if (busyId === g.id) return;
+      const eventNight = String(
+        (g as any).operationalNight
+        || (g as any).eventDate
+        || eventDateById?.[g.eventId || ""]
+        || eventDate
+        || (g.joinedAt || g.entryTime || "").slice(0, 10),
+      ).slice(0, 10);
+      if (
+        isCoupleGuestlistCoverDue((g as any).entryType || g.type, eventNight)
+        && Number((g as any).coverAmount || 0) <= 0
+      ) {
+        showAppAlert(
+          "This couple arrived after 9 PM, but the live event cover amount is missing. Do not use FREE ENTRY. Add them through BUY COVERS with the live couple amount.",
+          "COUPLE COVER REQUIRED"
+        );
+        return;
+      }
       setCheckInTarget(g);
       return;
     }
@@ -3391,6 +3459,12 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
       eventId: b.eventId,
       eventTitle: b.eventTitle,
       type: ((b as any).entryType === "guestlist_female" ? "ladies" : "couple") as any,
+      entryType: (b as any).entryType,
+      operationalNight: (b as any).operationalNight || b.date,
+      eventDate: b.date,
+      coverAmount: Number((b as any).coverAmount || 0),
+      freeBeforeHourIST: (b as any).freeBeforeHourIST,
+      coverRequiredAfterHourIST: (b as any).coverRequiredAfterHourIST,
       joinedAt: (b as any).bookedAt,
       checkedIn: !!b.checkedIn,
       _source: "booking",
@@ -3422,21 +3496,51 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
   // Find the underlying guestlist entry for the open detail modal so we can
   // wire the per-row free-entry / cover / WA flows through the modal.
   const detailGuest = detail ? todayGuests.find((g) => g.id === detail.id) || null : null;
+  const eventNightForGuest = (g: HodGuestlistEntry): string => String(
+    (g as any).operationalNight
+    || (g as any).eventDate
+    || eventDateById?.[g.eventId || ""]
+    || eventDate
+    || (g.joinedAt || g.entryTime || "").slice(0, 10),
+  ).slice(0, 10);
+  const coupleCoverDueForGuest = (g: HodGuestlistEntry): boolean =>
+    isCoupleGuestlistCoverDue((g as any).entryType || g.type, eventNightForGuest(g));
+  const coverAmountForGuest = (g: HodGuestlistEntry): number =>
+    Math.max(0, Number((g as any).coverAmount || 0));
+  const openGuestCheckIn = (g: HodGuestlistEntry) => {
+    if (coupleCoverDueForGuest(g) && coverAmountForGuest(g) <= 0) {
+      showAppAlert(
+        "This couple arrived after 9 PM, but the live event cover amount is missing. Do not use FREE ENTRY. Add them through BUY COVERS with the live couple amount.",
+        "COUPLE COVER REQUIRED"
+      );
+      return;
+    }
+    setCheckInTarget(g);
+  };
   // Adapt guest to HodBooking-shape so the shared row + detail modal can render it.
-  const adapt = (g: HodGuestlistEntry): HodBooking => ({
-    id: g.id,
-    ref: (g as any).ref || g.id,
-    name: g.name,
-    phone: g.phone,
-    eventId: g.eventId,
-    eventTitle: g.eventTitle,
-    type: g.type as any,
-    total: 0,
-    checkedIn: !!g.checkedIn,
-    _isGuestList: true,
-    _glDocId: (g as any)._bookingDocId || g.id,
-    date: (g.joinedAt || g.entryTime || "").slice(0, 10),
-  } as any);
+  const adapt = (g: HodGuestlistEntry): HodBooking => {
+    const coverDue = coupleCoverDueForGuest(g);
+    const coverAmount = coverAmountForGuest(g);
+    return ({
+      id: g.id,
+      ref: (g as any).ref || g.id,
+      name: g.name,
+      phone: g.phone,
+      eventId: g.eventId,
+      eventTitle: g.eventTitle,
+      type: g.type as any,
+      entryType: (g as any).entryType || `guestlist_${String(g.type || "").toLowerCase()}`,
+      total: coverDue ? coverAmount : 0,
+      checkedIn: !!g.checkedIn,
+      _isGuestList: true,
+      _glDocId: (g as any)._bookingDocId || g.id,
+      date: eventNightForGuest(g),
+      operationalNight: eventNightForGuest(g),
+      coverAmount,
+      payAtVenue: coverDue,
+      paymentVerified: coverDue ? false : undefined,
+    } as any);
+  };
 
   // 🆕 2026-05-27 v3.99 (Khushi) — in-app confirm overlay for FREE ENTRY
   // (replaces the v3.98 window.confirm which rendered as an alien grey
@@ -3446,6 +3550,11 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
 
   const handleFreeEntry = async (g: HodGuestlistEntry) => {
     if (busyId === g.id) return;
+    if (coupleCoverDueForGuest(g)) {
+      setConfirmFreeEntry(null);
+      openGuestCheckIn(g);
+      return;
+    }
     setBusyId(g.id);
     try {
       const _source: "booking" | "guestlist" = (g as any)._source === "booking" ? "booking" : "guestlist";
@@ -3493,8 +3602,12 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
         // Top-ups/redemptions stay tracked in Reports; write-path UNCHANGED.
         const coverActivated = Math.max(0, Number(cov?.coverActivated || 0) - Number(cov?.topUpTotal || 0));
         const guestEventDate = eventDate || eventDateById?.[detailGuest.eventId || ""] || "";
+        const coupleCoverDue = coupleCoverDueForGuest(detailGuest);
+        const dueCoverAmount = coverAmountForGuest(detailGuest);
         const paymentLabel = coverActivated > 0
           ? { txt: `✓ COVER ACTIVATED · ₹${coverActivated.toLocaleString("en-IN")}`, color: "#23A094", bg: "#fff", bd: "#000" }
+          : coupleCoverDue
+            ? { txt: dueCoverAmount > 0 ? `💵 COUPLE COVER DUE · ₹${dueCoverAmount.toLocaleString("en-IN")}` : "⚠️ COUPLE COVER DUE · AMOUNT MISSING", color: "#000", bg: "#FFD700", bd: "#000" }
           : { txt: "🎁 GUEST LIST · FREE ENTRY", color: "#3D3D3D", bg: "#fff", bd: "#000" };
         const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
           <div style={{ display: "grid", gridTemplateColumns: "115px 1fr", gap: 10, padding: "10px 0", borderBottom: "2px solid #000", alignItems: "center" }}>
@@ -3591,9 +3704,9 @@ function GuestlistTab({ agentName, query, eventId, eventDate, onCover, onShowQr,
               // (rendered below). v3.98 used window.confirm; v3.99 swaps to
               // the v3.24-style in-app overlay so the floor tablet stays in
               // the HOD UI (no alien browser popup).
-              <button onClick={() => setConfirmFreeEntry(detailGuest)} disabled={busyId === detailGuest.id}
+              <button onClick={() => coupleCoverDue ? openGuestCheckIn(detailGuest) : setConfirmFreeEntry(detailGuest)} disabled={busyId === detailGuest.id}
                 style={{ width: "100%", padding: 16, borderRadius: 6, background: "#23A094", border: "2px solid #000", color: "#fff", fontSize: 16, fontWeight: 900, cursor: "pointer", marginBottom: 10, letterSpacing: .4, fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif", boxShadow: "none" }}>
-                {busyId === detailGuest.id ? "ACTIVATING…" : "🎁 FREE ENTRY"}
+                {busyId === detailGuest.id ? "ACTIVATING…" : coupleCoverDue ? "💵 COLLECT COUPLE COVER" : "🎁 FREE ENTRY"}
               </button>
             )}
 

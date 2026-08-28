@@ -36,6 +36,7 @@ import {
 // before the Firestore txn, retries until confirmed, idempotent via printId.
 import { mintPrintId, journalBillRecord, clearJournaledBill, flushBillJournal, startBillJournalFlusher, subscribeBillJournal } from "@/lib/bill-journal";
 import { startPosBillJournalFlusher } from "@/lib/pos-bill-journal";
+import { physicalFloorLabel } from "@/lib/itemwise-floor";
 // 🔄 2026-05-25 (Khushi) — WaiterCallBanner removed from BarMode. Bartender
 // should ONLY see food-ready KDS popups (already wired below), NOT
 // floor-customer "Call Waiter" pings — those are for captains only.
@@ -1265,7 +1266,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
     // match the original round bill (mixed-SC nights stay correct).
     const amts = computeCumulativeBreakdownFromRounds([lastRound] as any, barDiscPct, scOn);
     const finalAmount = amts.total;
-    const floor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
+    const floor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId) || getTabletFloor();
     const tokenForPrint = getNextToken();
     setLastToken(tokenForPrint);
     setBillBusy(true);
@@ -1293,7 +1294,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
     try {
       const ok = await printBill({
         tableId: cv.tableId || cv.ref || "WALLET",
-        floorLabel: cv.floorLabel || "Wallet",
+        floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: floor }) || "Unknown",
         customerName: cv.name,
         staff: staffName,
         items: allItems.map((i) => ({ n: i.n, p: i.p, qty: i.qty, t: i.t, alc: i.alc })),
@@ -1476,6 +1477,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
       // 🆕 2026-05-26 — pairing token. SAME token rides the matching Bill
       // chit below (alsoBill path) so cashier/runner can pair at a glance.
       const tokenForActivate = getNextToken();
+      const servingFloor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId) || getTabletFloor();
       setLastToken(tokenForActivate);
       printKOT({
         tableId: cv.tableId || cv.ref || "", floorLabel: cv.floorLabel || "",
@@ -1496,7 +1498,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
           reservationId: "",
           tableId: cv.tableId || cv.ref || "BAR",
           tableLabel: cv.tableId ? cv.tableId : "BAR",
-          floorLabel: cv.floorLabel || "BAR",
+          floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: servingFloor }) || "Unknown",
           customerName: cv.name || "",
           bookingRef: cv.ref || "",
           staff: staffName,
@@ -1521,7 +1523,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
           // round bills per wallet (legacy nights keep the latest-non-dup rule).
           const paperAmts = computePrintAmounts(allItems);
           const finalB = paperAmts.total;
-          const floorB: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
+          const floorB: TabletFloor | null = servingFloor;
           // 2026-05-15 (Khushi UX) — CASH & CARRY. Combined PRINT KOT+BILL
           // ALWAYS includes the round we just activated → by definition a
           // fresh round bill, never a duplicate of the prior one.
@@ -1611,7 +1613,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
             : (isWalkinCover ? (pendingWalkInTendersRef.current || undefined) : undefined);
           const okB = await printBill({
             tableId: cv.tableId || cv.ref || "WALLET",
-            floorLabel: cv.floorLabel || "Wallet",
+            floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: floorB }) || "Unknown",
             customerName: cv.name,
             staff: staffName,
             // 🆕 2026-07-16 — ROUND-ONLY: doc items/amounts = this round only
@@ -3217,7 +3219,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
         const billable = (cv.tabRounds || []).filter((r) => r && (r.status === "activated" || r.status === "served"));
         const refundAmt = billable.reduce((s, r) => s + Number(r.roundTotal || 0), 0);
         // Floor for void slip routing — same logic as handleThermalBill.
-        const voidFloor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId);
+        const voidFloor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId) || getTabletFloor();
         return (
           <VoidWalletBillModal
             tableId={cv.tableId || cv.ref || ""}
@@ -3235,7 +3237,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
               // 2. Loud BILL VOIDED slip to the floor's bill printer.
               await printBillVoid({
                 tableId: cv.tableId || cv.ref || "WALLET",
-                floorLabel: cv.floorLabel || "Wallet",
+                floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: voidFloor }) || "Unknown",
                 customerName: cv.name,
                 staff: staffName,
                 billTotal: result.refundedAmount,
@@ -3250,7 +3252,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
                 const valueLost = Number(rd.roundTotal || 0);
                 printKOTVoid({
                   tableId: cv.tableId || cv.ref || "WALLET",
-                  floorLabel: cv.floorLabel || "Wallet",
+                  floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: voidFloor }) || "Unknown",
                   customerName: cv.name || "",
                   staff: staffName,
                   roundNum: Number((rd as { roundNum?: number }).roundNum || 0),
@@ -3291,14 +3293,14 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
             if (result.voidedItems.length > 0) {
               printKOTVoid({
                 tableId: cv.tableId || cv.ref || "WALLET",
-                floorLabel: cv.floorLabel || "Wallet",
+                floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: tableFloorForIdOrNull(cv.tableId) || getTabletFloor() }) || "Unknown",
                 customerName: cv.name || "",
                 staff: staffName,
                 roundNum: Number(voidRoundTarget.roundNum || 0),
                 voidedItems: result.voidedItems,
                 valueLost: Number(voidRoundTarget.roundTotal || 0),
                 reason,
-                tabletFloor: tableFloorForIdOrNull(cv.tableId),
+                tabletFloor: tableFloorForIdOrNull(cv.tableId) || getTabletFloor(),
               }).catch(() => {});
             }
             setVoidRoundTarget(null);

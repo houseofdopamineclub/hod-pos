@@ -37,7 +37,7 @@ import { BarReportsModal } from "./BarMode";
 // from the SAME engine as the accountant-tested GST report (AuditPage CSV):
 // noon→noon club nights, reprint-dedup, NC exclusion, HODENT Prepaid cap.
 import { fetchGstRange, fetchGstRangeCached, nightSettledAtMs, GST_NIGHT_SCHEMA, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
-import { doorFloorForTable } from "@/lib/door-tables";
+import { resolveItemwiseBillFloor } from "@/lib/itemwise-floor";
 
 // ── Gumroad theme tokens (match LiveReports / AdminPage) ──
 const C = { ink: "#000", grey: "#6B6B6B", bg: "#F4F4F0", card: "#fff", accent: "#23A094", pink: "#FF90E8" };
@@ -733,7 +733,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         const dateStr = dOk ? `${String(dt.getDate()).padStart(2, "0")}/${String(dt.getMonth() + 1).padStart(2, "0")}/${dt.getFullYear()}` : "";
         const hh = dOk ? dt.getHours() : 0;
         const timeStr = dOk ? `${String(hh % 12 || 12).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")} ${hh >= 12 ? "PM" : "AM"}` : "";
-        const floor = b.floorLabel || doorFloorForTable(b.tableId)?.label || "";
+        const floor = resolveItemwiseBillFloor(b, g.kots);
         lines.forEach((l, i) => {
           // key by name AND class so the same name stamped differently over time
           // (old untagged rows, menu edits) can never leak into the wrong category
