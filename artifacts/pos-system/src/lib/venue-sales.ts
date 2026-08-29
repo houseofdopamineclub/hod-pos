@@ -195,6 +195,7 @@ export interface VenueSales {
   // fully-settled bills only, comp + NC excluded). Display-only, so the
   // dashboard can show "report view" numbers next to the accrual tiles.
   settledOrders: number;   // settled bill count (report Order Count)
+  settledGuests: number;   // guests on those same settled report tickets
   settledBase: number;     // Σ basePrice   (report "Gross"/Base Price, pre-discount)
   settledDiscount: number; // Σ discount    (in-house pre-tax + aggregator post-tax)
   settledNet: number;      // Σ netSales    (base − discount)
@@ -283,7 +284,7 @@ const zeroSales = (night: string): VenueSales => ({
   tableNet: 0, tableGross: 0, barNet: 0, barGross: 0,
   openNet: 0, openGross: 0, openOrders: 0,
   compNet: 0, compGross: 0, ncBillDueNet: 0,
-  settledOrders: 0, settledBase: 0, settledDiscount: 0, settledNet: 0, settledTotal: 0,
+  settledOrders: 0, settledGuests: 0, settledBase: 0, settledDiscount: 0, settledNet: 0, settledTotal: 0,
   settledSC: 0, settledTax: 0, settledFood: 0, settledDrink: 0,
   serviceCharge: 0, tax: 0,
   discount: 0, inhouseDiscount: 0, aggregatorDiscount: 0,
@@ -824,8 +825,10 @@ function sumSales(nights: VenueSales[]): VenueSales {
     t.barNet += n.barNet; t.barGross += n.barGross;
     t.openNet += n.openNet; t.openGross += n.openGross; t.openOrders += n.openOrders;
     t.compNet += n.compNet; t.compGross += n.compGross; t.ncBillDueNet += n.ncBillDueNet;
-    t.settledOrders += n.settledOrders; t.settledBase += n.settledBase;
+    t.settledOrders += n.settledOrders; t.settledGuests += n.settledGuests; t.settledBase += n.settledBase;
     t.settledDiscount += n.settledDiscount; t.settledNet += n.settledNet; t.settledTotal += n.settledTotal;
+    t.settledSC += n.settledSC; t.settledTax += n.settledTax;
+    t.settledFood += n.settledFood; t.settledDrink += n.settledDrink;
     t.serviceCharge += n.serviceCharge; t.tax += n.tax;
     t.discount += n.discount; t.inhouseDiscount += n.inhouseDiscount; t.aggregatorDiscount += n.aggregatorDiscount;
     t.foodSales += n.foodSales; t.drinkSales += n.drinkSales;
@@ -906,6 +909,7 @@ export function aggregateVenueSales(raw: VenueRaw, foodNames?: Set<string>): Ven
     const p = tk.night ? byTicketNight.get(tk.night) : undefined;
     if (!p) continue; // no matching night row (shouldn't happen — fail-open skip)
     p.settledOrders += 1;
+    p.settledGuests += num(tk.guests);
     p.settledBase += tk.basePrice;
     p.settledDiscount += tk.discount;
     p.settledNet += tk.netSales;
@@ -1651,7 +1655,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 15; // 15 = 🆕 CASH & CARRY v2 — roundBill wallet entries SUMMED per wallet (legacy latest-non-dup kept) (2026-07-16); 14 = 🆕 status:"voided" tables skipped like cancelled — no more phantom RUNNING orders (2026-07-16); 13 = aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
+export const SUMMARY_SCHEMA = 16; // 16 = private owner projection includes strict per-platform aggregator aggregates; 15 = 🆕 CASH & CARRY v2 — roundBill wallet entries SUMMED per wallet (legacy latest-non-dup kept) (2026-07-16); 14 = 🆕 status:"voided" tables skipped like cancelled — no more phantom RUNNING orders (2026-07-16); 13 = aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
 const SUMMARY_COL = "daily_summaries";
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1750,8 +1754,10 @@ function summaryFromDoc(night: string, data: Record<string, unknown>): VenueSale
     barNet: n("barNet"), barGross: n("barGross"),
     openNet: n("openNet"), openGross: n("openGross"), openOrders: n("openOrders"),
     compNet: n("compNet"), compGross: n("compGross"), ncBillDueNet: n("ncBillDueNet"),
-    settledOrders: n("settledOrders"), settledBase: n("settledBase"),
+    settledOrders: n("settledOrders"), settledGuests: n("settledGuests"), settledBase: n("settledBase"),
     settledDiscount: n("settledDiscount"), settledNet: n("settledNet"), settledTotal: n("settledTotal"),
+    settledSC: n("settledSC"), settledTax: n("settledTax"),
+    settledFood: n("settledFood"), settledDrink: n("settledDrink"),
     serviceCharge: n("serviceCharge"), tax: n("tax"),
     discount: n("discount"), inhouseDiscount: n("inhouseDiscount"), aggregatorDiscount: n("aggregatorDiscount"),
     foodSales: n("foodSales"), drinkSales: n("drinkSales"),

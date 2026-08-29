@@ -7,8 +7,9 @@ export type OwnerSalesVenueSummary = {
   netSales: number; grossSales: number; tableNet: number; tableGross: number;
   barNet: number; barGross: number; openNet: number; openGross: number;
   openOrders: number; compNet: number; compGross: number; ncBillDueNet: number;
-  settledOrders: number; settledBase: number; settledDiscount: number;
-  settledNet: number; settledTotal: number; serviceCharge: number; tax: number;
+  settledOrders: number; settledGuests: number; settledBase: number; settledDiscount: number;
+  settledNet: number; settledTotal: number; settledSC: number; settledTax: number;
+  settledFood: number; settledDrink: number; serviceCharge: number; tax: number;
   discount: number; inhouseDiscount: number; aggregatorDiscount: number;
   foodSales: number; drinkSales: number; orders: number; guests: number;
   entryCollected: number; coverChargesAtDoor: number; recharges: number;
@@ -17,6 +18,7 @@ export type OwnerSalesVenueSummary = {
   ncOwner: number; ncLadies: number; ncBillDueBilled: number;
   ncBillDueOutstanding: number;
   pay: Record<"wallet" | "cash" | "card" | "upi" | "online" | "aggregator" | "comp" | "other", number>;
+  aggByPlatform: Record<"zomato" | "swiggy" | "eazydiner" | "other", { gross: number; disc: number; net: number }>;
 };
 
 export type OwnerSalesGstSummary = {
@@ -24,6 +26,7 @@ export type OwnerSalesGstSummary = {
   taxable: number; exempt: number; roundOff: number; total: number;
   invoiceCount: number; food: number; drink: number;
   byMode: Record<string, number>;
+  dept: Record<"FOOD" | "LIQUOR" | "NAB" | "SMOKE" | "Others", { qty: number; base: number; net: number }>;
 };
 
 export type OwnerSalesNight = {

@@ -1,7 +1,8 @@
 import { collection, documentId, getDocsFromServer, query, where } from "firebase/firestore";
 import { db } from "./firebase";
 import { HOD_MENU_ITEMS } from "./hod-menu";
-import { GST_NIGHT_SCHEMA, fetchGstRangeCached, nightSettledAtMs } from "./gst-engine";
+import { isHodItemTobacco } from "./firestore-hod";
+import { GST_NIGHT_SCHEMA, fetchGstRangeCached, nightSettledAtMs, type GstDepartmentKey } from "./gst-engine";
 import { SUMMARY_SCHEMA, getVenueSalesCached, venueNightSettledAtMs } from "./venue-sales";
 import { getOperationalNightStr } from "./utils-pos";
 
@@ -9,7 +10,16 @@ const HISTORY_DAYS = 62;
 const CHUNK_DAYS = 14;
 const norm = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
 const foodNames = new Set(HOD_MENU_ITEMS.filter((item) => item.group === "food").map((item) => norm(item.name)));
+const menuInfo = new Map(HOD_MENU_ITEMS.map((item) => [norm(item.name), { group: item.group, isAlcohol: item.isAlcohol }]));
 const isFood = (item: { n: string; t?: string }) => item.t ? item.t === "food" : foodNames.has(norm(item.n || ""));
+const classifyDepartment = (item: { n: string; t?: string; alc?: boolean }): GstDepartmentKey => {
+  const name = item.n || "";
+  const menu = menuInfo.get(norm(name));
+  if (item.t === "food" || (item.t == null && (menu?.group === "food" || foodNames.has(norm(name))))) return "FOOD";
+  if (isHodItemTobacco({ n: name })) return "SMOKE";
+  if (item.alc === false || (item.alc == null && menu && !menu.isAlcohol)) return "NAB";
+  return "LIQUOR";
+};
 
 function shiftNight(night: string, delta: number): string {
   const date = new Date(`${night}T00:00:00Z`);
@@ -46,7 +56,7 @@ export async function publishOwnerSalesRange(start: string, end: string): Promis
   const today = getOperationalNightStr();
   await Promise.all([
     getVenueSalesCached(start, end, today, foodNames),
-    fetchGstRangeCached(start, end, isFood, { publishShared: true }),
+    fetchGstRangeCached(start, end, isFood, { publishShared: true, classifyDepartment }),
   ]);
 }
 

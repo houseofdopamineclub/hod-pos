@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bar, BarChart, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from "recharts";
 import { getOperationalNightStr } from "@/lib/utils-pos";
 import {
   fetchPrivateOwnerSales,
@@ -9,6 +12,11 @@ import {
 
 const C = { ink: "#000", grey: "#676767", bg: "#F4F4F0", card: "#fff", accent: "#23A094", pink: "#FF90E8" };
 const SHADOW = "2px 2px 0 #000";
+const PAYMENT_COLORS: Record<string, string> = {
+  Cash: "#23A094", Card: "#2563EB", UPI: "#7C3AED", Prepaid: "#F59E0B",
+  Swiggy: "#F97316", Zomato: "#EF4444", EazyDiner: "#4C1D95",
+  Magicpin: "#EC4899", "Bill Due": "#6B7280", "Other / unallocated": "#9CA3AF",
+};
 type Preset = "today" | "yesterday" | "week" | "month" | "lastmonth" | "custom";
 type View = "venue" | "report";
 
@@ -63,6 +71,34 @@ function Section({ title, rows }: { title: string; rows: Array<[string, string, 
   );
 }
 
+function FourColumnTable({ title, headers, rows, total }: {
+  title: string;
+  headers: [string, string, string, string];
+  rows: Array<[string, string, string, string]>;
+  total?: [string, string, string, string];
+}) {
+  return (
+    <div style={{ background: C.card, border: "2px solid #000", borderRadius: 13, overflowX: "auto", boxShadow: SHADOW }}>
+      <div style={{ padding: "10px 13px", background: C.bg, borderBottom: "2px solid #000", fontSize: 11.5, fontWeight: 950, letterSpacing: 0.7, textTransform: "uppercase" }}>{title}</div>
+      <div style={{ minWidth: 610 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1.35fr repeat(3, 1fr)", gap: 8, padding: "9px 13px", fontSize: 10.5, fontWeight: 950, color: C.grey, textTransform: "uppercase" }}>
+          {headers.map((header, index) => <span key={header} style={{ textAlign: index ? "right" : "left" }}>{header}</span>)}
+        </div>
+        {rows.map((row) => (
+          <div key={row[0]} style={{ display: "grid", gridTemplateColumns: "1.35fr repeat(3, 1fr)", gap: 8, padding: "9px 13px", borderTop: "1px solid #E5E5E0", fontSize: 12.5, fontWeight: 750 }}>
+            {row.map((value, index) => <span key={`${row[0]}-${index}`} style={{ textAlign: index ? "right" : "left" }}>{value}</span>)}
+          </div>
+        ))}
+        {total ? (
+          <div style={{ display: "grid", gridTemplateColumns: "1.35fr repeat(3, 1fr)", gap: 8, padding: "10px 13px", borderTop: "2px solid #000", fontSize: 12.5, fontWeight: 950 }}>
+            {total.map((value, index) => <span key={`total-${index}`} style={{ textAlign: index ? "right" : "left" }}>{value}</span>)}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function effectiveTotals(nights: OwnerSalesNight[]) {
   return nights.reduce((total, row) => {
     const hasInvoices = row.gst.invoiceCount > 0;
@@ -71,10 +107,10 @@ function effectiveTotals(nights: OwnerSalesNight[]) {
     total.net += hasInvoices ? row.gst.subtotal - row.gst.discount : row.venue.settledNet;
     total.gross += hasInvoices ? row.gst.total : row.venue.settledTotal;
     total.orders += hasInvoices ? row.gst.invoiceCount : row.venue.settledOrders;
-    total.sc += hasInvoices ? row.gst.sc : row.venue.serviceCharge;
-    total.tax += hasInvoices ? row.gst.cgst + row.gst.sgst : row.venue.tax;
-    total.food += hasInvoices ? row.gst.food : row.venue.settledBase ? row.venue.foodSales : 0;
-    total.drink += hasInvoices ? row.gst.drink : row.venue.settledBase ? row.venue.drinkSales : 0;
+    total.sc += hasInvoices ? row.gst.sc : row.venue.settledSC;
+    total.tax += hasInvoices ? row.gst.cgst + row.gst.sgst : row.venue.settledTax;
+    total.food += hasInvoices ? row.gst.food : row.venue.settledFood;
+    total.drink += hasInvoices ? row.gst.drink : row.venue.settledDrink;
     return total;
   }, { base: 0, discount: 0, net: 0, gross: 0, orders: 0, sc: 0, tax: 0, food: 0, drink: 0 });
 }
@@ -161,7 +197,24 @@ export default function OwnerSalesPage() {
   const venue = data?.totals.venue;
   const gst = data?.totals.gst;
   const missingCount = (data?.missingNights.length || 0) + (data?.rebuildingNights.length || 0);
-  const payRows = gst ? Object.entries(gst.byMode).filter(([, amount]) => Math.abs(amount) >= 0.5) : [];
+  const payRows = gst ? Object.entries(gst.byMode).filter(([label, amount]) => label !== "Other / unallocated" && Math.abs(amount) >= 0.5) : [];
+  const payAllocated = payRows.reduce((sum, [, amount]) => sum + amount, 0);
+  const payOther = gst ? gst.total - payAllocated : 0;
+  const chartPayments = [...payRows.map(([name, value]) => ({ name, value })), ...(Math.abs(payOther) >= 0.5 ? [{ name: "Other / unallocated", value: payOther }] : [])];
+  const dailyChart = (data?.nights || []).map((night) => {
+    const totals = effectiveTotals([night]);
+    return { night: night.night.slice(5), Net: Math.round(totals.net), Gross: Math.round(totals.gross) };
+  });
+  const aggregateRows = venue ? ([
+    ["zomato", "Zomato"], ["swiggy", "Swiggy"], ["eazydiner", "EazyDiner"], ["other", "Other"],
+  ] as const).map(([key, label]) => ({ key, label, ...(venue.aggByPlatform?.[key] || { gross: 0, disc: 0, net: 0 }) }))
+    .filter((row) => Math.abs(row.gross) >= 0.5 || Math.abs(row.net) >= 0.5 || Math.abs(row.disc) >= 0.5) : [];
+  const departmentOrder = ["FOOD", "LIQUOR", "NAB", "SMOKE", "Others"] as const;
+  const departmentRows = gst ? departmentOrder.map((key) => ({ key, ...(gst.dept?.[key] || { qty: 0, base: 0, net: 0 }) }))
+    .filter((row) => Math.abs(row.qty) >= 0.005 || Math.abs(row.base) >= 0.005 || Math.abs(row.net) >= 0.005) : [];
+  const departmentTotal = departmentRows.reduce((sum, row) => ({
+    qty: sum.qty + row.qty, base: sum.base + row.base, net: sum.net + row.net,
+  }), { qty: 0, base: 0, net: 0 });
 
   return (
     <main style={{ minHeight: "100vh", background: C.bg, padding: "16px 14px 40px", fontFamily: "Inter, ui-sans-serif, system-ui", color: C.ink }}>
@@ -234,15 +287,68 @@ export default function OwnerSalesPage() {
               <Tile label="GST" value={inr(effective.tax)} />
               <Tile label="Food Sales" value={inr(effective.food)} />
               <Tile label="Drink Sales" value={inr(effective.drink)} />
+              <Tile label="NC Comp Given" value={inr(venue.ncComp + venue.ncDiscount + venue.ncWaived)} sub={`Comp ${inr(venue.ncComp)} · Waived ${inr(venue.ncWaived)} · Disc ${inr(venue.ncDiscount)}`} accent="#B45309" />
+              <Tile label="NC Due" value={inr(venue.ncDue)} sub="chargeable above ₹1000" />
+              <Tile label="Total Earnings" value={inr(Math.round(effective.net) + Math.round(venue.entryCollected) + Math.round(venue.notRedeemed))}
+                sub={`Net ${inr(effective.net)} + Paid Entry ${inr(venue.entryCollected)} + Not Redeemed ${inr(venue.notRedeemed)}`} accent={C.accent} />
             </div>
-            <div style={{ background: C.card, border: "2px solid #000", borderRadius: 12, overflowX: "auto" }}>
+            <div style={{ display: "grid", gridTemplateColumns: dailyChart.length > 1 ? "minmax(280px, 1fr) minmax(360px, 1.35fr)" : "minmax(280px, 1fr)", gap: 14, marginBottom: 16 }}>
+              <div style={{ background: C.card, border: "2px solid #000", borderRadius: 13, padding: 14, boxShadow: SHADOW }}>
+                <div style={{ fontSize: 12, fontWeight: 950, letterSpacing: 0.6, textTransform: "uppercase" }}>Payment Methods</div>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: C.grey, marginTop: 2 }}>Per-invoice payment split matching the GST report.</div>
+                {chartPayments.length ? (
+                  <ResponsiveContainer width="100%" height={250}>
+                    <PieChart>
+                      <Pie data={chartPayments} dataKey="value" nameKey="name" innerRadius={52} outerRadius={88} paddingAngle={2} stroke="#000" strokeWidth={1.5}>
+                        {chartPayments.map((row) => <Cell key={row.name} fill={PAYMENT_COLORS[row.name] || "#9CA3AF"} />)}
+                      </Pie>
+                      <Tooltip formatter={(value: number) => inr(value)} />
+                      <Legend wrapperStyle={{ fontSize: 11, fontWeight: 750 }} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                ) : <div style={{ padding: 28, textAlign: "center", color: C.grey, fontWeight: 750 }}>No settled payments in this range.</div>}
+                {chartPayments.map((row) => (
+                  <div key={row.name} style={{ display: "flex", justifyContent: "space-between", padding: "7px 2px", borderTop: "1px solid #E5E5E0", fontSize: 12.5, fontWeight: 800 }}>
+                    <span><i style={{ display: "inline-block", width: 10, height: 10, border: "1px solid #000", background: PAYMENT_COLORS[row.name] || "#9CA3AF", marginRight: 7 }} />{row.name}</span>
+                    <span>{inr(row.value)}</span>
+                  </div>
+                ))}
+                <div style={{ display: "flex", justifyContent: "space-between", padding: "9px 2px", borderTop: "2px solid #000", fontSize: 12.5, fontWeight: 950 }}>
+                  <span>Total = Gross Sales</span><span style={{ color: C.accent }}>{inr(gst.total)}</span>
+                </div>
+                {venue.openOrders > 0 ? <div style={{ marginTop: 9, padding: 8, border: "2px solid #000", borderRadius: 8, background: "#FFF4D6", fontSize: 11.5, fontWeight: 800 }}>{inr(venue.openGross)} on {venue.openOrders} running tables is not included yet.</div> : null}
+              </div>
+              {dailyChart.length > 1 ? (
+                <div style={{ background: C.card, border: "2px solid #000", borderRadius: 13, padding: 14, boxShadow: SHADOW }}>
+                  <div style={{ fontSize: 12, fontWeight: 950, letterSpacing: 0.6, textTransform: "uppercase" }}>Daily Sales</div>
+                  <ResponsiveContainer width="100%" height={310}>
+                    <BarChart data={dailyChart}>
+                      <XAxis dataKey="night" tick={{ fontSize: 10 }} />
+                      <YAxis tick={{ fontSize: 10 }} tickFormatter={(value: number) => `₹${Math.round(value / 1000)}k`} />
+                      <Tooltip formatter={(value: number) => inr(value)} />
+                      <Legend wrapperStyle={{ fontSize: 11, fontWeight: 750 }} />
+                      <Bar dataKey="Net" fill={C.accent} stroke="#000" strokeWidth={1} />
+                      <Bar dataKey="Gross" fill={C.pink} stroke="#000" strokeWidth={1} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : null}
+            </div>
+            {aggregateRows.length ? (
+              <div style={{ marginBottom: 16 }}>
+                <FourColumnTable title="Aggregator Payments" headers={["Platform", "Gross (printed)", "Discount", "Net (received)"]}
+                  rows={aggregateRows.map((row) => [row.label, inr(row.gross), inr(row.disc), inr(row.net)])}
+                  total={["Total", inr(aggregateRows.reduce((sum, row) => sum + row.gross, 0)), inr(venue.aggregatorDiscount), inr(venue.pay.aggregator)]} />
+              </div>
+            ) : null}
+            <div style={{ background: C.card, border: "2px solid #000", borderRadius: 12, overflowX: "auto", boxShadow: SHADOW }}>
               <table data-testid="table-private-sales-daily" style={{ width: "100%", borderCollapse: "collapse", minWidth: 720, fontSize: 12.5 }}>
-                <thead><tr style={{ background: C.bg }}>{["Night", "Net", "Gross", "Orders", "Guests", "Recharges", "Redeemed", "Status"].map((head) => <th key={head} style={{ padding: 10, textAlign: head === "Night" ? "left" : "right" }}>{head}</th>)}</tr></thead>
+                <thead><tr style={{ background: C.bg }}>{["Night", "Net", "Gross", "Orders", "Guests", "SC", "Tax", "Discount", "Recharges", "Not Redeemed", "Status"].map((head) => <th key={head} style={{ padding: 10, textAlign: head === "Night" ? "left" : "right", whiteSpace: "nowrap" }}>{head}</th>)}</tr></thead>
                 <tbody>{data.nights.map((night) => {
                   const e = effectiveTotals([night]);
                   return <tr key={night.night} style={{ borderTop: "1px solid #ddd" }}>
                     <td style={{ padding: 10, fontWeight: 900 }}>{night.night}</td>
-                    {[inr(e.net), inr(e.gross), String(e.orders), String(night.venue.guests), inr(night.venue.recharges), inr(night.venue.redeemed), night.provisional ? (night.stale ? "STALE" : "LIVE") : "VERIFIED"].map((value) => <td key={value} style={{ padding: 10, textAlign: "right", fontWeight: 750 }}>{value}</td>)}
+                    {[inr(e.net), inr(e.gross), String(e.orders), String(night.venue.guests), inr(e.sc), inr(e.tax), inr(e.discount), inr(night.venue.recharges), inr(night.venue.notRedeemed), night.provisional ? (night.stale ? "STALE" : "LIVE") : "VERIFIED"].map((value, index) => <td key={`${index}-${value}`} style={{ padding: 10, textAlign: "right", fontWeight: 750, whiteSpace: "nowrap" }}>{value}</td>)}
                   </tr>;
                 })}</tbody>
               </table>
@@ -255,7 +361,7 @@ export default function OwnerSalesPage() {
             <div style={{ display: "grid", gap: 14, alignContent: "start" }}>
               <Section title="Sales" rows={[
                 ["Order Count", String(gst.invoiceCount)],
-                ["Guest Count", String(Math.round(venue.guests))],
+                ["Guest Count", String(Math.round(venue.settledGuests))],
                 ["Base Price", money(gst.subtotal)],
                 ["Discount", money(gst.discount)],
                 ["Net Sales", money(gst.subtotal - gst.discount)],
@@ -263,23 +369,35 @@ export default function OwnerSalesPage() {
                 ["Tax", money(gst.cgst + gst.sgst)],
                 ["Round Off", money(gst.roundOff)],
                 ["Total", money(gst.total), true],
+                ["Tips", money(0)],
+                ["Average Per Cover", venue.settledGuests ? money(gst.total / venue.settledGuests) : "—"],
               ]} />
               <Section title="Taxes" rows={[
                 ["CGST - F&B", money(gst.cgst)],
                 ["SGST - F&B", money(gst.sgst)],
                 ["Total", money(gst.cgst + gst.sgst), true],
               ]} />
+              <Section title="Discount Summary" rows={[
+                ["Check Discount", money(0)],
+                ["Item Discount", money(0)],
+                ["Open Discount", money(gst.discount)],
+                ["Total", money(gst.discount), true],
+              ]} />
             </div>
             <div style={{ display: "grid", gap: 14, alignContent: "start" }}>
               <Section title="Payment Summary" rows={[
                 ...payRows.map(([label, value]) => [label, money(value)] as [string, string]),
+                ...(Math.abs(payOther) >= 0.5 ? [["Other / unallocated", money(payOther)] as [string, string]] : []),
                 ["Total", money(gst.total), true],
               ]} />
-              <Section title="Department Summary" rows={[
-                ["Food", money(gst.food)],
-                ["Drink", money(gst.drink)],
-                ["Total", money(gst.food + gst.drink), true],
+              <Section title="Service Summary" rows={[
+                ["Table · Orders", String(gst.invoiceCount)],
+                ["Table · Total", money(gst.total)],
+                ["Total", money(gst.total), true],
               ]} />
+              <FourColumnTable title="Department Summary" headers={["Label", "Quantity", "Base Price", "Net Sales"]}
+                rows={departmentRows.map((row) => [row.key, String(row.qty), money(row.base), money(row.net)])}
+                total={["Total", String(departmentTotal.qty), money(departmentTotal.base), money(departmentTotal.net)]} />
             </div>
           </div>
         ) : null}

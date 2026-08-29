@@ -649,7 +649,17 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       // classifier: stored t/alc tags first, menu-name lookup fallback, then
       // "drink" (billing default) — same rule as before, now applied per night.
       const g = await fetchGstRangeCached(b.s, b.e, (it) =>
-        it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim()));
+        it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim()), {
+        classifyDepartment: (it) => {
+          const name = it.n || "";
+          const norm = name.toLowerCase().replace(/\s+/g, " ").trim();
+          const menu = menuInfo.get(norm);
+          if (it.t === "food" || (it.t == null && (menu?.group === "food" || foodNames.has(norm)))) return "FOOD";
+          if (isHodItemTobacco({ n: name })) return "SMOKE";
+          if (it.alc === false || (it.alc == null && menu && !menu.isAlcohol)) return "NAB";
+          return "LIQUOR";
+        },
+      });
       if (seq !== reconSeq.current) return; // stale response for an old range — drop it
       setRecon({ sum: g.sum, invoiceCount: g.invoiceCount, food: g.food, drink: g.drink, perNight: g.perNight });
       setErr("");
@@ -2766,9 +2776,19 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
       // the accountant-tested invoice engine in the background.
       if (rangeSettled(e)) {
         const compact = await fetchGstRangeCached(s, e, (it) =>
-          it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim()));
+          it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim()), {
+          classifyDepartment: (it) => {
+            const name = it.n || "";
+            const norm = name.toLowerCase().replace(/\s+/g, " ").trim();
+            const menu = menuInfo.get(norm);
+            if (it.t === "food" || (it.t == null && (menu?.group === "food" || foodNames.has(norm)))) return "FOOD";
+            if (isHodItemTobacco({ n: name })) return "SMOKE";
+            if (it.alc === false || (it.alc == null && menu && !menu.isAlcohol)) return "NAB";
+            return "LIQUOR";
+          },
+        });
         if (seq !== seqRef.current) return;
-        setRep({ sum: compact.sum, orders: compact.invoiceCount, guests: null, dept: {} });
+        setRep({ sum: compact.sum, orders: compact.invoiceCount, guests: null, dept: compact.dept });
         setLoadedRange(s === e ? s : `${s} → ${e}`);
       }
       const g = await fetchGstRange(s, e);
