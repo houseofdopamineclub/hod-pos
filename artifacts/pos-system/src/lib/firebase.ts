@@ -2,8 +2,7 @@ import { initializeApp, getApps } from "firebase/app";
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
 } from "firebase/firestore";
 import { getAuth, signInAnonymously, onAuthStateChanged, signOut } from "firebase/auth";
 import { getStorage } from "firebase/storage";
@@ -60,34 +59,27 @@ if (isFirstInit) {
 // contain undefined fields (e.g. optional KOT item fields like notes/modifiers).
 // Without this, printKOT() fails with code "invalid-argument".
 //
-// `persistentLocalCache` enables IndexedDB-backed offline persistence:
-//   - every Firestore doc the tablet has ever read is cached locally
-//   - WiFi drop → tablet keeps showing covers/wallets/menu, writes queue locally
-//   - WiFi back → queued writes auto-sync, no data loss
-//   - `persistentMultipleTabManager` lets POS run in multiple tabs without conflict
-// Wrapped in try/catch because some browsers (Safari private mode, very old Android
-// WebView) reject IndexedDB — we fall back to in-memory cache so POS still loads.
+// 🛡 2026-08-29 — POS-wide Firestore INTERNAL b815 containment.
+// Firestore 12.12's persistent IndexedDB target cache can enter an invalid
+// getTargetData state. Once that happens, unrelated queries (Reviews, Menu Log,
+// Door Covers, reports) all throw the same INTERNAL assertion and the global
+// error boundary reloads forever. This is a local SDK cache failure, not missing
+// server data or a rules failure.
+//
+// The POS therefore uses memory-only Firestore caching permanently. Existing
+// corrupt IndexedDB state is never opened, so a normal deployment + reload
+// recovers every tablet without asking staff to clear browser storage. Critical
+// POS writes already use the app's explicit idempotent journals; financial
+// reports use server-authoritative reads.
 function initDb() {
   if (!isFirstInit) return getFirestore(app);
-  try {
-    return initializeFirestore(app, {
-      ignoreUndefinedProperties: true,
-      // 🆕 2026-06-04 v3.220 — venue WiFi / Android WebViews frequently block the
-      // streaming (WebChannel) transport, leaving realtime listeners stalled
-      // ~30s ("hung in between"). Auto-detect and fall back to long-polling so
-      // covers/wallets/KOTs keep flowing on flaky venue networks.
-      // 🔁 2026-06-25 — REVERTED a v3.394 experiment that FORCED long-polling:
-      // it made the preview WORSE (~30s). Auto-detect is the better default here.
-      experimentalAutoDetectLongPolling: true,
-      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-    });
-  } catch (e) {
-    console.warn("[firebase] persistent cache unavailable, falling back to memory-only", e);
-    return initializeFirestore(app, {
-      ignoreUndefinedProperties: true,
-      experimentalAutoDetectLongPolling: true,
-    });
-  }
+  return initializeFirestore(app, {
+    ignoreUndefinedProperties: true,
+    // Venue WiFi / Android WebViews can block WebChannel; auto-detect keeps the
+    // existing long-poll fallback without involving persistent browser storage.
+    experimentalAutoDetectLongPolling: true,
+    localCache: memoryLocalCache(),
+  });
 }
 export const db = initDb();
 export const auth = getAuth(app);
