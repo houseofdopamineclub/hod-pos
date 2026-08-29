@@ -6,6 +6,8 @@ import {
 } from "firebase/firestore";
 import { checkManagerPin } from "@/lib/manager-pin";
 import { centeredTextPrompt, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
+import { useStaff } from "@/lib/staff-context";
+import { BotInstructionsAdmin } from "@/components/BotInstructionsAdmin";
 
 async function requireManagerPin(reason: string): Promise<boolean> {
   const pin = await centeredTextPrompt("MANAGER PIN REQUIRED", `🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`, { brutalist: true });
@@ -131,6 +133,8 @@ const inpStyle: React.CSSProperties = {
 };
 
 export default function KnowledgeBaseAdmin() {
+  const { hasRole } = useStaff();
+  const isAdmin = hasRole("admin");
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -234,6 +238,8 @@ export default function KnowledgeBaseAdmin() {
           }}>➕ ADD KNOWLEDGE</button>
         )}
       </div>
+
+      {isAdmin && <BotInstructionsAdmin />}
 
       {/* Search */}
       <input value={search} onChange={(e) => setSearch(e.target.value)}

@@ -165,8 +165,19 @@ async function businessEnquiriesPost(body: Record<string, unknown>): Promise<Rec
   const idToken = await user.getIdToken();
   const { status, json } = await post("/businessEnquiriesAdmin", body, idToken);
   if (!json?.ok) {
-    if (status === 403) throw new Error("Manager access required");
-    throw new Error("Could not update DM enquiries");
+    if (status === 403) {
+      throw new Error(String(body.action || "").startsWith("instructions_")
+        ? "Boss access required"
+        : "Manager access required");
+    }
+    const reason = typeof json?.reason === "string" ? json.reason : "";
+    if (reason === "instructions_too_long") throw new Error("Instructions exceed 12,000 characters");
+    if (reason === "instructions_unsafe") throw new Error("Instructions contain a blocked system or secret override");
+    if (reason === "instructions_invalid") throw new Error("Instructions contain unsupported characters");
+    if (reason === "instructions_version_not_found") throw new Error("That instruction version no longer exists");
+    throw new Error(String(body.action || "").startsWith("instructions_")
+      ? "Could not update Bot Instructions"
+      : "Could not update DM enquiries");
   }
   return json;
 }
@@ -196,4 +207,62 @@ export async function serverUpdateBusinessEnquiryNotes(
   staffNotes: string,
 ): Promise<void> {
   await businessEnquiriesPost({ action: "notes", id, staffNotes });
+}
+
+export interface BotInstructionActor {
+  staffId: string;
+  name: string;
+  role: string;
+}
+
+export interface BotInstructionState {
+  draftText: string;
+  publishedText: string | null;
+  draftVersion: number;
+  publishedVersion: number | null;
+  status: "draft" | "published";
+  contentHash: string;
+  updatedAt: string | null;
+  updatedBy: BotInstructionActor | null;
+  publishedAt: string | null;
+  publishedBy: BotInstructionActor | null;
+}
+
+export interface BotInstructionVersion {
+  id: string;
+  version: number;
+  text: string;
+  contentHash: string;
+  action: "publish" | "rollback";
+  sourceVersion: number | null;
+  createdAt: string | null;
+  createdBy: BotInstructionActor | null;
+}
+
+export async function serverGetBotInstructions(): Promise<BotInstructionState> {
+  const json = await businessEnquiriesPost({ action: "instructions_get" });
+  return json.data as unknown as BotInstructionState;
+}
+
+export async function serverSaveBotInstructionsDraft(text: string): Promise<BotInstructionState> {
+  const json = await businessEnquiriesPost({ action: "instructions_save_draft", text });
+  return json.data as unknown as BotInstructionState;
+}
+
+export async function serverPublishBotInstructions(): Promise<{ data: BotInstructionState; unchanged: boolean }> {
+  const json = await businessEnquiriesPost({ action: "instructions_publish" });
+  return {
+    data: json.data as unknown as BotInstructionState,
+    unchanged: json.unchanged === true,
+  };
+}
+
+export async function serverListBotInstructionVersions(pageSize = 20): Promise<BotInstructionVersion[]> {
+  const json = await businessEnquiriesPost({ action: "instructions_history", pageSize });
+  return Array.isArray(json.data) ? json.data as unknown as BotInstructionVersion[] : [];
+}
+
+export async function serverRollbackBotInstructions(version: number): Promise<BotInstructionState> {
+  const json = await businessEnquiriesPost({ action: "instructions_rollback", version });
+  return json.data as unknown as BotInstructionState;
 }
