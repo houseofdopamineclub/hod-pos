@@ -218,6 +218,7 @@ export default function DmEnquiriesPage() {
                     <td className="px-3 py-2">
                       <div className="font-black text-base">{r.artistName || r.instagramUsername || "—"}</div>
                       {r.followerCount ? <div className="text-xs font-bold text-gray-500">{r.followerCount.toLocaleString("en-IN")} followers</div> : null}
+                      {r.phone ? <div className="text-xs font-black text-gray-700">📱 {r.phone}</div> : null}
                     </td>
                     <td className="px-3 py-2 font-bold">
                       {r.collaborationType === "barter" ? "Barter" : 
@@ -281,6 +282,12 @@ export default function DmEnquiriesPage() {
                                 <div className="text-xs font-black text-gray-500 uppercase mb-1">Media Link</div>
                                 <div className="text-sm font-bold truncate">
                                   {r.mediaLink ? <a href={r.mediaLink} target="_blank" rel="noreferrer" className="underline text-blue-600">Link</a> : "—"}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-xs font-black text-gray-500 uppercase mb-1">Phone Number</div>
+                                <div className="text-sm font-black">
+                                  {r.phone ? <a href={`tel:${r.phone}`} className="underline">{r.phone}</a> : "—"}
                                 </div>
                               </div>
                             </div>
