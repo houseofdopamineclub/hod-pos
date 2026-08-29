@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { centeredConfirm } from "@/lib/centered-ui";
 import { serverChangeOwnerSalesLink, serverGetOwnerSalesLink } from "@/lib/owner-sales-private";
+import { prepareOwnerSalesHistory, refreshCurrentOwnerSales } from "@/lib/owner-sales-backfill";
 
 const SHADOW = "3px 3px 0 #000";
 
@@ -14,6 +15,9 @@ export default function OwnerSalesLinkCard() {
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyMessage, setHistoryMessage] = useState("Checking owner history…");
+  const [historyError, setHistoryError] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -21,6 +25,38 @@ export default function OwnerSalesLinkCard() {
       .then((result) => { if (alive) setActive(result.active); })
       .catch(() => { if (alive) { setActive(false); setMessage("Could not check the private link."); } });
     return () => { alive = false; };
+  }, []);
+
+  const prepareHistory = async () => {
+    setHistoryBusy(true);
+    setHistoryError(false);
+    try {
+      const result = await prepareOwnerSalesHistory((progress) => {
+        setHistoryMessage(`${progress.message} ${progress.completed}/${progress.total} nights`);
+      });
+      if (result.missing.length) {
+        setHistoryError(true);
+        setHistoryMessage(`${result.missing.length} nights could not be published. Check the Boss login and Firestore rules, then retry.`);
+      } else {
+        setHistoryMessage(`Owner history ready: ${result.total} nights published. Current sales refresh every 3 minutes while this page is open.`);
+      }
+    } catch {
+      setHistoryError(true);
+      setHistoryMessage("Owner history preparation failed. Check the connection and retry.");
+    } finally {
+      setHistoryBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    let alive = true;
+    void prepareHistory();
+    const id = window.setInterval(() => {
+      if (alive && !document.hidden) void refreshCurrentOwnerSales();
+    }, 180_000);
+    return () => { alive = false; window.clearInterval(id); };
+    // Run once when the authenticated owner-sales controls mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const change = async (action: "create" | "rotate" | "revoke") => {
@@ -120,6 +156,22 @@ export default function OwnerSalesLinkCard() {
           For security, the existing token cannot be displayed again. Rotate the link to get a new copyable URL.
         </div>
       ) : null}
+      <div
+        data-testid="status-owner-sales-history"
+        style={{ marginTop: 14, padding: 11, border: "2px solid #000", borderRadius: 9, background: historyError ? "#FFD6D6" : historyBusy ? "#FFF4D6" : "#B7F4C0", fontSize: 12, fontWeight: 800 }}
+      >
+        {historyMessage}
+        {(historyError || !historyBusy) ? (
+          <button
+            data-testid="button-prepare-owner-sales-history"
+            disabled={historyBusy}
+            onClick={() => { void prepareHistory(); }}
+            style={{ marginLeft: 10, padding: "6px 10px", border: "2px solid #000", borderRadius: 7, background: "#fff", fontWeight: 900, cursor: historyBusy ? "wait" : "pointer" }}
+          >
+            {historyError ? "RETRY" : "RECHECK"}
+          </button>
+        ) : null}
+      </div>
       {message ? <div data-testid="status-owner-sales-link-message" style={{ marginTop: 10, fontSize: 12, fontWeight: 800 }}>{message}</div> : null}
     </section>
   );

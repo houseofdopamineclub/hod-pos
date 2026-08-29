@@ -612,6 +612,7 @@ export interface GstRangeCachedResult {
  *  next time. THROWS on live-fetch failure (fail-closed, same as fetchGstRange). */
 export async function fetchGstRangeCached(
   fromYmd: string, toYmd: string, isFood: FoodClassifier,
+  options?: { publishShared?: boolean },
 ): Promise<GstRangeCachedResult> {
   const nights = ymdList(fromYmd, toYmd);
   if (nights.length === 0) throw new Error("Invalid date range");
@@ -651,6 +652,7 @@ export async function fetchGstRangeCached(
   // 2) Live compute for the contiguous span covering every uncached night.
   const missing = nights.filter((n) => !cached.has(n));
   const perNight: Record<string, GstNightSummary> = {};
+  const publishWrites: Promise<void>[] = [];
   for (const [night, n] of cached.entries()) perNight[night] = n;
   if (missing.length > 0) {
     const g = await fetchGstRange(missing[0], missing[missing.length - 1]);
@@ -681,13 +683,31 @@ export async function fetchGstRangeCached(
       // Publish one compact snapshot for the private owner viewer. Moving
       // nights are explicitly provisional and authenticated POS reads will
       // reject them through cacheTrusted; fully-settled nights become final.
-      setDoc(doc(db, GST_NIGHT_COL, night), {
+      publishWrites.push(setDoc(doc(db, GST_NIGHT_COL, night), {
         ...n,
         _schema: GST_NIGHT_SCHEMA,
         _at: serverTimestamp(),
         _provisional: !settled,
-      }).catch(() => { /* cache is an accelerator only */ });
+      }).then(() => undefined).catch(() => { /* cache is an accelerator only */ }));
     }
+    // Keep normal reports fail-open, while guaranteeing that an immediate
+    // owner-history verification cannot overtake these shared-cache writes.
+    await Promise.all(publishWrites);
+  }
+  // Owner-history repair must populate the shared collection even when this
+  // tablet served settled nights from localStorage. Without this explicit
+  // republish, a fully warm Boss tablet could leave the private viewer empty.
+  if (options?.publishShared) {
+    await Promise.all(nights.filter((night) => cached.has(night)).map((night) => {
+      const n = perNight[night];
+      const settled = closed(night) && Date.now() >= nightSettledAtMs(night);
+      return setDoc(doc(db, GST_NIGHT_COL, night), {
+        ...n,
+        _schema: GST_NIGHT_SCHEMA,
+        _at: serverTimestamp(),
+        _provisional: !settled,
+      });
+    }));
   }
 
   // 3) Aggregate the range totals from the per-night rows.

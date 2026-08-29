@@ -1667,7 +1667,7 @@ const SUMMARY_COL = "daily_summaries";
 // ─────────────────────────────────────────────────────────────────────────
 const VENUE_SETTLE_GRACE_MS = 24 * 3600 * 1000;
 /** Ms after which a night can never change again: noon IST next day + 24h. */
-function venueNightSettledAtMs(night: string): number {
+export function venueNightSettledAtMs(night: string): number {
   const [y, m, d] = night.split("-").map(Number);
   return Date.UTC(y || 0, (m || 1) - 1, (d || 1) + 1, 6, 30, 0) + VENUE_SETTLE_GRACE_MS;
 }
@@ -1906,6 +1906,7 @@ export async function getVenueSalesCached(
   const perNight: VenueSales[] = [];
   const closedMissing: string[] = [];
   const liveNights: string[] = [];
+  const publishWrites: Promise<void>[] = [];
   let fromCache = 0;
 
   for (const n of nights) {
@@ -1930,7 +1931,7 @@ export async function getVenueSalesCached(
       perNight.push(summ);
       computed++;
       if (Date.now() >= venueNightSettledAtMs(n)) writeLocalVenue(n, summ); // device cache — instant next time
-      void writeSummaryCache(n, summ, Date.now() < venueNightSettledAtMs(n)); // fire-and-forget, fail-open
+      publishWrites.push(writeSummaryCache(n, summ, Date.now() < venueNightSettledAtMs(n)));
     }
   }
 
@@ -1948,9 +1949,13 @@ export async function getVenueSalesCached(
       live++;
       // Compact current-night snapshot for the token-protected owner viewer.
       // It is never trusted by the authenticated historical cache path.
-      void writeSummaryCache(n, summ, true);
+      publishWrites.push(writeSummaryCache(n, summ, true));
     }
   }
+  // A normal report still fails open because writeSummaryCache swallows cache
+  // failures, but awaiting completion lets the owner-history repair verify the
+  // documents immediately instead of racing fire-and-forget writes.
+  await Promise.all(publishWrites);
 
   perNight.sort((a, b) => (a.night < b.night ? -1 : a.night > b.night ? 1 : 0));
   // Drop synthetic all-zero nights from the RETURNED rows so per-night output

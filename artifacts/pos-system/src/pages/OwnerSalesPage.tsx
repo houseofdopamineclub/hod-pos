@@ -17,6 +17,14 @@ const money = (n: number) => (n || 0).toLocaleString("en-IN", { minimumFractionD
 const parse = (night: string) => { const [y, m, d] = night.split("-").map(Number); return new Date(y, (m || 1) - 1, d || 1); };
 const fmt = (dt: Date) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
 const shiftDays = (night: string, delta: number) => { const dt = parse(night); dt.setDate(dt.getDate() + delta); return fmt(dt); };
+const purgeLegacyPrivateCache = () => {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key?.startsWith("hod.privateSales.")) localStorage.removeItem(key);
+    }
+  } catch { /* storage disabled */ }
+};
 
 function rangeForPreset(preset: Preset, today: string) {
   const dt = parse(today);
@@ -91,6 +99,7 @@ export default function OwnerSalesPage() {
   const mounted = useRef(true);
 
   useEffect(() => {
+    purgeLegacyPrivateCache();
     const robots = document.createElement("meta");
     robots.name = "robots"; robots.content = "noindex,nofollow,noarchive";
     const referrer = document.createElement("meta");
@@ -112,16 +121,6 @@ export default function OwnerSalesPage() {
     if (!/^[A-Za-z0-9_-]{43}$/.test(token)) { setError("This private link is missing or invalid."); return; }
     let s = start; let e = end;
     if (s > e) { const swap = s; s = e; e = swap; setStart(s); setEnd(e); }
-    const key = `hod.privateSales.${s}_${e}`;
-    let hadCached = false;
-    try {
-      const cached = localStorage.getItem(key);
-      if (cached) {
-        hadCached = true;
-        setData(JSON.parse(cached) as OwnerSalesSummaryResponse);
-        setCacheNote("Saved figures shown instantly—checking for updates…");
-      }
-    } catch { /* private mode/quota */ }
     setLoading(true); setError("");
     try {
       const result = await fetchPrivateOwnerSales(token, s, e);
@@ -130,22 +129,19 @@ export default function OwnerSalesPage() {
       setCacheNote(result.nights.some((night) => night.provisional)
         ? "Current figures are provisional and refresh every 3 minutes."
         : "Verified compact summaries.");
-      try { localStorage.setItem(key, JSON.stringify(result)); } catch { /* private mode/quota */ }
     } catch (cause) {
       if (!mounted.current) return;
+      // Fail closed on EVERY failed validation/refresh. Private summaries are
+      // deliberately never persisted, so an invalid/revoked/offline bearer
+      // cannot recover figures from a previous browser session.
+      setData(null);
+      setCacheNote("");
+      purgeLegacyPrivateCache();
       if (cause instanceof OwnerSalesApiError && cause.status === 401) {
-        setData(null);
-        setCacheNote("");
-        try {
-          for (let i = localStorage.length - 1; i >= 0; i--) {
-            const key = localStorage.key(i);
-            if (key?.startsWith("hod.privateSales.")) localStorage.removeItem(key);
-          }
-        } catch { /* private mode */ }
         setError("This private link has expired or been revoked.");
       }
       else if (cause instanceof OwnerSalesApiError && cause.status === 429) setError("Too many refreshes. Please wait one minute and try again.");
-      else setError((data || hadCached) ? "Could not refresh. The last saved figures remain visible." : "Could not load owner sales right now.");
+      else setError("Could not load owner sales right now.");
     } finally {
       if (mounted.current) setLoading(false);
     }

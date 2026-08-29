@@ -895,7 +895,14 @@ export default function AdminPage() {
         {tab === "reports"      && <Reports embedded />}
         {tab === "sales"        && (
           <>
-            {hasRole("admin") && <OwnerSalesLinkCard />}
+            {hasRole("admin") && (STAFF_AUTH_ENABLED ? <OwnerSalesLinkCard /> : (
+              <section
+                data-testid="status-owner-sales-link-unavailable"
+                style={{ background: "#FFF4D6", border: "2px solid #000", borderRadius: 14, padding: 16, marginBottom: 18, boxShadow: "3px 3px 0 #000", fontWeight: 800, fontSize: 12.5 }}
+              >
+                🔒 PRIVATE OWNER SALES LINK IS UNAVAILABLE IN THIS BUILD. Publish the production POS with verified staff authentication enabled (VITE_STAFF_AUTH=1).
+              </section>
+            ))}
             <SalesTab />
           </>
         )}
