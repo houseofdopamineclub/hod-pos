@@ -31,8 +31,8 @@ import CaptainMode from "@/pages/CaptainMode";
 import BarMode from "@/pages/BarMode";
 import DoorMode from "@/pages/DoorMode";
 import KitchenMode from "@/pages/KitchenMode";
-// 🆕 2026-08-02 (owner) — standalone read-only owners' sales viewer. NO staff
-// login: routed ABOVE the AuthGate catch-all, same as the mode pages.
+// Standalone read-only owners' sales viewer. No staff login; access is enforced
+// by a long revocable fragment token at the server summary boundary.
 import OwnerSalesPage from "@/pages/OwnerSalesPage";
 import NotFound from "@/pages/not-found";
 import { FEATURES, IS_PHASE_1_ONLY } from "@/lib/feature-flags";
@@ -94,7 +94,7 @@ function AppRoutes() {
       {FEATURES.barMode && <Route path="/bar" component={BarMode} />}
       {FEATURES.doorMode && <Route path="/door" component={DoorMode} />}
       {FEATURES.kitchenMode && <Route path="/kitchen" component={KitchenMode} />}
-      {/* 🆕 2026-08-02 — open, view-only owners' sales page (no staff PIN). */}
+      {/* Token-protected, view-only owner sales page (no staff PIN). */}
       <Route path="/venue-sales" component={OwnerSalesPage} />
       <Route><AuthGate /></Route>
     </Switch>

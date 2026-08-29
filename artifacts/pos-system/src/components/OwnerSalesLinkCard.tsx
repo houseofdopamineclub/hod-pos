@@ -1,0 +1,126 @@
+import { useEffect, useState } from "react";
+import { centeredConfirm } from "@/lib/centered-ui";
+import { serverChangeOwnerSalesLink, serverGetOwnerSalesLink } from "@/lib/owner-sales-private";
+
+const SHADOW = "3px 3px 0 #000";
+
+function sharedUrl(token: string): string {
+  const base = import.meta.env.BASE_URL.endsWith("/") ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
+  return `${window.location.origin}${base}venue-sales#${token}`;
+}
+
+export default function OwnerSalesLinkCard() {
+  const [active, setActive] = useState<boolean | null>(null);
+  const [link, setLink] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    serverGetOwnerSalesLink()
+      .then((result) => { if (alive) setActive(result.active); })
+      .catch(() => { if (alive) { setActive(false); setMessage("Could not check the private link."); } });
+    return () => { alive = false; };
+  }, []);
+
+  const change = async (action: "create" | "rotate" | "revoke") => {
+    if (action === "rotate" && !(await centeredConfirm(
+      "ROTATE PRIVATE SALES LINK",
+      "The old link will stop working immediately. Create a replacement?",
+      "ROTATE",
+      "CANCEL",
+      true,
+    ))) return;
+    if (action === "revoke" && !(await centeredConfirm(
+      "REVOKE PRIVATE SALES LINK",
+      "Anyone using the current link will lose access immediately.",
+      "REVOKE",
+      "CANCEL",
+      true,
+    ))) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await serverChangeOwnerSalesLink(action);
+      setActive(result.active);
+      if (result.token) {
+        const url = sharedUrl(result.token);
+        setLink(url);
+        setMessage("New private link created. Copy it now—the token is shown only once.");
+      } else {
+        setLink("");
+        setMessage("Private sales link revoked.");
+      }
+    } catch {
+      setMessage("Could not update the private link. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      setMessage("Private sales link copied.");
+    } catch {
+      setMessage("Copy failed. Select and copy the link below.");
+    }
+  };
+
+  return (
+    <section
+      data-testid="card-owner-sales-link"
+      style={{ background: "#fff", border: "2px solid #000", borderRadius: 14, padding: 16, marginBottom: 18, boxShadow: SHADOW }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 14, flexWrap: "wrap" }}>
+        <div>
+          <div style={{ fontSize: 15, fontWeight: 950, letterSpacing: 0.5 }}>🔐 PRIVATE OWNER SALES LINK</div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#5F5F5F", marginTop: 5, maxWidth: 760 }}>
+            No login required. View-only Venue Sales and Sales Report summaries—no guest, staff, phone, table, or invoice data.
+          </div>
+        </div>
+        <span
+          data-testid="status-owner-sales-link"
+          style={{ border: "2px solid #000", borderRadius: 999, padding: "5px 10px", fontSize: 11, fontWeight: 900, background: active ? "#B7F4C0" : "#FFD6D6" }}
+        >
+          {active == null ? "CHECKING…" : active ? "ACTIVE" : "OFF"}
+        </span>
+      </div>
+      <div style={{ display: "flex", gap: 9, flexWrap: "wrap", marginTop: 14 }}>
+        {!active ? (
+          <button data-testid="button-create-owner-sales-link" disabled={busy || active == null} onClick={() => { void change("create"); }}
+            style={{ padding: "10px 16px", border: "2px solid #000", borderRadius: 8, background: "#FF90E8", fontWeight: 900, cursor: busy ? "wait" : "pointer" }}>
+            CREATE PRIVATE LINK
+          </button>
+        ) : (
+          <>
+            <button data-testid="button-rotate-owner-sales-link" disabled={busy} onClick={() => { void change("rotate"); }}
+              style={{ padding: "10px 16px", border: "2px solid #000", borderRadius: 8, background: "#FF90E8", fontWeight: 900, cursor: busy ? "wait" : "pointer" }}>
+              ROTATE LINK
+            </button>
+            <button data-testid="button-revoke-owner-sales-link" disabled={busy} onClick={() => { void change("revoke"); }}
+              style={{ padding: "10px 16px", border: "2px solid #000", borderRadius: 8, background: "#fff", color: "#B3261E", fontWeight: 900, cursor: busy ? "wait" : "pointer" }}>
+              REVOKE
+            </button>
+          </>
+        )}
+        {link ? (
+          <button data-testid="button-copy-owner-sales-link" disabled={busy} onClick={() => { void copy(); }}
+            style={{ padding: "10px 16px", border: "2px solid #000", borderRadius: 8, background: "#23A094", color: "#fff", fontWeight: 900, cursor: "pointer" }}>
+            COPY LINK
+          </button>
+        ) : null}
+      </div>
+      {link ? (
+        <input data-testid="input-owner-sales-link" readOnly value={link} onFocus={(event) => event.currentTarget.select()}
+          style={{ width: "100%", boxSizing: "border-box", marginTop: 12, padding: "10px 12px", border: "2px solid #000", borderRadius: 8, fontSize: 12, background: "#F4F4F0" }} />
+      ) : active ? (
+        <div style={{ marginTop: 10, fontSize: 11.5, fontWeight: 700, color: "#6B6B6B" }}>
+          For security, the existing token cannot be displayed again. Rotate the link to get a new copyable URL.
+        </div>
+      ) : null}
+      {message ? <div data-testid="status-owner-sales-link-message" style={{ marginTop: 10, fontSize: 12, fontWeight: 800 }}>{message}</div> : null}
+    </section>
+  );
+}

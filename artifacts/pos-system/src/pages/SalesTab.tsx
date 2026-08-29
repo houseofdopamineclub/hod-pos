@@ -202,7 +202,13 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
     autoLoaded.current = true; // any load (auto, manual, or refresh) cancels the pending auto-load fallback
     let s = start, e = end;
     if (s > e) { const t = s; s = e; e = t; setStart(s); setEnd(e); }
-    setLoading(true); setErr(""); setRecon(null); // a new range invalidates the report-matched tile numbers
+    const sameRange = loadedBounds?.s === s && loadedBounds?.e === e;
+    let paintedNewRange = false;
+    setLoading(true); setErr("");
+    // A refresh of the SAME range keeps the verified tiles on screen while the
+    // compact summaries are checked. A genuinely different range must not mix
+    // its venue rows with the previous range's GST totals.
+    if (!sameRange) setRecon(null);
     try {
       // 🆕 2026-07-16 — start the GST-engine compute IN PARALLEL with the
       // venue engine (it only needs the date bounds). Before, it started only
@@ -214,6 +220,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       // (zero network), then let the real load below verify + replace them.
       const peek = peekVenueSalesLocal(s, e, today);
       if (peek) {
+        paintedNewRange = true;
         setResult(peek);
         setLoadedRange(s === e ? s : `${s} → ${e}`);
         setLoadedBounds({ s, e });
@@ -233,8 +240,13 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       setCacheNote(bits.length ? `Nights: ${bits.join(" · ")}. Past nights load almost free next time.` : "");
     } catch {
       setErr("Could not load sales. Please try again.");
-      setResult(null);
-      setCacheNote("");
+      // Never blank a previously rendered same-range dashboard because a
+      // background verification failed. For a new range, retain only a valid
+      // local-cache paint; otherwise clear the stale old-range result.
+      if (!sameRange && !paintedNewRange) {
+        setResult(null);
+        setCacheNote("");
+      }
     } finally {
       setLoading(false);
     }
@@ -244,19 +256,20 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
   // numbers instantly (no need to tap LOAD). Waits for the menu so the food/drink
   // split is right; a 1.2s fallback fires even if the menu never populates.
   useEffect(() => {
+    if (subTab !== "venue") return;
     if (autoLoaded.current) return;
     if (MENU_ITEMS.length === 0) return;
     autoLoaded.current = true;
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [MENU_ITEMS]);
+  }, [MENU_ITEMS, subTab]);
   useEffect(() => {
     const id = setTimeout(() => {
-      if (!autoLoaded.current) { autoLoaded.current = true; void load(); }
+      if (subTab === "venue" && !autoLoaded.current) { autoLoaded.current = true; void load(); }
     }, 1200);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [subTab]);
 
   // 🆕 2026-08-02 (owner) — ownerView live refresh: re-run the SAME load()
   // every 3 min, but only while the loaded range touches tonight (past ranges
@@ -642,7 +655,6 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       setErr("");
     } catch {
       if (seq === reconSeq.current) {
-        setRecon(null);
         setErr("⚠️ Couldn't load the GST-report numbers for the money tiles — DO NOT read these figures yet. Tap LOAD to retry.");
       }
     } finally {
@@ -2749,6 +2761,16 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
           return tickets.reduce((a, tk) => a + (Number(tk.guests) || 0), 0);
         } catch { return null; }
       })();
+      // Historical ranges first paint from compact per-night summaries in one
+      // bounded query. The detailed department rows continue verifying from
+      // the accountant-tested invoice engine in the background.
+      if (rangeSettled(e)) {
+        const compact = await fetchGstRangeCached(s, e, (it) =>
+          it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim()));
+        if (seq !== seqRef.current) return;
+        setRep({ sum: compact.sum, orders: compact.invoiceCount, guests: null, dept: {} });
+        setLoadedRange(s === e ? s : `${s} → ${e}`);
+      }
       const g = await fetchGstRange(s, e);
       if (seq !== seqRef.current) return;
       // DEPARTMENT SUMMARY — same per-line classification + proportional
@@ -2792,7 +2814,7 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
         writeRepCache(s, e, full); // save only the complete report (with guests)
       });
     } catch {
-      if (seq === seqRef.current) { setErr("Could not load the sales report. Please try again."); setRep(null); }
+      if (seq === seqRef.current) setErr("Could not finish verifying the sales report. The last displayed summary is still visible; tap LOAD to retry.");
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }

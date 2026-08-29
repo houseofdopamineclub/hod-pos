@@ -757,10 +757,32 @@ export async function fetchNcForRange(start: string, end: string): Promise<BillD
     let cur = parse(start); const last = parse(end); let guard = 0;
     while (cur <= last && guard++ < 400) { nights.push(fmt(cur)); cur.setDate(cur.getDate() + 1); }
     const byId = new Map<string, BillDueDoc>();
-    for (const n of nights) {
-      const rows = await fetchBillDueForNight(n);
-      for (const r of rows) if (r.id) byId.set(r.id, r);
+    if (nights.length === 0) return [];
+    const jobs: Promise<void>[] = [];
+    // Creation-night rows (legacy/comp/owner) fit one ordinary range query.
+    jobs.push((async () => {
+      const snap = await getDocs(query(
+        collection(db, COL),
+        where("operationalNight", ">=", nights[0]),
+        where("operationalNight", "<=", nights[nights.length - 1]),
+      ));
+      snap.forEach((d) => byId.set(d.id, { id: d.id, ...(d.data() as Omit<BillDueDoc, "id">) }));
+    })());
+    // Persistent bill-due tabs can be created outside the selected range but
+    // carry rounds/payments inside it. Chunk to Firestore's 30-value limit and
+    // run in parallel instead of awaiting one query per calendar day.
+    for (let i = 0; i < nights.length; i += 30) {
+      const chunk = nights.slice(i, i + 30);
+      for (const field of ["roundNights", "paymentNights"] as const) {
+        jobs.push((async () => {
+          try {
+            const snap = await getDocs(query(collection(db, COL), where(field, "array-contains-any", chunk)));
+            snap.forEach((d) => byId.set(d.id, { id: d.id, ...(d.data() as Omit<BillDueDoc, "id">) }));
+          } catch { /* legacy docs may not carry this field — creation query still wins */ }
+        })());
+      }
     }
+    await Promise.all(jobs);
     return Array.from(byId.values());
   } catch (e) {
     console.warn("[billDue.fetchForRange] failed", e);
@@ -799,16 +821,24 @@ async function _fetchBillDueByNightArray(
     const byId = new Map<string, BillDueDoc>();
     let a = parse(start); let b = parse(end);
     if (a > b) { const t = a; a = b; b = t; } // reversed dates → swap
+    const nights: string[] = [];
     let cur = a; const last = b; let guard = 0;
     while (cur <= last && guard++ < SETTLED_RANGE_MAX_DAYS) {
-      const night = fmt(cur);
-      const snap = await getDocs(query(collection(db, COL), where(field, "array-contains", night)));
-      snap.forEach((d) => {
-        const data = d.data() as Omit<BillDueDoc, "id">;
-        if (data.kind === "billdue" && keep(data)) byId.set(d.id, { id: d.id, ...data });
-      });
+      nights.push(fmt(cur));
       cur.setDate(cur.getDate() + 1);
     }
+    const jobs: Promise<void>[] = [];
+    for (let i = 0; i < nights.length; i += 30) {
+      const chunk = nights.slice(i, i + 30);
+      jobs.push((async () => {
+        const snap = await getDocs(query(collection(db, COL), where(field, "array-contains-any", chunk)));
+        snap.forEach((d) => {
+          const data = d.data() as Omit<BillDueDoc, "id">;
+          if (data.kind === "billdue" && keep(data)) byId.set(d.id, { id: d.id, ...data });
+        });
+      })());
+    }
+    await Promise.all(jobs);
     return Array.from(byId.values()).sort((x, y) =>
       String(y.clearedAt || y.lastRoundNight || "").localeCompare(String(x.clearedAt || x.lastRoundNight || "")));
   } catch (e) {

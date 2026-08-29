@@ -6,7 +6,7 @@
 // ⚠️ EVERY function here is a behaviour-identical extraction. AuditPage imports
 // these; changing any rule here changes the GST report the CA reconciles.
 // ─────────────────────────────────────────────────────────────────────────────
-import { collection, query, where, getDocs, getDocsFromServer, doc, getDoc, setDoc } from "firebase/firestore";
+import { collection, query, where, getDocs, getDocsFromServer, doc, documentId, serverTimestamp, setDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import {
   getBillKotPrintsByRange,
@@ -551,8 +551,16 @@ export const nightSettledAtMs = (night: string): number => {
   // window end = noon IST the NEXT day = 06:30 UTC, + 24h grace
   return Date.UTC(y, (m || 1) - 1, (d || 1) + 1, 6, 30, 0) + NIGHT_SETTLE_GRACE_MS;
 };
+const cacheTimestampMs = (value: unknown): number => {
+  if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+  if (typeof value === "string") return Date.parse(value);
+  if (value && typeof value === "object" && "toMillis" in value && typeof value.toMillis === "function") {
+    return value.toMillis();
+  }
+  return NaN;
+};
 const cacheTrusted = (night: string, data: Record<string, unknown>): boolean => {
-  const at = Date.parse(String(data._at || ""));
+  const at = cacheTimestampMs(data._at);
   return Number.isFinite(at) && at >= nightSettledAtMs(night);
 };
 
@@ -617,18 +625,28 @@ export async function fetchGstRangeCached(
     const n = readLocalNight(night);
     if (n) cached.set(night, n);
   }
-  // 1b) Firestore cache for the rest (parallel; any read error → miss).
-  //     Hits are copied into the device cache so the NEXT load skips even this.
-  await Promise.all(nights.filter((n) => closed(n) && !cached.has(n)).map(async (night) => {
+  // 1b) Firestore cache for the rest in ONE bounded range query. The old
+  // implementation issued one getDoc per night; on mobile a 30-day month paid
+  // 30 network round-trips before any missing-night rebuild could even begin.
+  // Hits are copied into the device cache so the NEXT load skips this query.
+  const remoteNeeded = nights.filter((n) => closed(n) && !cached.has(n));
+  if (remoteNeeded.length > 0) {
     try {
-      const snap = await getDoc(doc(db, GST_NIGHT_COL, night));
-      if (!snap.exists()) return;
-      const data = snap.data() as Record<string, unknown>;
-      if (!cacheTrusted(night, data)) return; // snapshot frozen before the night settled → recompute live
-      const n = parseCachedNight(data);
-      if (n) { cached.set(night, n); writeLocalNight(night, n); }
+      const snap = await getDocs(query(
+        collection(db, GST_NIGHT_COL),
+        where(documentId(), ">=", remoteNeeded[0]),
+        where(documentId(), "<=", remoteNeeded[remoteNeeded.length - 1]),
+      ));
+      for (const d of snap.docs) {
+        const night = d.id;
+        if (!remoteNeeded.includes(night)) continue;
+        const data = d.data() as Record<string, unknown>;
+        if (!cacheTrusted(night, data)) continue;
+        const parsed = parseCachedNight(data);
+        if (parsed) { cached.set(night, parsed); writeLocalNight(night, parsed); }
+      }
     } catch { /* miss → live compute below */ }
-  }));
+  }
 
   // 2) Live compute for the contiguous span covering every uncached night.
   const missing = nights.filter((n) => !cached.has(n));
@@ -652,16 +670,23 @@ export async function fetchGstRangeCached(
     for (const night of missing) {
       const n = live[night] || emptyNight(); // dead night → cached as zeros (scanned once, never again)
       perNight[night] = n;
-      if (closed(night) && Date.now() >= nightSettledAtMs(night)) {
+      const settled = closed(night) && Date.now() >= nightSettledAtMs(night);
+      if (settled) {
         // only snapshot a night once it has fully SETTLED (see cacheTrusted) —
         // an earlier snapshot would be rejected on read anyway and could hide
         // late-landing bills (journal flushes / heals) from the money tiles.
         writeLocalNight(night, n); // device cache — works even without the Firestore rule
         // Fire-and-forget shared cache write — a rules-denied write must never break the load.
-        setDoc(doc(db, GST_NIGHT_COL, night), {
-          ...n, _schema: GST_NIGHT_SCHEMA, _at: new Date().toISOString(),
-        }).catch(() => { /* cache is an accelerator only */ });
       }
+      // Publish one compact snapshot for the private owner viewer. Moving
+      // nights are explicitly provisional and authenticated POS reads will
+      // reject them through cacheTrusted; fully-settled nights become final.
+      setDoc(doc(db, GST_NIGHT_COL, night), {
+        ...n,
+        _schema: GST_NIGHT_SCHEMA,
+        _at: serverTimestamp(),
+        _provisional: !settled,
+      }).catch(() => { /* cache is an accelerator only */ });
     }
   }
 

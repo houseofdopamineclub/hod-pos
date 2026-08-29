@@ -40,6 +40,7 @@ import ReviewsPage from "./ReviewsPage";
 import DmEnquiriesPage from "./DmEnquiriesPage";
 import DoorCoversPage from "./DoorCoversPage";
 import BillReprintTab from "./BillReprintTab";
+import OwnerSalesLinkCard from "@/components/OwnerSalesLinkCard";
 
 // ROTATING Manager PIN (owner-settable in Boss → Staff, default 8888 —
 // lib/manager-pin.ts).
@@ -892,7 +893,12 @@ export default function AdminPage() {
       <div className="p-4">
         {tab === "monitor"      && <LiveMonitor />}
         {tab === "reports"      && <Reports embedded />}
-        {tab === "sales"        && <SalesTab />}
+        {tab === "sales"        && (
+          <>
+            {hasRole("admin") && <OwnerSalesLinkCard />}
+            <SalesTab />
+          </>
+        )}
         {tab === "detailed-sales" && <DetailedSalesTab />}
         {tab === "agents"       && <AgentsReport />}
         {tab === "audit"        && <AuditPage embedded />}

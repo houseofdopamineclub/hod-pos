@@ -31,7 +31,7 @@
 //      + NC-collected. Wallet/aggregator/comp are tracked on `pay` but are NOT
 //      shown in the 4-tender pie (they are not drawer tender).
 // ─────────────────────────────────────────────────────────────────────────
-import { collection, doc, getDocs, query, setDoc, where } from "firebase/firestore";
+import { collection, doc, getDocs, query, serverTimestamp, setDoc, where } from "firebase/firestore";
 import { db } from "./firebase";
 import {
   computeHodBreakdown,
@@ -1671,6 +1671,14 @@ function venueNightSettledAtMs(night: string): number {
   const [y, m, d] = night.split("-").map(Number);
   return Date.UTC(y || 0, (m || 1) - 1, (d || 1) + 1, 6, 30, 0) + VENUE_SETTLE_GRACE_MS;
 }
+function summaryTimestampMs(value: unknown): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+  if (typeof value === "string") return Date.parse(value);
+  if (value && typeof value === "object" && "toMillis" in value && typeof value.toMillis === "function") {
+    return value.toMillis();
+  }
+  return NaN;
+}
 const VENUE_LS_KEY = (night: string) => `hod.venueNight.${night}`;
 function readLocalVenue(night: string, requireSettled: boolean): VenueSales | null {
   try {
@@ -1809,7 +1817,7 @@ function aggByPlatformFromDoc(raw: unknown): AggByPlatform {
 }
 
 /** Read cached summaries for [start,end] whose schema matches. Fail-open → {}. */
-async function readSummaryCache(start: string, end: string): Promise<Map<string, VenueSales>> {
+async function readSummaryCache(start: string, end: string, today: string): Promise<Map<string, VenueSales>> {
   const m = new Map<string, VenueSales>();
   try {
     const q = query(
@@ -1822,6 +1830,13 @@ async function readSummaryCache(start: string, end: string): Promise<Map<string,
       const data = d.data() as Record<string, unknown>;
       if (num(data._schema) !== SUMMARY_SCHEMA) continue; // stale → treat as miss
       const night = typeof data.night === "string" ? data.night : d.id;
+      // A historical night is authoritative only when the snapshot itself was
+      // produced after noon-close + 24h grace. Earlier provisional snapshots
+      // exist solely so the private viewer can show recent figures.
+      if (night < today) {
+        const computedAt = summaryTimestampMs(data._computedAt);
+        if (computedAt < venueNightSettledAtMs(night)) continue;
+      }
       m.set(night, summaryFromDoc(night, data));
     }
   } catch {
@@ -1847,13 +1862,14 @@ export async function invalidateNightSummary(night: string): Promise<void> {
 }
 
 /** Write one night's summary (fire-and-forget, fail-open). */
-async function writeSummaryCache(night: string, s: VenueSales): Promise<void> {
+async function writeSummaryCache(night: string, s: VenueSales, provisional = false): Promise<void> {
   try {
     await setDoc(doc(db, SUMMARY_COL, night), {
       ...s,
       night,
       _schema: SUMMARY_SCHEMA,
-      _computedAt: Date.now(),
+      _computedAt: serverTimestamp(),
+      _provisional: provisional,
     });
   } catch {
     /* 🛟 rules not published yet / offline → silently skip, recompute next time */
@@ -1885,7 +1901,7 @@ export async function getVenueSalesCached(
   // (invalidateNightSummary → schema-0 doc → recompute), and this read is how
   // every device picks it up. LS entries are refreshed from the shared answer
   // below, so a corrected night self-heals on all tablets on the next load.
-  const cache = await readSummaryCache(s, e);
+  const cache = await readSummaryCache(s, e, today);
 
   const perNight: VenueSales[] = [];
   const closedMissing: string[] = [];
@@ -1914,7 +1930,7 @@ export async function getVenueSalesCached(
       perNight.push(summ);
       computed++;
       if (Date.now() >= venueNightSettledAtMs(n)) writeLocalVenue(n, summ); // device cache — instant next time
-      void writeSummaryCache(n, summ); // fire-and-forget, fail-open
+      void writeSummaryCache(n, summ, Date.now() < venueNightSettledAtMs(n)); // fire-and-forget, fail-open
     }
   }
 
@@ -1926,7 +1942,14 @@ export async function getVenueSalesCached(
     const raw = await fetchVenueRange(lo, hi);
     const agg = aggregateVenueSales(raw, foodNames);
     const byNight = new Map(agg.perNight.map((p) => [p.night, p]));
-    for (const n of liveNights) { perNight.push(byNight.get(n) || zeroSales(n)); live++; }
+    for (const n of liveNights) {
+      const summ = byNight.get(n) || zeroSales(n);
+      perNight.push(summ);
+      live++;
+      // Compact current-night snapshot for the token-protected owner viewer.
+      // It is never trusted by the authenticated historical cache path.
+      void writeSummaryCache(n, summ, true);
+    }
   }
 
   perNight.sort((a, b) => (a.night < b.night ? -1 : a.night > b.night ? 1 : 0));
