@@ -4768,6 +4768,7 @@ export async function getRecentKotPrints(maxRows = 200, rangeMs?: { startMs: num
 export interface RangePrintItem { n: string; p: number; qty: number; t?: string; alc?: boolean }
 export interface RangeBillRow {
   at: string; billNumber: string; tableId: string; floorLabel: string;
+  tabletFloor?: string;
   customerName: string; staff: string; paymentMethod: string; isDuplicate: boolean;
   gstin: string; items: RangePrintItem[];
   subtotal: number; discount: number; serviceCharge: number;
@@ -4801,6 +4802,7 @@ export interface RangeBillRow {
 }
 export interface RangeKotRow {
   at: string; tableId: string; customerName: string; staff: string;
+  tabletFloor?: string;
   roundNum: number; destinations: string[]; isDuplicate: boolean;
   roundTotal: number; items: RangePrintItem[];
   /** 🆕 2026-08-02 — PARTY (tableReservation doc id) stamped by printKOT. */
@@ -4866,6 +4868,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           origAt: at,
           billNumber: String(data.billNumber || ""), tableId: String(data.tableId || ""),
           floorLabel: data.floorLabel ? String(data.floorLabel) : "",
+          tabletFloor: data.tabletFloor ? String(data.tabletFloor) : undefined,
           customerName: data.customerName ? String(data.customerName) : "",
           staff: String(data.staff || ""),
           paymentMethod: data.paymentMethod ? String(data.paymentMethod) : "",
@@ -4903,6 +4906,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           isDuplicate: Boolean(data.isDuplicate), items,
           punchedBy: data.punchedBy ? String(data.punchedBy) : "",
           floorLabel: data.floorLabel ? String(data.floorLabel) : "",
+          tabletFloor: data.tabletFloor ? String(data.tabletFloor) : undefined,
         });
       }
     });

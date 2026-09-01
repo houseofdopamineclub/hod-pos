@@ -16,7 +16,13 @@ type HistoricalKot = FloorSource & {
   reservationId?: string;
 };
 
-const NON_PHYSICAL_FLOORS = new Set(["wallet", "bar"]);
+const NON_PHYSICAL_FLOORS = new Set([
+  "wallet",
+  "bar",
+  "unknown",
+  "unknown floor",
+  "unknown floor ?",
+]);
 
 const tabletFloorLabel = (floor?: string | null): string => {
   if (floor === "ground") return "Ground";

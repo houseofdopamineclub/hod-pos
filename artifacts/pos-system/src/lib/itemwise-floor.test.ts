@@ -19,6 +19,21 @@ test("future wallet bills can use the physical serving tablet floor", () => {
   assert.equal(physicalFloorLabel({ floorLabel: "BAR", tabletFloor: "first" }), "First / Dining");
 });
 
+test("walk-in bills recover from a saved Unknown label using the serving tablet", () => {
+  assert.equal(
+    resolveItemwiseBillFloor(
+      {
+        at: "2026-08-30T00:57:00.000Z",
+        floorLabel: "Unknown",
+        tableId: "WALKIN-2",
+        tabletFloor: "ground",
+      },
+      [],
+    ),
+    "Ground",
+  );
+});
+
 test("historical wallet bills recover floor from the same reservation KOT", () => {
   const floor = resolveItemwiseBillFloor(
     { at: "2026-08-27T15:40:00.000Z", floorLabel: "Wallet", tableId: "", reservationId: "cover-1" },
