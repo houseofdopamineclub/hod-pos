@@ -1237,8 +1237,10 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
   // We must NOT mistake that stub for a real activation. Real activation =
   // `coverActivated > 0`. If the stub is here we upsert the real cover OVER it.
   const existing = await getDoc(ref);
+  let existingWalletSecret = "";
   if (existing.exists()) {
     const ex = existing.data() as any;
+    existingWalletSecret = typeof ex?.walletSecret === "string" ? ex.walletSecret : "";
     const alreadyReal = (ex?.coverActivated || 0) > 0 || (ex?.coverBalance || 0) > 0;
     if (alreadyReal) throw new Error("Cover already activated for this booking");
   }
@@ -1322,7 +1324,7 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
     // (generated at purchase time by hodclub.in saveBooking). This keeps the
     // booking confirmation link valid after activation. Legacy bookings that
     // pre-date this change have no walletSecret — fall back to a fresh one.
-    walletSecret: (booking as any).walletSecret || generateWalletSecret(),
+    walletSecret: (booking as any).walletSecret || existingWalletSecret || generateWalletSecret(),
   };
   // 🆕 2026-07-03 (architect review) — REACTIVATION-AFTER-FORCE-VOID guard.
   // A force-voided cover (voided:true with coverUsed > 0) keeps its redeemed
@@ -5743,6 +5745,9 @@ export async function createWalkInTable(
     bookingRef: ref, bookedAt: now.toISOString(), source: aggregator,
     aggregator, aggregatorDiscount, tabRounds: [], tabTotal: 0,
     status: "confirmed", createdBy: captainName, isWalkIn: true,
+    // Keep one immutable token on both wallet-bearing records. The customer
+    // endpoint may resolve either record after cover activation/sync.
+    walletSecret,
     // 🆕 2026-07-20 — corporate group stamps (master only). tableIds lists the
     // FULL held set; groupRef self-links like Door's corporate master so any
     // future grouping logic treats Door + Captain corporate docs identically.
