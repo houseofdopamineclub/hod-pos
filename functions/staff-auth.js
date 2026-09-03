@@ -1,0 +1,646 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// HOD STAFF AUTH — server-side staff login (Path A)
+// Copy into: hod-tickets/cloud-functions/functions/staff-auth.js
+// Then add to index.js:  const { staffLogin, setStaffPin, migrateStaffPins } = require("./staff-auth");
+//                        exports.staffLogin = staffLogin;
+//                        exports.setStaffPin = setStaffPin;
+//                        exports.migrateStaffPins = migrateStaffPins;
+// Region: asia-south1
+// ═══════════════════════════════════════════════════════════════════════════
+
+const functionsV1 = require("firebase-functions");
+const admin = require("firebase-admin");
+const crypto = require("crypto");
+
+if (admin.apps.length === 0) admin.initializeApp();
+const db = admin.firestore();
+
+// ── Config ──────────────────────────────────────────────────────────────────
+const STAFF_PIN_SALT = process.env.STAFF_PIN_SALT || "";
+const STAFF_AUTH_BOOTSTRAP_TOKEN = process.env.STAFF_AUTH_BOOTSTRAP_TOKEN || "";
+const MAX_FAILS = 5;
+const LOCK_WINDOW_MS = 10 * 60 * 1000;
+const THROTTLE_COLLECTION = "staffAuthThrottle";
+const SECRETS_COLLECTION = "posStaffSecrets";
+const ROSTER_COLLECTION = "posStaff";
+const MANAGER_PIN_DOC = "managerPinConfig";
+const BOOTSTRAP_COLLECTION = "staffAuthBootstrap";
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+function hashPin(pin) {
+  return crypto.createHmac("sha256", STAFF_PIN_SALT).update(pin).digest("hex");
+}
+
+function sha256Hex(s) {
+  return crypto.createHash("sha256").update(s).digest("hex");
+}
+
+function safeEqual(a, b) {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function clientIp(req) {
+  const fwd = req.headers["x-forwarded-for"] || "";
+  const chain = String(fwd).split(",").map((v) => v.trim()).filter(Boolean);
+  // Prefer Express/Firebase's normalized peer address. If unavailable, use
+  // the proxy-appended end of XFF rather than attacker-controlled first input.
+  return String(req.ip || chain[chain.length - 1] || "unknown").trim().slice(0, 64);
+}
+
+async function throttleCheck(key) {
+  const snap = await db.collection(THROTTLE_COLLECTION).doc(key).get();
+  if (!snap.exists) return 0;
+  const d = snap.data();
+  const elapsed = Date.now() - (d.firstAt || 0);
+  if (elapsed > LOCK_WINDOW_MS) return 0;
+  if ((d.fails || 0) >= MAX_FAILS) return LOCK_WINDOW_MS - elapsed;
+  return 0;
+}
+
+async function throttleFail(key) {
+  const ref = db.collection(THROTTLE_COLLECTION).doc(key);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const now = Date.now();
+    if (!snap.exists) { tx.set(ref, { fails: 1, firstAt: now }); return; }
+    const d = snap.data();
+    if (now - (d.firstAt || 0) > LOCK_WINDOW_MS) tx.set(ref, { fails: 1, firstAt: now });
+    else tx.set(ref, { fails: (d.fails || 0) + 1, firstAt: d.firstAt }, { merge: true });
+  });
+}
+
+async function throttleClear(key) {
+  await db.collection(THROTTLE_COLLECTION).doc(key).delete().catch(() => {});
+}
+
+function publicProfile(id, d) {
+  return {
+    id,
+    name: d.name || id,
+    role: d.role || "hostess",
+    roles: Array.isArray(d.roles) ? d.roles : undefined,
+    active: d.active !== false,
+    canSettle: d.canSettle === true,
+    canRedeem: d.canRedeem === true || d.canWalletScan === true,
+    kdsAccess: typeof d.kdsAccess === "string" ? d.kdsAccess : undefined,
+    menuAccess: d.menuAccess === true,
+    eventsAccess: d.eventsAccess === true,
+    canSettleBillDue: d.canSettleBillDue === true,
+    phone: typeof d.phone === "string" ? d.phone : undefined,
+    authVersion: Number.isInteger(d.authVersion) ? Number(d.authVersion) : 0,
+  };
+}
+
+function rolesOf(p) {
+  return p.roles && p.roles.length > 0 ? p.roles : [p.role];
+}
+function isMgr(p) {
+  const r = rolesOf(p);
+  return r.includes("manager") || r.includes("admin");
+}
+function isBoss(p) {
+  return rolesOf(p).includes("admin");
+}
+
+async function verifyStaffPin(empId, pin) {
+  const secret = await db.collection(SECRETS_COLLECTION).doc(empId).get();
+  const stored = secret.exists ? (secret.data().pinHash) : undefined;
+  return typeof stored === "string"
+    && /^[0-9a-f]{64}$/.test(stored)
+    && safeEqual(stored, hashPin(pin));
+}
+
+async function verifyManagerByPinOnly(pin) {
+  try {
+    const cfg = await db.collection(ROSTER_COLLECTION).doc(MANAGER_PIN_DOC).get();
+    const h = cfg.exists ? cfg.data().pinHash : undefined;
+    if (typeof h === "string" && /^[0-9a-f]{64}$/.test(h) && safeEqual(h, sha256Hex(pin))) {
+      return { id: "MANAGER_PIN", name: "Manager (venue PIN)", role: "manager", active: true };
+    }
+  } catch { /* fall through */ }
+  const hashed = hashPin(pin);
+  const bySecret = await db.collection(SECRETS_COLLECTION).where("pinHash", "==", hashed).limit(5).get();
+  for (const s of bySecret.docs) {
+    const roster = await db.collection(ROSTER_COLLECTION).doc(s.id).get();
+    if (!roster.exists) continue;
+    const p = publicProfile(s.id, roster.data());
+    if (p.active && isMgr(p)) return p;
+  }
+  return null;
+}
+
+function setCors(res) {
+  res.set("Access-Control-Allow-Origin", "*");
+  res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.set("Cache-Control", "no-store");
+}
+
+async function callerClaims(req, allowLegacyVersion = false) {
+  const h = req.headers.authorization || "";
+  const m = h.match(/^Bearer (.+)$/);
+  if (!m) return null;
+  try {
+    const claims = await admin.auth().verifyIdToken(m[1]);
+    if (typeof claims.staffId !== "string" || claims.uid !== claims.staffId) return null;
+    const snap = await db.collection(ROSTER_COLLECTION).doc(claims.staffId).get();
+    if (!snap.exists) return null;
+    const data = snap.data();
+    if (data.active === false) return null;
+    const rosterVersion = Number.isInteger(data.authVersion) ? Number(data.authVersion) : null;
+    const tokenVersion = Number.isInteger(claims.authVersion) ? Number(claims.authVersion) : null;
+    if (rosterVersion === null || tokenVersion === null) {
+      return allowLegacyVersion && rosterVersion === null
+        && (tokenVersion === null || tokenVersion === 0) ? claims : null;
+    }
+    return rosterVersion === tokenVersion ? claims : null;
+  } catch { return null; }
+}
+
+const bootstrapStaffAuth = functionsV1
+  .runWith({ secrets: ["STAFF_PIN_SALT", "STAFF_AUTH_BOOTSTRAP_TOKEN"] })
+  .region("asia-south1")
+  .https.onRequest(async (req, res) => {
+    setCors(res);
+    if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+    if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+    if (!STAFF_PIN_SALT || !STAFF_AUTH_BOOTSTRAP_TOKEN) {
+      functionsV1.logger.error("bootstrapStaffAuth unavailable", { code: "missing_bootstrap_secret" });
+      res.status(503).json({ ok: false, reason: "service_unavailable" });
+      return;
+    }
+    const ipKey = sha256Hex(clientIp(req));
+    const keys = [`ip:${ipKey}`, `pair:${sha256Hex(`${ipKey}:bootstrap`)}`];
+    const blocked = await Promise.all(keys.map(throttleCheck));
+    if (blocked.some((retryMs) => retryMs > 0)) {
+      res.status(429).json({ ok: false, reason: "locked" });
+      return;
+    }
+    const reject = async (status = 401) => {
+      await Promise.all(keys.map(throttleFail));
+      functionsV1.logger.warn("bootstrapStaffAuth rejected", {
+        event: "bootstrap_rejected", ipKey: ipKey.slice(0, 16),
+      });
+      res.status(status).json({ ok: false, reason: status === 401 ? "bad_credentials" : "forbidden" });
+    };
+    const authorization = String(req.headers.authorization || "");
+    const match = authorization.match(/^Bearer ([^\s]+)$/);
+    const presented = match ? match[1] : "";
+    if (!safeEqual(presented, STAFF_AUTH_BOOTSTRAP_TOKEN)) { await reject(); return; }
+    const body = req.body || {};
+    const empId = String(body.empId || "").trim().toUpperCase();
+    const pin = String(body.pin || "").trim();
+    if (!/^[A-Z0-9]{4,12}$/.test(empId) || !/^\d{4,6}$/.test(pin)) {
+      await reject(); return;
+    }
+    try {
+      await db.runTransaction(async (tx) => {
+        const markerRef = db.collection(BOOTSTRAP_COLLECTION).doc("used");
+        const rosterRef = db.collection(ROSTER_COLLECTION).doc(empId);
+        const secretRef = db.collection(SECRETS_COLLECTION).doc(empId);
+        const [marker, roster, anySecret, anyVersion] = await Promise.all([
+          tx.get(markerRef),
+          tx.get(rosterRef),
+          tx.get(db.collection(SECRETS_COLLECTION).limit(1)),
+          tx.get(db.collection(ROSTER_COLLECTION).where("authVersion", ">=", 0).limit(1)),
+        ]);
+        if (marker.exists || !anySecret.empty || !anyVersion.empty || !roster.exists) {
+          throw new Error("bootstrap_forbidden");
+        }
+        const data = roster.data();
+        const profile = publicProfile(empId, data);
+        if (data.active === false || !isBoss(profile) || Number.isInteger(data.authVersion)) {
+          throw new Error("bootstrap_forbidden");
+        }
+        tx.create(secretRef, {
+          pinHash: hashPin(pin),
+          bootstrappedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        tx.update(rosterRef, {
+          authVersion: 1,
+          pin: admin.firestore.FieldValue.delete(),
+          authBootstrappedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+        tx.create(markerRef, {
+          used: true, schema: 1,
+          usedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      });
+      await admin.auth().revokeRefreshTokens(empId).catch(() => {});
+      await Promise.all(keys.map(throttleClear));
+      res.json({ ok: true });
+    } catch {
+      await reject(403);
+    }
+  });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// staffLogin
+// ═══════════════════════════════════════════════════════════════════════════
+const staffLogin = functionsV1
+  .runWith({ secrets: ["STAFF_PIN_SALT"] })
+  .region("asia-south1")
+  .https.onRequest(async (req, res) => {
+    setCors(res);
+    if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+    if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+    try {
+      if (!STAFF_PIN_SALT) {
+        functionsV1.logger.error("staffLogin unavailable", { code: "missing_staff_pin_salt" });
+        res.status(503).json({ ok: false, reason: "service_unavailable" });
+        return;
+      }
+      const body = req.body || {};
+      const pin = String(body.pin || "").trim();
+      const requireManager = body.requireManager === true;
+      const pinOnlyManager = body.pinOnlyManager === true;
+      const verifyOnly = body.verifyOnly === true || requireManager;
+      const empId = String(body.empId || "").trim().toUpperCase();
+
+      if (!/^\d{4,6}$/.test(pin)) { res.status(400).json({ ok: false, reason: "invalid_input" }); return; }
+      if (!requireManager && !pinOnlyManager && !/^[A-Z0-9]{4,12}$/.test(empId)) {
+        res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+      }
+
+      const ipKey = sha256Hex(clientIp(req));
+      const pairKey = sha256Hex(`${ipKey}:${empId || "manager-pin"}`);
+      const keys = [`ip:${ipKey}`, `pair:${pairKey}`];
+      for (const k of keys) {
+        const waitMs = await throttleCheck(k);
+        if (waitMs > 0) {
+          functionsV1.logger.warn("staffLogin throttled", {
+            event: "auth_lockout",
+            ipKey: ipKey.slice(0, 16),
+            subjectKey: sha256Hex(empId || "manager-pin").slice(0, 16),
+          });
+          res.set("Retry-After", String(Math.ceil(waitMs / 1000)));
+          res.status(429).json({ ok: false, reason: "locked", retryAfterSec: Math.ceil(waitMs / 1000) });
+          return;
+        }
+      }
+
+      if (requireManager) {
+        const mgr = await verifyManagerByPinOnly(pin);
+        if (!mgr) {
+          await Promise.all(keys.map(throttleFail));
+          functionsV1.logger.warn("staffLogin rejected", {
+            event: "bad_credentials",
+            ipKey: ipKey.slice(0, 16),
+            subjectKey: sha256Hex("manager-pin").slice(0, 16),
+          });
+          res.status(401).json({ ok: false, reason: "bad_credentials" });
+          return;
+        }
+        await Promise.all(keys.map(throttleClear));
+        res.json({ ok: true, staff: { id: mgr.id, name: mgr.name, role: mgr.role } });
+        return;
+      }
+
+      if (pinOnlyManager) {
+        const mgr = await verifyManagerByPinOnly(pin);
+        if (!mgr || mgr.id === "MANAGER_PIN") {
+          await Promise.all(keys.map(throttleFail));
+          functionsV1.logger.warn("staffLogin rejected", {
+            event: "bad_credentials",
+            ipKey: ipKey.slice(0, 16),
+            subjectKey: sha256Hex("manager-pin").slice(0, 16),
+          });
+          res.status(401).json({ ok: false, reason: "bad_credentials" });
+          return;
+        }
+        await Promise.all(keys.map(throttleClear));
+        const mClaims = {
+          staffId: mgr.id, staffName: mgr.name, role: mgr.role, roles: rolesOf(mgr),
+          mgr: true, boss: isBoss(mgr), canSettle: true, canRedeem: true,
+          kdsAccess: mgr.kdsAccess || null, menuAccess: mgr.menuAccess === true,
+          eventsAccess: mgr.eventsAccess === true, canSettleBillDue: true,
+          authVersion: mgr.authVersion,
+        };
+        const mToken = await admin.auth().createCustomToken(mgr.id, mClaims);
+        db.collection("posAuditLog").add({
+          action: "server_login", staffId: mgr.id, staffName: mgr.name, staffRole: mgr.role,
+           at: admin.firestore.FieldValue.serverTimestamp(), details: { via: "staffLogin_cf_pinOnly" },
+        }).catch(() => {});
+        res.json({ ok: true, token: mToken, staff: mgr });
+        return;
+      }
+
+      const rosterSnap = await db.collection(ROSTER_COLLECTION).doc(empId).get();
+      const rosterData = rosterSnap.exists ? rosterSnap.data() : null;
+      const profile = rosterData ? publicProfile(empId, rosterData) : null;
+      const pinOk = profile && profile.active ? await verifyStaffPin(empId, pin) : false;
+
+      if (!profile || !profile.active || !pinOk) {
+        await Promise.all(keys.map(throttleFail));
+        functionsV1.logger.warn("staffLogin rejected", {
+          event: "bad_credentials",
+          ipKey: ipKey.slice(0, 16),
+          subjectKey: sha256Hex(empId).slice(0, 16),
+        });
+        res.status(401).json({ ok: false, reason: "bad_credentials" });
+        return;
+      }
+
+      await Promise.all(keys.map(throttleClear));
+
+      if (verifyOnly) {
+        res.json({ ok: true, staff: profile });
+        return;
+      }
+
+      const claims = {
+        staffId: profile.id,
+        staffName: profile.name,
+        role: profile.role,
+        roles: rolesOf(profile),
+        mgr: isMgr(profile),
+        boss: isBoss(profile),
+        canSettle: profile.canSettle === true || isMgr(profile),
+        canRedeem: profile.canRedeem === true || profile.canSettle === true || isMgr(profile),
+        kdsAccess: profile.kdsAccess || null,
+        menuAccess: profile.menuAccess === true,
+        eventsAccess: profile.eventsAccess === true,
+        canSettleBillDue: profile.canSettleBillDue === true || isMgr(profile),
+        authVersion: profile.authVersion,
+      };
+      const token = await admin.auth().createCustomToken(profile.id, claims);
+
+      db.collection("posAuditLog").add({
+        action: "server_login",
+        staffId: profile.id,
+        staffName: profile.name,
+        staffRole: profile.role,
+        at: admin.firestore.FieldValue.serverTimestamp(),
+         details: { via: "staffLogin_cf" },
+      }).catch(() => {});
+
+      res.json({ ok: true, token, staff: profile });
+    } catch {
+      functionsV1.logger.error("staffLogin failed", { code: "internal" });
+      res.status(500).json({ ok: false, reason: "error" });
+    }
+  });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// setStaffPin
+// ═══════════════════════════════════════════════════════════════════════════
+const setStaffPin = functionsV1
+  .runWith({ secrets: ["STAFF_PIN_SALT"] })
+  .region("asia-south1")
+  .https.onRequest(async (req, res) => {
+    setCors(res);
+    if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+    if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+    try {
+      if (!STAFF_PIN_SALT) {
+        functionsV1.logger.error("setStaffPin unavailable", { code: "missing_staff_pin_salt" });
+        res.status(503).json({ ok: false, reason: "service_unavailable" });
+        return;
+      }
+      const caller = await callerClaims(req);
+      if (!caller || caller.staffId === undefined || (caller.mgr !== true && caller.boss !== true)) {
+        res.status(403).json({ ok: false, reason: "forbidden" }); return;
+      }
+      const body = req.body || {};
+      const target = String(body.targetEmpId || "").trim().toUpperCase();
+      const newPin = String(body.newPin || "").trim();
+      if (!/^[A-Z0-9]{4,12}$/.test(target) || !/^\d{4,6}$/.test(newPin)) {
+        res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+      }
+      const rosterSnap = await db.collection(ROSTER_COLLECTION).doc(target).get();
+      if (!rosterSnap.exists) { res.status(404).json({ ok: false, reason: "invalid_input" }); return; }
+      const targetProfile = publicProfile(target, rosterSnap.data());
+      if (caller.boss !== true && isMgr(targetProfile)) {
+        res.status(403).json({ ok: false, reason: "forbidden" }); return;
+      }
+      await db.collection(SECRETS_COLLECTION).doc(target).set({
+        pinHash: hashPin(newPin),
+        updatedBy: String(caller.staffId),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }, { merge: true });
+      await db.collection(ROSTER_COLLECTION).doc(target)
+        .set({ pin: admin.firestore.FieldValue.delete() }, { merge: true });
+      db.collection("posAuditLog").add({
+        action: "staff_pin_set",
+        staffId: String(caller.staffId),
+        staffName: String(caller.staffName || ""),
+        at: admin.firestore.FieldValue.serverTimestamp(),
+        details: { target },
+      }).catch(() => {});
+      res.json({ ok: true });
+    } catch {
+      functionsV1.logger.error("setStaffPin failed", { code: "internal" });
+      res.status(500).json({ ok: false, reason: "error" });
+    }
+  });
+
+const STAFF_MUTABLE_FIELDS = new Set([
+  "name", "phone", "role", "roles", "active", "canSettle", "canRedeem",
+  "canWalletScan", "kdsAccess", "menuAccess", "eventsAccess", "canSettleBillDue",
+]);
+const AUTH_FIELDS = [
+  "active", "role", "roles", "canSettle", "canRedeem", "canWalletScan", "kdsAccess",
+  "menuAccess", "eventsAccess", "canSettleBillDue",
+];
+function normalizedAuthValue(field, data) {
+  if (field === "roles") return Array.isArray(data.roles) ? [...data.roles].map(String).sort() : [];
+  if (field === "active") return data.active !== false;
+  if (field === "role") return String(data.role || "hostess");
+  if (field === "kdsAccess") return data.kdsAccess == null ? null : String(data.kdsAccess);
+  return data[field] === true;
+}
+function authFieldsChanged(before, after) {
+  return AUTH_FIELDS.some((field) =>
+    JSON.stringify(normalizedAuthValue(field, before))
+      !== JSON.stringify(normalizedAuthValue(field, after)));
+}
+
+const manageStaffAccess = functionsV1.region("asia-south1").https.onRequest(async (req, res) => {
+  setCors(res);
+  if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+  if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+  try {
+    const caller = await callerClaims(req);
+    if (!caller || (caller.mgr !== true && caller.boss !== true)) {
+      res.status(403).json({ ok: false, reason: "forbidden" }); return;
+    }
+    const body = req.body || {};
+    const operation = body.operation;
+    const target = String(body.targetEmpId || "").trim().toUpperCase();
+    if (!["create", "update", "delete"].includes(String(operation))
+        || !/^[A-Z0-9]{4,12}$/.test(target) || target === MANAGER_PIN_DOC) {
+      res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+    }
+    const supplied = body.profile && typeof body.profile === "object" ? body.profile : {};
+    if (Object.keys(supplied).some((key) => !STAFF_MUTABLE_FIELDS.has(key))) {
+      res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+    }
+    const clean = {};
+    for (const [key, value] of Object.entries(supplied)) if (value !== undefined) clean[key] = value;
+    if (("role" in clean && typeof clean.role !== "string")
+        || ("roles" in clean && (!Array.isArray(clean.roles)
+          || clean.roles.some((role) => typeof role !== "string")))) {
+      res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+    }
+    const ref = db.collection(ROSTER_COLLECTION).doc(target);
+    let revoke = false;
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const before = snap.exists ? snap.data() : null;
+      if (operation === "create") {
+        if (before) return "existed";
+        const after = { ...clean, active: clean.active !== false };
+        if (caller.boss !== true && isMgr(publicProfile(target, after))) throw new Error("forbidden");
+        tx.create(ref, {
+          ...after, authVersion: 1,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          updatedBy: String(caller.staffId),
+        });
+        return "created";
+      }
+      if (!before) throw new Error("not_found");
+      const current = publicProfile(target, before);
+      const after = { ...before, ...clean };
+      const desired = publicProfile(target, after);
+      if (caller.boss !== true && (isMgr(current) || isMgr(desired))) throw new Error("forbidden");
+      if (operation === "delete") { tx.delete(ref); revoke = true; return "deleted"; }
+      const changed = authFieldsChanged(before, after);
+      const currentVersion = Number.isInteger(before.authVersion) ? Number(before.authVersion) : 0;
+      tx.update(ref, {
+        ...clean, ...(changed ? { authVersion: currentVersion + 1 } : {}),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedBy: String(caller.staffId),
+      });
+      revoke = changed;
+      return "updated";
+    });
+    if (revoke) await admin.auth().revokeRefreshTokens(target).catch(() => {});
+    res.json({ ok: true, result });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "error";
+    if (reason === "forbidden") { res.status(403).json({ ok: false, reason }); return; }
+    if (reason === "not_found") { res.status(404).json({ ok: false, reason: "invalid_input" }); return; }
+    functionsV1.logger.error("manageStaffAccess failed", { code: "internal" });
+    res.status(500).json({ ok: false, reason: "error" });
+  }
+});
+
+const enforceStaffAuthVersion = functionsV1.region("asia-south1")
+  .firestore.document(`${ROSTER_COLLECTION}/{staffId}`)
+  .onWrite(async (change, context) => {
+    const staffId = String(context.params.staffId || "");
+    if (!staffId || staffId === MANAGER_PIN_DOC) return;
+    if (!change.after.exists) {
+      await admin.auth().revokeRefreshTokens(staffId).catch(() => {});
+      return;
+    }
+    if (!change.before.exists) {
+      const after = change.after.data();
+      if (!Number.isInteger(after.authVersion)) await change.after.ref.update({ authVersion: 1 });
+      return;
+    }
+    const before = change.before.data();
+    const after = change.after.data();
+    if (!authFieldsChanged(before, after)) return;
+    const beforeVersion = Number.isInteger(before.authVersion) ? Number(before.authVersion) : 0;
+    const afterVersion = Number.isInteger(after.authVersion) ? Number(after.authVersion) : 0;
+    if (afterVersion <= beforeVersion) {
+      await change.after.ref.update({ authVersion: beforeVersion + 1 });
+    }
+    await admin.auth().revokeRefreshTokens(staffId).catch(() => {});
+  });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// migrateStaffPins
+// ═══════════════════════════════════════════════════════════════════════════
+const migrateStaffPins = functionsV1
+  .runWith({ secrets: ["STAFF_PIN_SALT"] })
+  .region("asia-south1")
+  .https.onRequest(async (req, res) => {
+    setCors(res);
+    if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+    if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+    try {
+      if (!STAFF_PIN_SALT) {
+        functionsV1.logger.error("migrateStaffPins unavailable", { code: "missing_staff_pin_salt" });
+        res.status(503).json({ ok: false, reason: "service_unavailable" });
+        return;
+      }
+      const caller = await callerClaims(req);
+      if (!caller || caller.boss !== true) {
+        res.status(403).json({ ok: false, reason: "forbidden" }); return;
+      }
+      const deletePlaintext = (req.body || {}).deletePlaintext === true;
+      const roster = await db.collection(ROSTER_COLLECTION).get();
+      let migrated = 0;
+      let cleared = 0;
+      for (const docSnap of roster.docs) {
+        if (docSnap.id === MANAGER_PIN_DOC) continue;
+        const d = docSnap.data();
+        if (typeof d.pin === "string" && /^\d{4,6}$/.test(d.pin)) {
+          const secretRef = db.collection(SECRETS_COLLECTION).doc(docSnap.id);
+          const existing = await secretRef.get();
+          if (!existing.exists || !existing.data().pinHash) {
+            await secretRef.set({
+              pinHash: hashPin(d.pin),
+              migratedAt: admin.firestore.FieldValue.serverTimestamp(),
+              migratedBy: String(caller.staffId || "boss"),
+            }, { merge: true });
+            migrated++;
+          }
+          if (deletePlaintext) {
+            await docSnap.ref.set({ pin: admin.firestore.FieldValue.delete() }, { merge: true });
+            cleared++;
+          }
+        }
+      }
+      db.collection("posAuditLog").add({
+        action: "staff_pins_migrated",
+        staffId: String(caller.staffId || ""),
+        at: admin.firestore.FieldValue.serverTimestamp(),
+        details: { migrated, cleared, deletePlaintext },
+      }).catch(() => {});
+      res.json({ ok: true, migrated, cleared });
+    } catch {
+      functionsV1.logger.error("migrateStaffPins failed", { code: "internal" });
+      res.status(500).json({ ok: false, reason: "error" });
+    }
+  });
+
+const migrateStaffAuthVersions = functionsV1.region("asia-south1").https.onRequest(async (req, res) => {
+  setCors(res);
+  if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+  if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+  try {
+    const caller = await callerClaims(req, true);
+    if (!caller || caller.boss !== true) {
+      res.status(403).json({ ok: false, reason: "forbidden" }); return;
+    }
+    const roster = await db.collection(ROSTER_COLLECTION).get();
+    let initialized = 0;
+    for (const snap of roster.docs) {
+      if (snap.id === MANAGER_PIN_DOC || Number.isInteger(snap.data().authVersion)) continue;
+      await snap.ref.update({
+        authVersion: 1,
+        authVersionMigratedAt: admin.firestore.FieldValue.serverTimestamp(),
+        authVersionMigratedBy: String(caller.staffId),
+      });
+      await admin.auth().revokeRefreshTokens(snap.id).catch(() => {});
+      initialized++;
+    }
+    res.json({ ok: true, initialized });
+  } catch {
+    functionsV1.logger.error("migrateStaffAuthVersions failed", { code: "internal" });
+    res.status(500).json({ ok: false, reason: "error" });
+  }
+});
+
+module.exports = {
+  bootstrapStaffAuth, staffLogin, setStaffPin, manageStaffAccess, enforceStaffAuthVersion,
+  migrateStaffPins, migrateStaffAuthVersions,
+};
