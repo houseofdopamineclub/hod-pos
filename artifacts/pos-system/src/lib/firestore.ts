@@ -1031,19 +1031,30 @@ export async function seedDefaultAggregatorSettings(): Promise<void> {
 }
 
 export async function seedDefaultStaff(): Promise<void> {
-  if (!import.meta.env.DEV) {
-    throw new Error("Staff seeding is disabled outside development");
-  }
-  const devPin = import.meta.env.VITE_DEV_STAFF_PIN;
-  if (!/^\d{4,6}$/.test(devPin || "")) {
-    throw new Error("Set VITE_DEV_STAFF_PIN to seed synthetic development staff");
-  }
   const q = query(collection(db, STAFF_COL), limit(1));
   const snap = await getDocs(q);
   if (!snap.empty) return;
 
   const defaultStaff: Array<Omit<StaffMember, "id">> = [
-    { name: "Development Admin", pin: devPin, role: "admin", active: true },
+    // ⚠️ 2026-07-05 — REMOVED the seeded { name:"Admin", pin:"0000" } row: it
+    // was a SECOND 0000 admin login that survived the Boss-PIN rotation (the
+    // rotation only rewrites OWNER111). The live doc it once created was
+    // deactivated the same day. Boss access = OWNER111 (rotatable via the
+    // Boss→Staff card); never re-seed a generic 0000 admin.
+    { name: "Manjunatha (GM)", pin: "1001", role: "manager", active: true },
+    { name: "Satish (GM)", pin: "1002", role: "manager", active: true },
+    { name: "Sumith (Manager)", pin: "1003", role: "manager", active: true },
+    { name: "Adarsh (Manager)", pin: "1004", role: "manager", active: true },
+    { name: "Sreekanth (Cashier)", pin: "2001", role: "cashier", active: true },
+    { name: "Santhosh (Cashier)", pin: "2002", role: "cashier", active: true },
+    { name: "Pemba (Cashier)", pin: "2003", role: "cashier", active: true },
+    { name: "Captain 1", pin: "3001", role: "captain", active: true },
+    { name: "Captain 2", pin: "3002", role: "captain", active: true },
+    { name: "Captain 3", pin: "3003", role: "captain", active: true },
+    { name: "Steward 1", pin: "4001", role: "steward", active: true },
+    { name: "Bartender 1", pin: "5001", role: "bartender", active: true },
+    { name: "Chef 1", pin: "7001", role: "chef", active: true },
+    { name: "Chef 2", pin: "7002", role: "chef", active: true },
   ];
 
   for (const s of defaultStaff) {

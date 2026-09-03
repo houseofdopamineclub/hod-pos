@@ -7,8 +7,7 @@ import { SUMMARY_SCHEMA, getVenueSalesCached, venueNightSettledAtMs } from "./ve
 import { getOperationalNightStr } from "./utils-pos";
 
 const HISTORY_DAYS = 62;
-const MAX_NIGHT_ATTEMPTS = 3;
-const BETWEEN_NIGHTS_MS = 250;
+const CHUNK_DAYS = 14;
 const norm = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
 const foodNames = new Set(HOD_MENU_ITEMS.filter((item) => item.group === "food").map((item) => norm(item.name)));
 const menuInfo = new Map(HOD_MENU_ITEMS.map((item) => [norm(item.name), { group: item.group, isAlcohol: item.isAlcohol }]));
@@ -55,16 +54,10 @@ export type OwnerHistoryResult = { start: string; end: string; ready: number; to
 
 export async function publishOwnerSalesRange(start: string, end: string): Promise<void> {
   const today = getOperationalNightStr();
-  // Run both producers even when one fails. A rejected Venue request must not
-  // prevent GST from being checkpointed (or vice versa); the shared docs are
-  // the resumable checkpoint for the next pass.
-  const results = await Promise.allSettled([
+  await Promise.all([
     getVenueSalesCached(start, end, today, foodNames),
     fetchGstRangeCached(start, end, isFood, { publishShared: true, classifyDepartment }),
   ]);
-  const failed = results.flatMap((result, index) =>
-    result.status === "rejected" ? [index === 0 ? "Venue" : "GST"] : []);
-  if (failed.length) throw new Error(`${failed.join(" + ")} summary failed`);
 }
 
 async function findMissingSummaries(nights: string[]): Promise<string[]> {
@@ -88,11 +81,7 @@ async function findMissingSummaries(nights: string[]): Promise<string[]> {
   });
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
-
-let activePreparation: Promise<OwnerHistoryResult> | null = null;
-
-async function runOwnerSalesHistoryPreparation(
+export async function prepareOwnerSalesHistory(
   onProgress?: (progress: OwnerHistoryProgress) => void,
 ): Promise<OwnerHistoryResult> {
   const end = getOperationalNightStr();
@@ -100,51 +89,19 @@ async function runOwnerSalesHistoryPreparation(
   const nights = listNights(start, end);
   onProgress?.({ completed: 0, total: nights.length, message: "Checking shared owner summaries…" });
   const initialMissing = await findMissingSummaries(nights);
-  let ready = nights.length - initialMissing.length;
 
-  // Recent-first makes Today / Yesterday / Last 7 Days usable immediately.
-  // Each night is an independent checkpoint: one heavy/corrupt/transient night
-  // can never abort every later date as the old 14-night range job did.
-  for (const night of [...initialMissing].reverse()) {
-    let published = false;
-    for (let attempt = 1; attempt <= MAX_NIGHT_ATTEMPTS && !published; attempt++) {
-      onProgress?.({
-        completed: ready,
-        total: nights.length,
-        message: `Repairing ${night}${attempt > 1 ? ` · retry ${attempt}/${MAX_NIGHT_ATTEMPTS}` : ""}…`,
-      });
-      try {
-        await publishOwnerSalesRange(night, night);
-        published = (await findMissingSummaries([night])).length === 0;
-      } catch {
-        published = false;
-      }
-      if (!published && attempt < MAX_NIGHT_ATTEMPTS) await sleep(600 * 2 ** (attempt - 1));
-    }
-    if (published) ready += 1;
-    onProgress?.({
-      completed: ready,
-      total: nights.length,
-      message: published ? `Verified ${night}. Continuing…` : `${night} deferred; continuing with other nights…`,
-    });
-    await sleep(BETWEEN_NIGHTS_MS);
+  for (let offset = 0; offset < initialMissing.length; offset += CHUNK_DAYS) {
+    const chunk = initialMissing.slice(offset, offset + CHUNK_DAYS);
+    onProgress?.({ completed: nights.length - initialMissing.length + offset, total: nights.length, message: `Repairing ${chunk[0]} to ${chunk[chunk.length - 1]}…` });
+    await publishOwnerSalesRange(chunk[0], chunk[chunk.length - 1]);
+    onProgress?.({ completed: Math.min(nights.length - initialMissing.length + offset + chunk.length, nights.length), total: nights.length, message: "Publishing verified summaries…" });
   }
 
-  // A failed current refresh must not discard the already-published history.
-  try { await refreshCurrentOwnerSales(); } catch { /* next automatic pass retries */ }
+  // Always refresh tonight immediately; this is the moving row owners care
+  // about, and it then stays warm on the three-minute card timer.
+  await refreshCurrentOwnerSales();
   const missing = await findMissingSummaries(nights);
   return { start, end, ready: nights.length - missing.length, total: nights.length, missing };
-}
-
-export function prepareOwnerSalesHistory(
-  onProgress?: (progress: OwnerHistoryProgress) => void,
-): Promise<OwnerHistoryResult> {
-  // Strict single-flight prevents mount, online, visibility, and timer retries
-  // from multiplying the expensive raw Firestore scans.
-  if (activePreparation) return activePreparation;
-  activePreparation = runOwnerSalesHistoryPreparation(onProgress)
-    .finally(() => { activePreparation = null; });
-  return activePreparation;
 }
 
 export async function refreshCurrentOwnerSales(): Promise<void> {

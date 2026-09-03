@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { centeredConfirm } from "@/lib/centered-ui";
 import { serverChangeOwnerSalesLink, serverGetOwnerSalesLink } from "@/lib/owner-sales-private";
 import { prepareOwnerSalesHistory, refreshCurrentOwnerSales } from "@/lib/owner-sales-backfill";
@@ -18,8 +18,6 @@ export default function OwnerSalesLinkCard() {
   const [historyBusy, setHistoryBusy] = useState(false);
   const [historyMessage, setHistoryMessage] = useState("Checking owner history…");
   const [historyError, setHistoryError] = useState(false);
-  const mounted = useRef(true);
-  const historyErrorRef = useRef(false);
 
   useEffect(() => {
     let alive = true;
@@ -30,54 +28,33 @@ export default function OwnerSalesLinkCard() {
   }, []);
 
   const prepareHistory = async () => {
-    if (!mounted.current) return;
     setHistoryBusy(true);
     setHistoryError(false);
-    historyErrorRef.current = false;
     try {
       const result = await prepareOwnerSalesHistory((progress) => {
-        if (mounted.current) setHistoryMessage(`${progress.message} ${progress.completed}/${progress.total} ready`);
+        setHistoryMessage(`${progress.message} ${progress.completed}/${progress.total} nights`);
       });
-      if (!mounted.current) return;
       if (result.missing.length) {
         setHistoryError(true);
-        historyErrorRef.current = true;
-        setHistoryMessage(`${result.ready}/${result.total} nights ready. ${result.missing.length} deferred nights will retry automatically.`);
+        setHistoryMessage(`${result.missing.length} nights could not be published. Check the Boss login and Firestore rules, then retry.`);
       } else {
         setHistoryMessage(`Owner history ready: ${result.total} nights published. Current sales refresh every 3 minutes while this page is open.`);
       }
     } catch {
-      if (!mounted.current) return;
       setHistoryError(true);
-      historyErrorRef.current = true;
-      setHistoryMessage("Owner history paused by the connection. It will resume automatically; completed nights are safe.");
+      setHistoryMessage("Owner history preparation failed. Check the connection and retry.");
     } finally {
-      if (mounted.current) setHistoryBusy(false);
+      setHistoryBusy(false);
     }
   };
 
   useEffect(() => {
     let alive = true;
     void prepareHistory();
-    const currentId = window.setInterval(() => {
-      if (alive && !document.hidden) void refreshCurrentOwnerSales().catch(() => { /* automatic retry handles transient failures */ });
+    const id = window.setInterval(() => {
+      if (alive && !document.hidden) void refreshCurrentOwnerSales();
     }, 180_000);
-    const repairId = window.setInterval(() => {
-      if (alive && !document.hidden && historyErrorRef.current) void prepareHistory();
-    }, 60_000);
-    const resume = () => {
-      if (alive && !document.hidden && historyErrorRef.current) void prepareHistory();
-    };
-    window.addEventListener("online", resume);
-    document.addEventListener("visibilitychange", resume);
-    return () => {
-      alive = false;
-      mounted.current = false;
-      window.clearInterval(currentId);
-      window.clearInterval(repairId);
-      window.removeEventListener("online", resume);
-      document.removeEventListener("visibilitychange", resume);
-    };
+    return () => { alive = false; window.clearInterval(id); };
     // Run once when the authenticated owner-sales controls mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -191,7 +168,7 @@ export default function OwnerSalesLinkCard() {
             onClick={() => { void prepareHistory(); }}
             style={{ marginLeft: 10, padding: "6px 10px", border: "2px solid #000", borderRadius: 7, background: "#fff", fontWeight: 900, cursor: historyBusy ? "wait" : "pointer" }}
           >
-            {historyError ? "RETRY NOW" : "RECHECK"}
+            {historyError ? "RETRY" : "RECHECK"}
           </button>
         ) : null}
       </div>

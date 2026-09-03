@@ -23,7 +23,6 @@ import {
 import { subscribeToEdcDefaultVendor } from "@/lib/firestore";
 import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
-import { auth } from "@/lib/firebase";
 
 /** Builds a wallet URL. Appends &s=<walletSecret> when available so
  *  customers cannot enumerate other wallets by guessing sequential cover IDs. */
@@ -50,7 +49,7 @@ const WALLET_LINK_NOT_READY =
 
 // L-A1 — Manager PIN gate for door-side aggregator booking creation when
 // the door agent applies a discount higher than the source's default by more
-// than 5pp. ROTATING Manager PIN (owner-settable in lib/manager-pin.ts).
+// than 5pp. ROTATING Manager PIN (owner-settable, default 8888 — lib/manager-pin.ts).
 const DOOR_DISCOUNT_PIN_DELTA = 5;
 async function requireDoorManagerPin(reason: string): Promise<boolean> {
   const pin = await centeredPinPrompt(`🔒 Manager PIN required\n\n${reason}`, true);
@@ -198,20 +197,6 @@ const WHATSAPP_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
 // Fire-and-forget, fail-open — email must NEVER block or break a door check-in.
 const EMAIL_CF_URL = "/api/send-booking-email";
 
-async function sendStaffBookingEmail(bookingRef: string): Promise<Response> {
-  const user = auth.currentUser;
-  if (!user || user.isAnonymous) throw new Error("staff_auth_required");
-  const token = await user.getIdToken();
-  return fetch(EMAIL_CF_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ bookingRef }),
-  });
-}
-
 import { ToastAction } from "@/components/ui/toast";
 import { QrScanner } from "@/components/QrScanner";
 import { centeredAlert, centeredPinPrompt, centeredBusy, centeredConfirm, centeredTextPrompt, closeOnBackdrop } from "@/lib/centered-ui";
@@ -221,6 +206,7 @@ import { sendWhatsAppTextMessage, openWhatsAppOnDevice } from "@/lib/wa-send";
 // Khushi is rebuilding the staff/attendance module separately tonight, so the
 // door tablet uses the simple Name + Password gate for go-live tomorrow.
 // Password hash below is sha256("hod2025") — rotate via Admin → Settings.
+const DOOR_HASH = "f3deb7cb025897c8b29bc9c0603c35909616f8d6a0c32ddb774683accf394cb9";
 
 // 🆕 2026-05-25 (Khushi) — Door login now uses unified per-staff `StaffLogin`
 // (HOD ID + 4-digit PIN). Wrapper bridges `currentStaff.name` → existing
@@ -6869,7 +6855,7 @@ function UnifiedWalkInModal({
   const [done, setDone] = useState<{ ref: string; phone: string; isCover: boolean; total: number; coverAmount: number; walletSecret?: string } | null>(null);
   const [showQrModal, setShowQrModal] = useState<{ url: string; title: string } | null>(null);
   // 🆕 2026-06-30 (Khushi) — the wallet QR on the success screen is HIDDEN by
-  // default. The door girl taps SHOW SCANNER (or SHOW QR) → Manager PIN
+  // default. The door girl taps SHOW SCANNER (or SHOW QR) → Manager PIN (8888)
   // gate → QR appears. One unlock per guest covers BOTH the inline QR and the
   // popup; resetForNext re-hides it for the next walk-in.
   const [qrRevealed, setQrRevealed] = useState(false);
@@ -7196,9 +7182,40 @@ function UnifiedWalkInModal({
       if (emailAddr && linkIsSigned) {
         setEmailStatus(`Sending to ${emailAddr}…`);
         try {
-          sendStaffBookingEmail(savedRef)
+          const totalStr = total > 0 ? `₹${total.toLocaleString("en-IN")} Paid` : "FREE";
+          const entryType = kind === "guestlist"
+            ? "Guest List · Free Entry"
+            : kind === "onlyentry"
+            ? walletAmount > 0
+              ? `Entry Only · ₹${entryTicket.toLocaleString("en-IN")} door fee + Cover Wallet ₹${walletAmount.toLocaleString("en-IN")} (Redeemable on F&B)`
+              : `Entry Only · ₹${total.toLocaleString("en-IN")} (Non-redeemable door fee · wallet ₹0)`
+            : entryTicket > 0
+            ? `Entry ₹${entryTicket.toLocaleString("en-IN")} (non-redeemable) + Cover Wallet ₹${walletAmount.toLocaleString("en-IN")} (Redeemable on F&B)`
+            : `Cover · ₹${walletAmount.toLocaleString("en-IN")} (Redeemable on F&B)`;
+          fetch(EMAIL_CF_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              to_email:     emailAddr,
+              to_name:      name.trim(),
+              ref:          savedRef,
+              event_title:  eventTitle || "Tonight at H.O.D",
+              event_date:   TODAY_STR(),
+              event_time:   (linkToTable?.arrivalTime || events.find(e => e.id === eventId)?.time || "").trim(),
+              event_venue:  "Koramangala 7th Block, Bengaluru",
+              entry_type:   entryType,
+              qty:          guests || 1,
+              total:        totalStr,
+              phone:        waPhone,
+              club_name:    "HOD — House of Dopamine",
+              club_phone:   "+91 96864 44906",
+              club_address: "Koramangala 7th Block, Bengaluru",
+              wallet_link:  walletUrl,
+              qr_url:       `https://hodclub.in/?verify=${encodeURIComponent(savedRef)}`,
+            }),
+          })
             .then((r) => {
-              if (r.ok) { console.log("[door][email] sent"); setEmailStatus(`Sent to ${emailAddr}`); }
+              if (r.ok) { console.log("[door][email] sent to", emailAddr); setEmailStatus(`Sent to ${emailAddr}`); }
               else { console.warn("[door][email] HTTP", r.status, "— not sent"); setEmailStatus("Email failed — show QR"); }
             })
             .catch((e) => { console.warn("[door][email] network error", e); setEmailStatus("Email failed — show QR"); });
@@ -7397,7 +7414,7 @@ function UnifiedWalkInModal({
 
     // 📷 SHOW QR — instant offline path. Customer scans the WALLET URL
     // (not menu) — opens their personal wallet page on hodclub.in.
-    // 🆕 2026-06-30 (Khushi) — SHOW QR is Manager-PIN gated. One unlock
+    // 🆕 2026-06-30 (Khushi) — SHOW QR is Manager-PIN gated (8888). One unlock
     // per guest: once approved, qrRevealed stays true so the inline QR + this
     // popup both open without re-prompting until the next walk-in.
     const showMenuQr = async () => {
@@ -7462,7 +7479,31 @@ function UnifiedWalkInModal({
       }
       setActionMsg(`✉️ Sending email to ${addr}…`);
       try {
-        const r = await sendStaffBookingEmail(done.ref);
+        const totalStr = (done.total || 0) > 0 ? `₹${(done.total || 0).toLocaleString("en-IN")} Paid` : "FREE";
+        const r = await fetch(EMAIL_CF_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to_email:     addr,
+            to_name:      name.trim() || "Guest",
+            ref:          done.ref,
+            event_title:  eventTitle || "Tonight at H.O.D",
+            event_date:   TODAY_STR(),
+            event_time:   "",
+            event_venue:  "Koramangala 7th Block, Bengaluru",
+            entry_type:   done.isCover
+              ? `Cover Wallet ₹${(done.coverAmount || 0).toLocaleString("en-IN")} (Redeemable on F&B)`
+              : `Entry · ₹${(done.total || 0).toLocaleString("en-IN")}`,
+            qty:          guests || 1,
+            total:        totalStr,
+            phone:        done.phone,
+            club_name:    "HOD — House of Dopamine",
+            club_phone:   "+91 96864 44906",
+            club_address: "Koramangala 7th Block, Bengaluru",
+            wallet_link:  signedUrl,
+            qr_url:       `https://hodclub.in/?verify=${encodeURIComponent(done.ref)}`,
+          }),
+        });
         if (r.ok) { setActionMsg(`✅ Email sent to ${addr}`); setEmailStatus(`Sent to ${addr}`); }
         else { setActionMsg(`⚠ Email failed (HTTP ${r.status}) — use 📷 SHOW QR instead.`); setEmailStatus("Email failed — show QR"); }
       } catch (e) {
@@ -7531,7 +7572,7 @@ function UnifiedWalkInModal({
                   </div>
 
                   {/* 🆕 2026-06-30 (Khushi) — wallet QR HIDDEN by default; the door
-                      girl taps SHOW SCANNER → Manager PIN → QR reveals.
+                      girl taps SHOW SCANNER → Manager PIN (8888) → QR reveals.
                       🆕 2026-07-06 (Khushi) — guestlist = entry log only: NO wallet
                       exists, so the wallet QR/scanner is hidden entirely (the
                       ?wallet= link would open nothing). */}
