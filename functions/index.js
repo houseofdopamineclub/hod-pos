@@ -633,7 +633,6 @@ exports.backfillAggregatorDates = functions
 // reached Firestore because the customer's phone dropped after payment.
 exports.razorpayBookingWebhook = require('./bookingRescueWebhook').razorpayBookingWebhook;
 const staffAuth = require("./staff-auth");
-exports.bootstrapStaffAuth = staffAuth.bootstrapStaffAuth;
 exports.staffLogin = staffAuth.staffLogin;
 exports.setStaffPin = staffAuth.setStaffPin;
 exports.manageStaffAccess = staffAuth.manageStaffAccess;
