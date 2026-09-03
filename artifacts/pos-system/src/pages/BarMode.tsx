@@ -42,12 +42,24 @@ import { physicalFloorLabel } from "@/lib/itemwise-floor";
 // floor-customer "Call Waiter" pings — those are for captains only.
 // import { WaiterCallBanner } from "@/components/WaiterCallBanner";
 
-// Bar approvals use WhatsApp OTP or the server-side manager verifier. No
-// fallback approval credential is embedded in the client.
+// V3 2026-05-11 — Manager PIN hash (sha256('8888')). Same constant as CaptainMode.
+// Kept inline (not imported) so BarMode stays self-contained — rotating this
+// constant in CaptainMode would also need an update here. Acceptable cost for
+// page-isolation; if ever rotated, search both files.
+// (ROTATING Manager PIN — owner-settable, default 8888 — lib/manager-pin.ts.)
+// 🆕 2026-06-24 (Khushi) — WAIVE (NC write-off) is gated by its OWN PIN (1919),
+// separate from the manager discount PIN. sha256("1919"). They cannot tap WAIVE
+// until this PIN is entered correctly.
+const BAR_WAIVE_HASH = "274dfec6e079fb08d6b5771537c54d3f0bd36c64c3d8ed0a4e6d2f201b489274";
+// 🆕 2026-06-26 (Khushi) — Bar discount approval moved off the standalone
+// Manager PIN onto the SAME Manager-WhatsApp-OTP flow Captain uses. The PIN
+// stays only as the silent network-fail fallback and is 959196 (sha256 below).
+const BAR_DISCOUNT_PIN_HASH = "de00cb8591ef351fb5099a4f38e84604a6fa975adb1cd2347fdd1b9995ee9e68";
 
 /** 🆕 2026-06-26 (Khushi) — Manager approval for a BAR discount via a one-time
  *  WhatsApp OTP (server-minted, 10-min, single-use). The captain/bartender
- *  enters the code OR a server-verified Manager PIN. Mirrors CaptainMode's
+ *  enters the code OR the Manager PIN (959196), which stays as a SILENT
+ *  FALLBACK so a weak-wifi night never blocks the bar. Mirrors CaptainMode's
  *  requireManagerApproval. Returns true only on a confirmed OTP or PIN.
  *  Fail-open: a stalled/failed send never blocks — it shows the "use the PIN"
  *  message instead. */
@@ -73,7 +85,7 @@ async function requireBarManagerApproval(reason: string, ctx: OtpContext): Promi
     // 🆕 2026-06-26 (Khushi choice B) — the Manager PIN is a BACKUP that only
     // works when the WhatsApp OTP could NOT be sent. If the code was delivered
     // (sent), only the OTP approves; the PIN is rejected so it can't bypass it.
-    if (!sent && await checkManagerPin(v)) return true;
+    if (!sent && (await sha256(v)) === BAR_DISCOUNT_PIN_HASH) return true;
     // Otherwise verify the OTP server-side (single-use, 10-min expiry).
     if (otp.otpId) {
       const closeVerifyBusy = centeredBusy("🔐 Verifying code…\n\nPlease wait.", true);
@@ -100,7 +112,7 @@ async function requireBarManagerApproval(reason: string, ctx: OtpContext): Promi
 }
 
 // 🆕 2026-06-26 (Khushi) — Bar Mode discount UI is BACK ON, now gated by the
-// Manager-WhatsApp-OTP flow with server-side manager fallback.
+// Manager-WhatsApp-OTP flow (requireBarManagerApproval, PIN 959196 fallback)
 // instead of a standalone PIN. Presets are capped at 50% and the old >50%
 // CUSTOM-PIN path was removed. Wallet-bill discounts persist to
 // walletBillPrintLog.discount and surface in the Bar report DISCOUNT box.
@@ -233,6 +245,10 @@ import type { MenuItem, MenuOverride } from "@/lib/types";
 
 /** Map a MenuItem to its HOD wallet tax class. Only the "food" group is taxable. */
 const taxClassFor = (m: { group: string }): "food" | "drink" => (m.group === "food" ? "food" : "drink");
+
+const BAR_PIN_HASH = "cd5b375fcca729d3d4cefb6567863052dc0492ab4cf4bad829fac633def8a96c";
+const BAR_SALT = "HOD_BAR_2026";
+const BAR_STAFF = ["Arjun", "Siddharth", "Priya", "Rahul", "Meghna"];
 
 const GROUP_LABELS: Record<string, string> = {
   spirits: "🥃 Spirits",
@@ -2890,7 +2906,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
                             setDiscDdOpen(false);
                             if (q <= 0) { setBarDiscPct(0); return; }
                             // 🆕 2026-06-26 (Khushi) — any non-zero discount needs
-                            // Manager approval (WhatsApp OTP or server verification).
+                            // Manager approval (WhatsApp OTP, PIN 959196 fallback).
                             void (async () => {
                               const ok = await requireBarManagerApproval(
                                 `Apply ${q}% discount to this wallet bill.`,
@@ -6304,7 +6320,7 @@ function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffN
         ? `WRITE-OFF ₹${g.amountDue.toLocaleString("en-IN")} for ${g.customerName}`
         : `${effPct}% DISCOUNT on ₹${g.amountDue.toLocaleString("en-IN")} → collect ₹${finalAmt.toLocaleString("en-IN")} (${method.toUpperCase()}) for ${g.customerName}`;
       const promptLabel = method === "waived" ? "WAIVE PIN" : "Manager PIN";
-      // WAIVE and discounts require manager approval.
+      // WAIVE requires its own PIN (1919); discounts require the manager PIN.
       // Validate IN-PLACE so a wrong PIN shows "INCORRECT PIN" inside the prompt
       // (it stays open); the prompt only resolves on the correct PIN or Cancel.
       const pin = await centeredPinPrompt(
@@ -6312,7 +6328,7 @@ function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffN
         true,
         async (entered) =>
           method === "waived"
-            ? await checkManagerPin(entered)
+            ? (await sha256(entered)) === BAR_WAIVE_HASH
             : await checkManagerPin(entered),
       );
       if (!pin) return; // cancelled → bill stays OPEN

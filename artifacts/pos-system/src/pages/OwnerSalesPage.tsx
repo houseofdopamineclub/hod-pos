@@ -197,12 +197,6 @@ export default function OwnerSalesPage() {
   const venue = data?.totals.venue;
   const gst = data?.totals.gst;
   const missingCount = (data?.missingNights.length || 0) + (data?.rebuildingNights.length || 0);
-  const hasReadyNights = Boolean(data?.nights.length);
-  useEffect(() => {
-    if (missingCount === 0) return;
-    const id = window.setInterval(() => { void latestRange.current.load(); }, 15_000);
-    return () => window.clearInterval(id);
-  }, [missingCount]);
   const payRows = gst ? Object.entries(gst.byMode).filter(([label, amount]) => label !== "Other / unallocated" && Math.abs(amount) >= 0.5) : [];
   const payAllocated = payRows.reduce((sum, [, amount]) => sum + amount, 0);
   const payOther = gst ? gst.total - payAllocated : 0;
@@ -268,19 +262,13 @@ export default function OwnerSalesPage() {
         {error ? <div data-testid="status-private-sales-error" style={{ padding: 12, border: "2px solid #B3261E", borderRadius: 9, background: "#FFD6D6", color: "#7A1712", fontWeight: 850, marginBottom: 14 }}>{error}</div> : null}
         {missingCount > 0 ? (
           <div data-testid="status-private-sales-rebuilding" style={{ padding: 12, border: "2px solid #B45309", borderRadius: 9, background: "#FFF4D6", color: "#78350F", fontWeight: 800, marginBottom: 14 }}>
-            {missingCount} night{missingCount === 1 ? "" : "s"} still preparing and will refresh automatically. Available nights are shown; private access never falls back to raw records.
+            {missingCount} night{missingCount === 1 ? "" : "s"} still rebuilding. Available nights are shown; private access never falls back to raw records.
           </div>
         ) : null}
 
         {!data && !error ? <div style={{ border: "2px dashed #000", borderRadius: 12, padding: 36, textAlign: "center", fontWeight: 800, color: C.grey }}>Loading compact sales summaries…</div> : null}
 
-        {data && !hasReadyNights && missingCount > 0 ? (
-          <div data-testid="status-private-sales-waiting" style={{ border: "2px dashed #000", borderRadius: 12, padding: 36, textAlign: "center", fontWeight: 850, color: C.grey }}>
-            Preparing this range securely… This page checks again every 15 seconds. No incorrect zero totals will be shown.
-          </div>
-        ) : null}
-
-        {data && hasReadyNights && venue && gst && view === "venue" ? (
+        {data && venue && gst && view === "venue" ? (
           <>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 11, marginBottom: 16 }}>
               <Tile label="Base Price" value={inr(effective.base)} />
@@ -368,7 +356,7 @@ export default function OwnerSalesPage() {
           </>
         ) : null}
 
-        {data && hasReadyNights && venue && gst && view === "report" ? (
+        {data && venue && gst && view === "report" ? (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 14 }}>
             <div style={{ display: "grid", gap: 14, alignContent: "start" }}>
               <Section title="Sales" rows={[

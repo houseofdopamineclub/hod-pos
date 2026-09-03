@@ -11,7 +11,7 @@ import {
   serverVerifyPin,
   type ServerLoginResult,
 } from "./staff-auth";
-import { auth, authReady, resetToAnonymous } from "./firebase";
+import { auth, resetToAnonymous } from "./firebase";
 
 // 🆕 2026-05-25 (Khushi) — Per-staff login v2:
 //   • 10-hour absolute session (was 9hr) — auto-logout 10h after first login.
@@ -56,14 +56,47 @@ function clearSession() {
   try { localStorage.removeItem(SESSION_KEY); } catch {}
 }
 
-// Optional, synthetic development identity. There is deliberately no literal
-// credential: local developers must supply VITE_DEV_STAFF_PIN in a non-prod
-// environment. Vite replaces the whole branch with [] in production.
-const DEV_STAFF_PIN = import.meta.env.DEV ? import.meta.env.VITE_DEV_STAFF_PIN : undefined;
-const FALLBACK_STAFF: StaffMember[] =
-  import.meta.env.DEV && /^\d{4,6}$/.test(DEV_STAFF_PIN || "")
-    ? [{ id: "DEV001", name: "Development Admin", pin: DEV_STAFF_PIN, role: "admin", active: true } as StaffMember]
-    : [];
+/**
+ * 🆕 2026-05-25 (Khushi GO-LIVE) — Full staff roster with random 4-digit PINs.
+ * IDs are CAPITALISED, NO DASH (HOD001 not hod-001) per Khushi's spec.
+ * Multi-role users (Ganesh, Tejas) use `roles: [...]`.
+ * Admin tier (Muniraju/Manjunatha/Santhosh/Satish) gets FULL access (door +
+ * captain + bar + KDS + admin dashboard) via the "admin" role's implicit
+ * grant in hasRole().
+ */
+const FALLBACK_STAFF: StaffMember[] = [
+  // 🔴 Owner — universal backdoor. Seed default 0000; the LIVE pin is rotated
+  // via Boss → Staff → "Boss / Owner PIN" card (OTP-gated) which writes
+  // posStaff/OWNER111 {pin} — Firestore FIELD-MERGES over this seed, so the
+  // Firestore pin wins on every online tablet. This seed only applies when
+  // the roster can't load (fail-open, same as every seeded staffer).
+  { id: "OWNER111", name: "Owner", pin: "0000", role: "admin", active: true },
+  // 🔴 Admin tier — full access to every mode + admin dashboard.
+  { id: "HOD001", name: "Muniraju N", pin: "4729", role: "admin", active: true },
+  { id: "HOD002", name: "Manjunatha R K", pin: "8316", role: "admin", active: true },
+  { id: "HOD003", name: "Santhosh S", pin: "5274", role: "admin", active: true },
+  { id: "HOD146", name: "Satish Kumar", pin: "9183", role: "admin", active: true },
+  // 🚪 Door only (hostess role)
+  { id: "HOD129", name: "Lhaipichong Kipgen (Zaneth)", pin: "3856", role: "hostess", active: true },
+  { id: "HOD133", name: "Ragini Jamatia", pin: "6471", role: "hostess", active: true },
+  // 👨‍✈️ Captain only
+  { id: "HOD013", name: "Amber Chettri", pin: "5639", role: "captain", active: true },
+  { id: "HOD019", name: "Sachin Thapa", pin: "8174", role: "captain", active: true },
+  { id: "HOD145", name: "Rabindranath Saren", pin: "4528", role: "captain", active: true },
+  { id: "HOD077", name: "Sumith J D", pin: "7963", role: "captain", active: true },
+  { id: "HOD084", name: "Adarsh Gurung", pin: "3815", role: "captain", active: true },
+  { id: "HOD009", name: "Zholuto Venuh", pin: "6294", role: "captain", active: true },
+  { id: "HOD108", name: "Pemba Tshering Tamang", pin: "9527", role: "captain", active: true },
+  // 🍸 Bar only (bartender role)
+  { id: "HOD150", name: "Aman Chettri", pin: "4762", role: "bartender", active: true },
+  { id: "HOD151", name: "Prakash", pin: "8395", role: "bartender", active: true },
+  { id: "HOD168", name: "Deepak Sha", pin: "5148", role: "bartender", active: true },
+  { id: "HOD172", name: "Atsa", pin: "7236", role: "bartender", active: true },
+  // 🔀 Multi-role (captain + bar)
+  { id: "HOD005", name: "Ganesh Poojary", pin: "2947", role: "captain", roles: ["captain", "bartender"], active: true },
+  // 🔀 Multi-role (door + captain + bar)
+  { id: "HOD086", name: "Tejas R", pin: "3691", role: "hostess", roles: ["hostess", "captain", "bartender"], active: true },
+];
 
 /** 🚪 Exposed for the "Seed Staff" button in AdminPage. */
 export const DOOR_STAFF_SEED: StaffMember[] = FALLBACK_STAFF;
@@ -168,23 +201,11 @@ export function StaffProvider({ children }: { children: ReactNode }) {
   // 🩹 2026-07-04 (Boss PIN live bug) — heal an orphaned {pin}-only OWNER111
   // doc AT APP BOOT on every tablet, not just when the Boss→Staff card mounts:
   // subscribeToStaff orderBy("name") can't see a doc without `name`, so a
-  // half-written rotation can leave an obsolete development seed live. One tiny read per
+  // half-written rotation leaves seed 0000 live everywhere. One tiny read per
   // boot; fail-open inside the helper.
-  useEffect(() => {
-    if (!STAFF_AUTH_ENABLED) healOwnerStaffDoc("OWNER111").catch(() => {});
-  }, []);
+  useEffect(() => { healOwnerStaffDoc("OWNER111").catch(() => {}); }, []);
 
   useEffect(() => {
-    // Strict production rules expose the full roster only to management.
-    // Login/restoration use server-minted claims and do not need a roster read.
-    if (STAFF_AUTH_ENABLED) {
-      const roles = currentStaff ? rolesOf(currentStaff) : new Set<StaffRole>();
-      if (!currentStaff || (!roles.has("admin") && !roles.has("manager"))) {
-        setFirestoreStaff([]);
-        setFirestoreFailed(true);
-        return;
-      }
-    }
     let receivedData = false;
     fallbackTimer.current = setTimeout(() => {
       if (!receivedData) setFirestoreFailed(true);
@@ -203,9 +224,7 @@ export function StaffProvider({ children }: { children: ReactNode }) {
       unsub();
       if (fallbackTimer.current) clearTimeout(fallbackTimer.current);
     };
-  // Re-subscribe after a management login; operational roles intentionally
-  // never request the PII-bearing staff roster.
-  }, [currentStaff]);
+  }, []);
 
   // 🆕 2026-05-25 — MERGE Firestore staff with FALLBACK_STAFF roster.
   // Firestore wins on duplicate IDs (admin overrides take effect when Khushi
@@ -246,47 +265,20 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     return Array.from(byId.values());
   })();
 
-  // Restore persisted presentation state. In production the Firebase custom
-  // token (including its server-minted claims), never localStorage, supplies
-  // identity and roles. activeMode remains a UI preference only.
+  // Restore persisted session once staff list is available.
   useEffect(() => {
-    if (currentStaff) return;
+    if (currentStaff || allStaff.length === 0) return;
     const s = readSession();
     if (!s) return;
+    // 🆕 Path A — under server auth the Firebase session IS the identity
+    // (custom-token uid === staffId). Only restore the local session when the
+    // matching Firebase session also survived; a stale/anonymous Firebase
+    // session means Firestore would deny every staff write anyway.
     if (STAFF_AUTH_ENABLED) {
-      let cancelled = false;
-      void authReady.then(async () => {
-        const user = auth.currentUser;
-        if (!user || user.uid !== s.staffId) { clearSession(); return; }
-        const token = await user.getIdTokenResult();
-        const c = token.claims;
-        if (cancelled) return;
-        if (c.staffId !== s.staffId || typeof c.role !== "string" || typeof c.staffName !== "string") {
-          clearSession();
-          return;
-        }
-        const restored = {
-          id: s.staffId,
-          name: c.staffName,
-          pin: "",
-          role: c.role,
-          roles: Array.isArray(c.roles) ? c.roles : undefined,
-          active: true,
-          canSettle: c.canSettle === true,
-          canRedeem: c.canRedeem === true,
-          canWalletScan: c.canRedeem === true,
-          kdsAccess: typeof c.kdsAccess === "string" ? c.kdsAccess : undefined,
-          menuAccess: c.menuAccess === true,
-          eventsAccess: c.eventsAccess === true,
-          canSettleBillDue: c.canSettleBillDue === true,
-        } as StaffMember;
-        setCurrentStaff(restored);
-        setSessionExpiresAt(s.expiresAt);
-        setActiveModeState(s.activeMode ?? null);
-      }).catch(() => clearSession());
-      return () => { cancelled = true; };
+      const uid = auth.currentUser?.uid;
+      if (!uid) return;               // Firebase still restoring — retry on next roster tick
+      if (uid !== s.staffId) { clearSession(); return; }
     }
-    if (allStaff.length === 0) return;
     const found = allStaff.find((m) => m.id === s.staffId && m.active);
     if (found) {
       setCurrentStaff(found);
@@ -295,7 +287,6 @@ export function StaffProvider({ children }: { children: ReactNode }) {
     } else {
       clearSession();
     }
-    return undefined;
   }, [allStaff, currentStaff]);
 
   // 🆕 2026-07-03 (live bug: staffer set to BAR-only KDS but tablet still
@@ -307,7 +298,6 @@ export function StaffProvider({ children }: { children: ReactNode }) {
   // does NOT log anyone out (missing/inactive row mid-shift = leave session
   // alone, fail-open — deactivation still blocks the NEXT login/restore).
   useEffect(() => {
-    if (STAFF_AUTH_ENABLED) return;
     if (!currentStaff?.id || allStaff.length === 0) return;
     const live = allStaff.find((m) => m.id === currentStaff.id);
     if (!live || live.active === false) return;
