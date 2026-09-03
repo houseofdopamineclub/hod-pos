@@ -4,7 +4,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { useStaff, DOOR_STAFF_SEED } from "@/lib/staff-context";
-import { STAFF_AUTH_ENABLED, serverSetStaffPin } from "@/lib/staff-auth";
+import { STAFF_AUTH_ENABLED, serverManageStaff, serverSetStaffPin } from "@/lib/staff-auth";
 import { HOD_MENU_ITEMS, HOD_CATEGORY_LABELS } from "@/lib/hod-menu";
 import type { StaffMember, MenuOverride, StaffRole } from "@/lib/types";
 import {
@@ -18,7 +18,7 @@ import { FEATURES } from "@/lib/feature-flags";
 import { checkManagerPin, getManagerPinInfo, setManagerPin, type ManagerPinInfo } from "@/lib/manager-pin";
 import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp } from "@/lib/manager-otp";
 import { centeredPinPrompt, centeredTextPrompt, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
-import { getTabletFloor, setTabletFloor, type TabletFloor, sha256,
+import { getTabletFloor, setTabletFloor, type TabletFloor,
   listSuspendedCaptainsToday, unlockCaptainVoids, type CaptainVoidStats,
   CaptainVoidStatsRulesError,
   subscribeToDoorPricingSettings, updateDoorPricingSettings, type DoorPricingSettings,
@@ -42,7 +42,7 @@ import DoorCoversPage from "./DoorCoversPage";
 import BillReprintTab from "./BillReprintTab";
 import OwnerSalesLinkCard from "@/components/OwnerSalesLinkCard";
 
-// ROTATING Manager PIN (owner-settable in Boss → Staff, default 8888 —
+// ROTATING Manager PIN (owner-settable in Boss → Staff —
 // lib/manager-pin.ts).
 async function requireManagerPinAdmin(reason: string): Promise<boolean> {
   const pin = await centeredTextPrompt("MANAGER PIN REQUIRED", `🔒 MANAGER PIN REQUIRED\n\n${reason}\n\nENTER 4-DIGIT MANAGER PIN:`, { brutalist: true });
@@ -138,7 +138,7 @@ function ManagerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; 
             {info === null ? "Checking current PIN…"
               : info.custom
                 ? <>Custom PIN active{info.updatedAtMs ? ` · changed ${new Date(info.updatedAtMs).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}{info.updatedBy ? ` by ${info.updatedBy}` : ""}</>
-                : "Default PIN (8888) — consider setting your own."}
+                : "No custom Manager PIN is configured."}
           </div>
         </div>
         {!open && (
@@ -207,14 +207,12 @@ function ManagerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; 
 
 // ════════════════════════════════════════════════════════════════════════
 // 🆕 2026-07-04 (Khushi) — ROTATING BOSS / OWNER PIN, owner card (Staff tab).
-// The Boss-Mode login PIN was the hard-coded OWNER111 seed pin (0000) in
-// staff-context FALLBACK_STAFF. posStaff FIELD-MERGES over that seed
+// Legacy development builds stored the owner PIN in the fallback roster.
+// posStaff FIELD-MERGES over that seed
 // (Firestore wins), so writing posStaff/OWNER111 {pin} rotates the Boss
 // login on every ONLINE tablet instantly (live subscribeToStaff listener).
 // Same strict WhatsApp-OTP gate as the Manager PIN card: no OTP → no change,
-// old PIN keeps working (fail-open). NOTE (accepted tradeoff, same as the
-// whole roster): a tablet whose Firestore roster never loads falls back to
-// the in-app seed (0000) — identical to every other seeded staff PIN.
+// old PIN keeps working in that development-only flow.
 // ════════════════════════════════════════════════════════════════════════
 const OWNER_PIN_OTP_KEY = "owner-pin-change";
 const OWNER_STAFF_ID = "OWNER111";
@@ -231,12 +229,12 @@ function OwnerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; ow
   const [msg, setMsg] = useState("");
 
   const ownerRow = allStaff.find((s) => s.id === OWNER_STAFF_ID);
-  const isDefault = (ownerRow?.pin || "0000") === "0000";
+  const isDefault = false;
 
   // 🩹 SELF-HEAL + STATUS (live bug 2026-07-04): an earlier rotation wrote a
   // {pin}-only posStaff/OWNER111 doc; subscribeToStaff orderBy("name")
-  // excludes docs missing `name`, so no tablet ever saw the new PIN and seed
-  // 0000 kept logging in. healOwnerStaffDoc (awaits authReady — a pre-auth
+  // excludes docs missing `name`, so no tablet ever saw the new PIN.
+  // healOwnerStaffDoc (awaits authReady — a pre-auth
   // read silently failed before) patches name/role/active in; it ALSO runs at
   // app boot via StaffProvider. Here we additionally surface the cloud truth
   // on the card so "did my change actually take?" is answerable at a glance.
@@ -260,7 +258,6 @@ function OwnerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; ow
     setErr(""); setMsg("");
     if (!/^\d{4}$/.test(p1)) { setErr("New PIN must be exactly 4 digits."); return; }
     if (p1 !== p2) { setErr("The two PINs don't match."); return; }
-    if (p1 === "0000") { setErr("0000 is the old default — pick a different PIN."); return; }
     // Boss login is PIN-ONLY, so the owner PIN must not collide with ANY other
     // staff PIN (a clash would log the boss tile in as that staffer instead).
     const clash = allStaff.find((s) => s.id !== OWNER_STAFF_ID && s.active !== false && s.pin === p1);
@@ -295,17 +292,18 @@ function OwnerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; ow
       if (lateClash) { setErr(`⚠ That PIN is now used by ${lateClash.name} — PIN NOT changed. Pick another.`); resetFlow(); return; }
       // ⚠ MUST include `name` — subscribeToStaff orders by name and Firestore
       // orderBy SILENTLY EXCLUDES docs missing that field. A {pin}-only doc is
-      // invisible to every tablet's roster listener → seed 0000 keeps working
+      // invisible to every tablet's roster listener
       // (live bug 2026-07-04). role/active included so the doc stands alone.
       if (STAFF_AUTH_ENABLED) {
         // 🆕 Path A — the roster doc NEVER carries a plaintext pin (v9 rules
         // reject the `pin` key). The PIN goes to the setStaffPin cloud
         // function, which hashes it server-side.
-        await updateStaffMember(OWNER_STAFF_ID, {
+        const managed = await serverManageStaff("update", OWNER_STAFF_ID, {
           name: ownerRow?.name || "Owner",
           role: ownerRow?.role || "admin",
           active: true,
         });
+        if (!managed.ok) throw new Error(managed.reason || "roster update failed");
         const pr = await serverSetStaffPin(OWNER_STAFF_ID, p1);
         if (!pr.ok) {
           setErr("❌ SERVER REJECTED THE PIN CHANGE — Boss PIN NOT changed. Check WiFi and try again.");
@@ -343,7 +341,7 @@ function OwnerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; ow
           <h3 className="text-sm font-black uppercase">🗝 Boss / Owner PIN</h3>
           <div className="text-xs font-semibold mt-1" style={{ color: "#444" }}>
             {isDefault
-              ? "Default PIN (0000) — anyone who knows it can open Boss Mode. Change it."
+              ? "Legacy development default active — change it."
               : "Custom Boss PIN active (Boss-Mode login on every tablet)."}
           </div>
           {/* 🩹 Cloud-truth line (2026-07-04 live bug) — shows whether a rotated
@@ -354,23 +352,10 @@ function OwnerPinCard({ ownerName, ownerId, ownerRole }: { ownerName: string; ow
           }}>
             {cloudStatus === "checking" && "Checking saved PIN record…"}
             {cloudStatus === "ok" && "✓ Custom PIN saved & active on all online tablets."}
-            {cloudStatus === "healed" && "✓ Repaired an incomplete PIN record — your changed PIN is now active on all online tablets (0000 no longer works)."}
-            {cloudStatus === "missing" && "No custom PIN saved yet — the default 0000 is still the Boss PIN."}
+            {cloudStatus === "healed" && "✓ Repaired an incomplete PIN record — your changed PIN is now active on all online tablets."}
+            {cloudStatus === "missing" && "No custom PIN is saved."}
             {cloudStatus === "error" && "⚠ Couldn't check the saved PIN record (network) — will retry next time this page opens."}
           </div>
-          {/* 🚨 2026-07-05 live bug — a seeded "Admin" staff row ALSO had PIN
-              0000, so 0000 kept opening Boss Mode even after the Owner PIN was
-              rotated & saved. Surface ANY other active staffer holding 0000 so
-              a leftover backdoor row is impossible to miss. */}
-          {(() => {
-            const other0000 = allStaff.filter((s) => s.active && s.pin === "0000" && s.id !== OWNER_STAFF_ID);
-            if (other0000.length === 0) return null;
-            return (
-              <div className="text-[11px] font-black mt-1" style={{ color: "#DC2626" }}>
-                🚨 {other0000.map((s) => s.name || s.id).join(", ")} also has PIN 0000 and can open admin screens — turn that staffer OFF in the list below (Active toggle) to fully block 0000.
-              </div>
-            );
-          })()}
         </div>
         {!open && (
           <button onClick={() => { setOpen(true); setMsg(""); setErr(""); }}
@@ -743,7 +728,11 @@ export default function AdminPage() {
         name, phone, role: newStaff.role, roles, active: true,
         ...(STAFF_AUTH_ENABLED ? {} : { pin: newStaff.pin }),
       } as Omit<StaffMember, "id">;
-      const res = await upsertStaffMember(empId, rosterDoc);
+      const managed = STAFF_AUTH_ENABLED
+        ? await serverManageStaff("create", empId, rosterDoc)
+        : { ok: true, result: await upsertStaffMember(empId, rosterDoc) };
+      if (!managed.ok) throw new Error(managed.reason || "roster create failed");
+      const res = managed.result;
       if (res === "existed") { setStaffMsg(`❌ EMPLOYEE ID ${empId} ALREADY EXISTS — USE EDIT`); return; }
       if (STAFF_AUTH_ENABLED) {
         const pr = await serverSetStaffPin(empId, newStaff.pin);
@@ -788,7 +777,12 @@ export default function AdminPage() {
     // function (hashed server-side); the roster doc never carries plaintext.
     if (newPin && !STAFF_AUTH_ENABLED) patch.pin = newPin;
     try {
-      await updateStaffMember(editStaff.id, patch);
+      if (STAFF_AUTH_ENABLED) {
+        const managed = await serverManageStaff("update", editStaff.id, patch);
+        if (!managed.ok) throw new Error(managed.reason || "roster update failed");
+      } else {
+        await updateStaffMember(editStaff.id, patch);
+      }
       if (newPin && STAFF_AUTH_ENABLED) {
         const pr = await serverSetStaffPin(editStaff.id, newPin);
         if (!pr.ok) {
@@ -1036,7 +1030,11 @@ export default function AdminPage() {
                       // server-side via the setStaffPin cloud function below.
                       const seedDoc = (STAFF_AUTH_ENABLED ? rest : { ...rest, pin: seedPin }) as Omit<StaffMember, "id">;
                       try {
-                        const result = await upsertStaffMember(id!, seedDoc);
+                        const managed = STAFF_AUTH_ENABLED
+                          ? await serverManageStaff("create", id!, seedDoc)
+                          : { ok: true, result: await upsertStaffMember(id!, seedDoc) };
+                        if (!managed.ok) throw new Error(managed.reason || "roster create failed");
+                        const result = managed.result;
                         if (result === "created" && STAFF_AUTH_ENABLED && seedPin) {
                           const pr = await serverSetStaffPin(id!, seedPin);
                           if (!pr.ok) failures.push(`${id} (pin not set — edit them and set a PIN)`);
@@ -1182,14 +1180,20 @@ export default function AdminPage() {
                           login() requires active, so toggling it off would kill the
                           Boss-Mode PIN on every tablet (delete is already blocked). */}
                       {(hasRole("admin") || !isEffectivelyElevated(s)) && s.id !== OWNER_STAFF_ID && (
-                        <button onClick={() => s.id && updateStaffMember(s.id, { active: !s.active })}
+                        <button onClick={() => s.id && (STAFF_AUTH_ENABLED
+                          ? serverManageStaff("update", s.id, { active: !s.active })
+                          : updateStaffMember(s.id, { active: !s.active }))}
                           className="text-xs px-2 py-1 font-bold"
                           style={{ background: s.active ? "#E8FFF5" : "#FFF0EE", color: s.active ? "#23A094" : "#FF5733", border: `2px solid ${s.active ? "#23A094" : "#FF5733"}`, boxShadow: SHADOW_SM }}>
                           {s.active ? "Active" : "Inactive"}
                         </button>
                       )}
                       {hasRole("admin") && s.role !== "admin" && (
-                        <button onClick={async () => { if (s.id && (await centeredConfirm("DELETE STAFF", `Delete ${s.name}? This cannot be undone.`, "YES", "CANCEL", true))) deleteStaffMember(s.id); }}
+                        <button onClick={async () => {
+                          if (!s.id || !(await centeredConfirm("DELETE STAFF", `Delete ${s.name}? This cannot be undone.`, "YES", "CANCEL", true))) return;
+                          if (STAFF_AUTH_ENABLED) await serverManageStaff("delete", s.id);
+                          else await deleteStaffMember(s.id);
+                        }}
                           className="text-xs px-2 py-1 font-bold"
                           style={{ background: "#FFF0EE", color: "#FF5733", border: "2px solid #FF5733", boxShadow: SHADOW_SM }}>Delete</button>
                       )}
@@ -1223,7 +1227,6 @@ export default function AdminPage() {
                         🔐 PIN is secured on the server — it can't be viewed. Forgot it? Type a new PIN below and Save.
                       </div>
                     ) : (() => {
-                      const OWNER_VIEW_PIN = "33333"; // owner master PIN — change here when the owner updates it
                       const origPin = allStaff.find(s => s.id === editStaff.id)?.pin || "";
                       const shown = revealedPin !== null;
                       return (
@@ -1238,7 +1241,7 @@ export default function AdminPage() {
                               if (!origPin) { setStaffMsg("❌ NO PIN ON RECORD FOR THIS STAFF"); return; }
                               const entered = await centeredPinPrompt(
                                 `Enter the OWNER PIN to view ${editStaff?.name}'s PIN.`, true,
-                                (pin) => pin === OWNER_VIEW_PIN || (hasRole("admin") && !!currentStaff?.pin && pin === currentStaff.pin),
+                                (pin) => hasRole("admin") && !!currentStaff?.pin && pin === currentStaff.pin,
                               );
                               if (entered) {
                                 setRevealedPin(origPin);
@@ -1715,8 +1718,6 @@ export default function AdminPage() {
 // ════════════════════════════════════════════════════════════════════════
 // CAPTAIN VOID LOCKS TAB
 // ════════════════════════════════════════════════════════════════════════
-const ADMIN_HASH_LOCKS = "888df25ae35772424a560c7152a1de794440e0ea5cfee62828333a456a506e05";
-
 function CaptainLocksTab({ adminName }: { adminName: string }) {
   const [rows, setRows] = useState<CaptainVoidStats[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1743,12 +1744,14 @@ function CaptainLocksTab({ adminName }: { adminName: string }) {
       `Reason locked: ${row.suspendReason || "—"}\n\n` +
       `This RESETS their void counter to 0 — they get a fresh cap.\n` +
       `Make sure you've spoken to them on the phone first.\n\n` +
-      `ENTER 4-DIGIT ADMIN PIN (9999):`,
+      `ENTER MANAGER PIN:`,
       { brutalist: true }
     );
     if (!pin) return;
-    const h = await sha256(pin.trim());
-    if (h !== ADMIN_HASH_LOCKS) { await centeredAlert("WRONG PIN", "❌ WRONG ADMIN PIN.", "error", true); return; }
+    if (!(await checkManagerPin(pin))) {
+      await centeredAlert("WRONG PIN", "❌ WRONG MANAGER PIN.", "error", true);
+      return;
+    }
     setUnlocking(row.id);
     try {
       await unlockCaptainVoids(row.id, adminName);
@@ -1849,7 +1852,7 @@ match /voidNotificationsQueue/{docId} {
         <div style={{ lineHeight: 1.6, fontWeight: 500 }}>
           • Every captain has a nightly cap: <strong>5 voids OR ₹3,000 in voided value</strong>.<br/>
           • Hit either → captain is auto-suspended from FURTHER voids that night.<br/>
-          • Captain calls you → you tap <strong>🔓 Unlock</strong> + enter Admin PIN (9999).<br/>
+          • Captain calls you → you tap <strong>🔓 Unlock</strong> + enter a manager PIN.<br/>
           • Counter resets to 0; they get a fresh cap.<br/>
           • Every unlock is recorded on the same Firestore doc for the audit.
         </div>

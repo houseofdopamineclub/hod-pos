@@ -28,6 +28,7 @@ import {
 import { centeredAlert, centeredConfirm, centeredPinPrompt } from "@/lib/centered-ui";
 import { checkManagerPin } from "@/lib/manager-pin";
 import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp } from "@/lib/manager-otp";
+import { StaffLogin } from "@/components/StaffLogin";
 
 // 🆕 2026-07-02 (Khushi — BAR KDS) — the KDS screen now serves FOUR stations:
 // both kitchens AND both bars. A bar tablet opens this same screen and taps
@@ -43,60 +44,9 @@ const STATION_META: Record<KdsStation, { chip: string; title: string; badge: str
 };
 const STATION_KEY = "hod_kds_station";
 
-// 🔐 PIN prompt for kitchen tablet — chef enters 4-digit PIN to access the
-// screen. Uses the shared staff context (same one captain/bar/admin use)
-// so seeded chefs (PIN 7001 / 7002) and any manager/admin work out-of-box.
-// 🛟 Fallback: if Firestore staff list is empty AND fallback list also
-// missing (rare), the staff context surfaces the error; chef can refresh.
+// Kitchen uses the same server-side staff login as every other POS mode.
 function KitchenLogin() {
-  const { login, allStaff } = useStaff();
-  const [pin, setPin] = useState("");
-  const [error, setError] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { inputRef.current?.focus(); }, []);
-
-  const tryLogin = () => {
-    setError("");
-    if (pin.length < 4) { setError("PIN must be 4 digits"); return; }
-    const ok = login(pin);
-    if (!ok) { setError("Wrong PIN — try again"); setPin(""); inputRef.current?.focus(); }
-  };
-
-  return (
-    <div style={{ minHeight: "100vh", background: "#F4F4F0", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, position: "relative" }}>
-      {/* 🚪 2026-05-26 (Khushi) — BACK button on KITCHEN LOGIN too so chef
-          tablet isn't trapped if opened by mistake. Mirrors StaffLogin. */}
-      <Link href="/"
-        style={{ position: "absolute", top: 16, left: 16, padding: "10px 14px", borderRadius: 6, background: "#FF90E8", border: "2px solid #000", color: "#000", fontWeight: 800, fontSize: 13, textDecoration: "none", letterSpacing: 0.5, cursor: "pointer", zIndex: 10 }}>
-        ← BACK
-      </Link>
-      <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: "36px 32px", width: "100%", maxWidth: 380, textAlign: "center" }}>
-        <div style={{ fontSize: 48, marginBottom: 12 }}>🍳</div>
-        <div style={{ fontSize: 26, fontWeight: 900, color: "#000", marginBottom: 6, letterSpacing: 1 }}>KITCHEN LOGIN</div>
-        <div style={{ fontSize: 13, color: "#6B6B6B", marginBottom: 24 }}>HOD — House of Dopamine</div>
-        <input
-          ref={inputRef}
-          type="password"
-          inputMode="numeric"
-          pattern="[0-9]*"
-          maxLength={6}
-          value={pin}
-          onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
-          onKeyDown={(e) => e.key === "Enter" && tryLogin()}
-          placeholder="ENTER 4-DIGIT PIN"
-          style={{ width: "100%", padding: "16px 18px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 22, textAlign: "center", letterSpacing: 8, outline: "none", marginBottom: 14, boxSizing: "border-box" }}
-        />
-        {error && <div style={{ fontSize: 14, color: "#FF5733", fontWeight: 700, marginBottom: 12 }}>{error}</div>}
-        <button
-          onClick={tryLogin}
-          style={{ width: "100%", padding: 16, borderRadius: 6, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 18, fontWeight: 900, letterSpacing: 1, cursor: "pointer" }}
-        >ENTER KITCHEN</button>
-        <div style={{ fontSize: 11, color: "#6B6B6B", marginTop: 16 }}>
-          {allStaff.length === 0 ? "⏳ Loading staff list…" : "🛟 Default chef PINs: 7001 · 7002"}
-        </div>
-      </div>
-    </div>
-  );
+  return <StaffLogin allowedRoles={["chef", "captain"]} title="KITCHEN LOGIN" emoji="🍳" />;
 }
 
 function ageMinutes(it: HodKDSItem): number {
