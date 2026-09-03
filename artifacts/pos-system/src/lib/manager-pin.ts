@@ -1,8 +1,8 @@
 // ════════════════════════════════════════════════════════════════════════
 // HOD — Rotating Manager PIN (2026-07-03, Khushi request)
 //
-// The Manager PIN used to be a hard-coded sha256("8888") constant duplicated
-// across 8 pages. Khushi (owner) wants to be able to CHANGE it herself —
+// The Manager PIN used to be hard-coded across several pages. The owner can
+// change it herself —
 // owner-only, WhatsApp-OTP-verified (AdminPage → Staff tab card).
 //
 // Storage: posStaff/managerPinConfig  { pinHash, pinUpdatedAt, pinUpdatedBy }
@@ -13,13 +13,8 @@
 //    orderBy field). It has no `pin` field either, so staff-PIN login and
 //    verifyManagerPin (staff-roster path) can never match it.
 //
-// Fail-open contract (venue floor must never be blocked):
-//  • Doc unset / unreadable and no cache → DEFAULT 8888 still works.
-//  • Once a rotated hash has been seen, it's cached in localStorage so a
-//    reload on bad wifi keeps enforcing the ROTATED pin (default stops
-//    working the moment any tablet has seen the rotation).
-//  • On a mismatch we force ONE fresh re-fetch (bounded, 1 read) in case the
-//    pin was rotated seconds ago on another device.
+// Production verification is server-side and fail-closed. The legacy helper is
+// available only to development and has no built-in credential.
 // ════════════════════════════════════════════════════════════════════════
 
 import { doc, getDoc, setDoc, serverTimestamp, Timestamp } from "firebase/firestore";
@@ -32,9 +27,8 @@ import { sha256 } from "./firestore-hod";
 // staffer's personal PIN (superset of the legacy behaviour).
 import { STAFF_AUTH_ENABLED, serverVerifyManagerPin } from "./staff-auth";
 
-// sha256("8888") — the historical hard-coded Manager PIN.
-export const DEFAULT_MANAGER_PIN_HASH =
-  "2926a2731f4b312c08982cacf8061eb14bf65c1a87cc5d70e864e079c6220731";
+const DEV_MANAGER_PIN_HASH =
+  import.meta.env.DEV ? (import.meta.env.VITE_DEV_MANAGER_PIN_HASH || "") : "";
 
 const PIN_DOC_PATH = ["posStaff", "managerPinConfig"] as const;
 const LS_KEY = "hod_mgr_pin_hash_v1";
@@ -59,7 +53,7 @@ function lsSet(h: string): void {
 /** Best-known active hash WITHOUT any network read (session cache →
  *  localStorage → default). */
 function bestKnownHash(): string {
-  return cachedHash || lsGet() || DEFAULT_MANAGER_PIN_HASH;
+  return cachedHash || lsGet() || DEV_MANAGER_PIN_HASH;
 }
 
 /** Fetch the active hash (one-shot getDoc, TTL-cached, single-flight).
@@ -72,7 +66,7 @@ async function loadActiveHash(force = false): Promise<string> {
     try {
       const snap = await getDoc(doc(db, PIN_DOC_PATH[0], PIN_DOC_PATH[1]));
       const raw = snap.exists() ? (snap.data() as Record<string, unknown>).pinHash : null;
-      const h = typeof raw === "string" && /^[0-9a-f]{64}$/.test(raw) ? raw : DEFAULT_MANAGER_PIN_HASH;
+      const h = typeof raw === "string" && /^[0-9a-f]{64}$/.test(raw) ? raw : DEV_MANAGER_PIN_HASH;
       cachedHash = h;
       fetchedAt = Date.now();
       lsSet(h);
@@ -122,7 +116,7 @@ export async function checkManagerPin(pin: string): Promise<boolean> {
 }
 
 export interface ManagerPinInfo {
-  custom: boolean;            // false = still the default 8888
+  custom: boolean;
   updatedAtMs: number | null;
   updatedBy: string | null;
 }
@@ -136,12 +130,12 @@ export async function getManagerPinInfo(): Promise<ManagerPinInfo> {
     const d = snap.data() as Record<string, unknown>;
     const raw = typeof d.pinHash === "string" ? d.pinHash : null;
     const ts = d.pinUpdatedAt instanceof Timestamp ? d.pinUpdatedAt.toMillis() : null;
-    const custom = !!raw && /^[0-9a-f]{64}$/.test(raw) && raw !== DEFAULT_MANAGER_PIN_HASH;
+    const custom = !!raw && /^[0-9a-f]{64}$/.test(raw) && raw !== DEV_MANAGER_PIN_HASH;
     if (raw) { cachedHash = /^[0-9a-f]{64}$/.test(raw) ? raw : cachedHash; fetchedAt = Date.now(); if (cachedHash) lsSet(cachedHash); }
     return { custom, updatedAtMs: ts, updatedBy: typeof d.pinUpdatedBy === "string" ? d.pinUpdatedBy : null };
   } catch {
     const known = bestKnownHash();
-    return { custom: known !== DEFAULT_MANAGER_PIN_HASH, updatedAtMs: null, updatedBy: null };
+    return { custom: !!known && known !== DEV_MANAGER_PIN_HASH, updatedAtMs: null, updatedBy: null };
   }
 }
 

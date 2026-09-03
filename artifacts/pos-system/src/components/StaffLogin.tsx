@@ -161,6 +161,10 @@ export function StaffLogin({ allowedRoles, title, subtitle, emoji = "🪩", onSu
         setError("Network error — check WiFi and try again.");
         return;
       }
+      if (res.reason === "service_unavailable") {
+        setError("Staff login service unavailable — contact admin.");
+        return;
+      }
       registerLocalFail("Wrong ID or PIN");
     } finally {
       setBusy(false);
