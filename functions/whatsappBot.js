@@ -3168,7 +3168,6 @@ function publicMenuRequestRoute(req) {
 function publicMenuOrigin(req) {
   const origin = String(req.get("origin") || "");
   if (origin === "https://hodclub.in" || origin === "https://www.hodclub.in") return origin;
-  if (/^https:\/\/[a-z0-9-]+\.replit\.(?:dev|app)$/i.test(origin)) return origin;
   return "";
 }
 
