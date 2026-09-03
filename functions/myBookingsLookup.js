@@ -299,7 +299,7 @@ exports.createPublicBooking = publicReservations.createPublicBooking;
 exports.createGuestListEntry = publicReservations.createGuestListEntry;
 exports.createWaitlistEntry = publicReservations.createWaitlistEntry;
 exports.createWalletFeedback = publicReservations.createWalletFeedback;
-exports.sendBookingEmail = publicReservations.sendBookingEmail;
+exports.sendBookingEmailSecure = publicReservations.sendBookingEmailSecure;
 exports.sendBookingWhatsApp = publicReservations.sendBookingWhatsApp;
 
 // ════════════════════════════════════════════════════════════════════

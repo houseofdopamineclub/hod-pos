@@ -1308,15 +1308,20 @@ function whatsappMessage(ctx) {
   return { to: v.phone, template: 'ticket_confirmed' + suffix, params: [v.name, v.eventTitle, v.date, tier + ' × ' + v.qty, amount, link] };
 }
 
-async function sendBrevo(message) {
-  if (!process.env.BREVO_API_KEY) throw new Error('provider_unavailable');
-  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+async function sendZeptoMail(message) {
+  const configuredToken = String(process.env.ZEPTOMAIL_SEND_TOKEN || '').trim();
+  if (!configuredToken) throw new Error('provider_unavailable');
+  const authorization = /^Zoho-enczapikey\s+/i.test(configuredToken)
+    ? configuredToken
+    : 'Zoho-enczapikey ' + configuredToken;
+  const response = await fetch('https://api.zeptomail.in/v1.1/email', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'api-key': process.env.BREVO_API_KEY },
+    headers: { 'Content-Type': 'application/json', Authorization: authorization },
     body: JSON.stringify({
-      sender: { name: 'HOD — House of Dopamine', email: 'bookings@hodclub.in' },
-      to: [{ email: message.to, name: message.toName }],
-      subject: message.subject, htmlContent: message.htmlContent,
+      from: { address: 'noreply@hodclub.in', name: 'HOD — House of Dopamine' },
+      to: [{ email_address: { address: message.to, name: message.toName } }],
+      subject: message.subject,
+      htmlbody: message.htmlContent,
     }),
   });
   if (!response.ok) throw new Error('provider_rejected');
@@ -1385,8 +1390,8 @@ function messagingHandler(channel, buildMessage, sendProvider, options) {
   }, options);
 }
 
-const sendBookingEmail = messagingHandler(
-  'email', emailMessage, sendBrevo, { secrets: ['BREVO_API_KEY'] },
+const sendBookingEmailSecure = messagingHandler(
+  'email', emailMessage, sendZeptoMail, { secrets: ['ZEPTOMAIL_SEND_TOKEN'] },
 );
 const sendBookingWhatsApp = messagingHandler(
   'whatsapp', whatsappMessage, sendMetaTemplate,
@@ -1407,7 +1412,7 @@ module.exports = {
   createGuestListEntry,
   createWaitlistEntry,
   createWalletFeedback,
-  sendBookingEmail,
+  sendBookingEmailSecure,
   sendBookingWhatsApp,
   _test: {
     validateReservation, validatePublicBooking, timeMinutes, phoneNorm, applyCors,
