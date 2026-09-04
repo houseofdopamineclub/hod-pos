@@ -74,7 +74,10 @@ service cloud.firestore {
       return isManagement() || (isStaff() && request.auth.token.canSettle == true);
     }
     function canRedeem() {
-      return isManagement() || (isStaff() && request.auth.token.canRedeem == true);
+      // Captain/steward is a server-minted, authVersion-checked role. Keep the
+      // explicit capability for non-captain redemption flows, but do not make
+      // wallet-only captains depend on the settlement capability.
+      return isCaptain() || (isStaff() && request.auth.token.canRedeem == true);
     }
     function paymentFieldsUnchanged() {
       return request.resource.data.get('paymentStatus', '') == resource.data.get('paymentStatus', '')
