@@ -35,9 +35,8 @@ import {
   // 🆕 2026-05-28 v3.138 — Table-QR walk-in ordering (no payment). Customer
   // scans QR on table → fills name/phone → places order → captain banner.
   subscribeTableCallRequests, acknowledgeTableCallRequest, type HodTableCallRequest,
-  // 2026-05-21 — KDS (Kitchen Display) — write food items to chef screen on KOT fire,
-  // listen for ready-bumps to green-flash the table card, and let captain acknowledge.
-  writeKDSItemsFromKOT, subscribeToReadyKDSItems, markKDSPickedUp, type HodKDSItem,
+  // KDS ready-bumps green-flash the table card and can be acknowledged here.
+  subscribeToReadyKDSItems, markKDSPickedUp, type HodKDSItem,
   // 2026-05-18 — Live menu category filtering (admin Menu CRM controls visibility + discount)
   subscribeToLiveMenuCategories, filterMenuByLiveCategories, type MenuCategory,
   // 🆕 2026-07-01 (Khushi) — record the moment a bill was first requested so the
@@ -1050,6 +1049,7 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
             roundNum: round.roundNum, items: added,
             roundTotal: computeHodBreakdown(added).grandTotal,
             bookingRef, reservationId: docId, roundNote,
+            kdsNonce: `add${Date.now()}`,
             // 🆕 2026-07-02 — edit-delta chit: the editing captain IS the puncher
             // of the added items, punched right now.
             punchedBy: captainName, punchedAt: new Date().toISOString(),
@@ -1058,18 +1058,6 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
             scheduleStuckKotAlert(Promise.resolve(kotId), round.roundNum, tableId, customerName);
             return kotId;
           }).catch(() => {});
-          // 🆕 2026-07-02 (Khushi — BAR KDS): drinks now mirror to the table-
-          // floor's bar screen too, so fire for ANY added item (fn routes each).
-          writeKDSItemsFromKOT({
-            reservationId: docId, coverDocId: "",
-            tableId, tableLabel: tableId, floorLabel: floorLabel || "",
-            customerName: customerName || "", bookingRef, staff: captainName,
-            roundNum: round.roundNum, items: added, roundNote,
-            tabletFloor: tableFloorForId(tableId),
-            // unique per-edit token → a 2nd add to the same round writes NEW
-            // kitchen rows instead of overwriting the original round's KDS docs.
-            idNonce: `add${Date.now()}`,
-          } as any).catch(() => {});
         }
       }
       // V3 anti-fraud #A1 — pre-print silent reductions get LOGGED (no PIN,
@@ -5341,25 +5329,6 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     });
     // 🆕 2026-07-31 — stuck-KOT probe: alert if any destination never prints.
     scheduleStuckKotAlert(kotP, round.roundNum, r.tableId, r.customerName);
-    // 🍳🍸 KDS — mirror food to the kitchen screen AND (🆕 2026-07-02 BAR KDS)
-    // drinks to the table-floor's bar screen. Best-effort; paper KOT already
-    // fired so chef/bartender has a fallback if this write fails.
-    if (hasFood || hasDrink) {
-      writeKDSItemsFromKOT({
-        reservationId: r._docId,
-        coverDocId: (r as any).linkedCoverDocId || "",
-        tableId: r.tableId,
-        tableLabel: r.tableId,
-        floorLabel: floorName,
-        customerName: r.customerName || "",
-        bookingRef: r.bookingRef,
-        staff: captainName,
-        roundNum: round.roundNum,
-        items: round.items,
-        roundNote: round.note,
-        tabletFloor: tableFloor,
-      } as any).catch((e) => console.warn("[KDS] captain serve write failed", e));
-    }
     setKotNotice({ kind: "ok", title: "🖨 KOT Sent", lines: [`Sent to: ${dests.join(" + ")}`, `Table floor: ${floorName}`, `Table ${r.tableId}`] });
     // Cooldown clear: block impatient double-taps, re-enable for a deliberate retry.
     window.setTimeout(() => setBusy(""), 4000);
@@ -5432,25 +5401,6 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       });
       // 🆕 2026-07-31 — stuck-KOT probe per round (SEND ALL).
       scheduleStuckKotAlert(kotP, round.roundNum, r.tableId, r.customerName);
-      // 🍳🍸 KDS — mirror food to the kitchen screen AND (🆕 2026-07-02 BAR
-      // KDS) drinks to the table-floor's bar screen (best-effort; paper KOT
-      // already fired).
-      if ((round.items || []).length > 0) {
-        writeKDSItemsFromKOT({
-          reservationId: r._docId,
-          coverDocId: (r as any).linkedCoverDocId || "",
-          tableId: r.tableId,
-          tableLabel: r.tableId,
-          floorLabel: floorName,
-          customerName: r.customerName || "",
-          bookingRef: r.bookingRef,
-          staff: captainName,
-          roundNum: round.roundNum,
-          items: round.items,
-          roundNote: round.note,
-          tabletFloor: tableFloor,
-        } as any).catch((e) => console.warn("[KDS] captain serveAll write failed", e));
-      }
     }
     // Rooftop has no bar → drinks made at FF bar (runners carry up)
     const barLabel = tableFloor === "ground" ? "GF BAR"
