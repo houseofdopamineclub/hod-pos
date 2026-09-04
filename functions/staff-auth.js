@@ -362,7 +362,8 @@ const staffLogin = functionsV1
         return;
       }
 
-      const rosterSnap = await db.collection(ROSTER_COLLECTION).doc(empId).get();
+      const rosterRef = db.collection(ROSTER_COLLECTION).doc(empId);
+      const rosterSnap = await rosterRef.get();
       const rosterData = rosterSnap.exists ? rosterSnap.data() : null;
       const profile = rosterData ? publicProfile(empId, rosterData) : null;
       const pinOk = profile && profile.active ? await verifyStaffPin(empId, pin) : false;
@@ -379,6 +380,27 @@ const staffLogin = functionsV1
       }
 
       await Promise.all(keys.map(throttleClear));
+
+      // Older Captain/Bar roster rows can pre-date the strict authVersion
+      // rollout. Their PIN is valid and login succeeds, but Firestore rejects
+      // every operational write because the roster has no integer version.
+      // Repair only after the employee PIN has been verified, then mint the
+      // token with the same version. This preserves strict rules.
+      if (!Number.isInteger(rosterData.authVersion)) {
+        profile.authVersion = await db.runTransaction(async (tx) => {
+          const current = await tx.get(rosterRef);
+          const currentVersion = current.exists && Number.isInteger(current.data().authVersion)
+            ? Number(current.data().authVersion)
+            : null;
+          if (currentVersion !== null) return currentVersion;
+          tx.set(rosterRef, {
+            authVersion: 1,
+            authVersionMigratedAt: admin.firestore.FieldValue.serverTimestamp(),
+            authVersionMigratedBy: "staffLogin_verified",
+          }, { merge: true });
+          return 1;
+        });
+      }
 
       if (verifyOnly) {
         res.json({ ok: true, staff: profile });
