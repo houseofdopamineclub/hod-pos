@@ -233,6 +233,30 @@ export async function serverRedeemTableWallet(input: {
       : "Wallet redemption service unavailable");
 }
 
+export async function serverReleaseUnusedAllocatedTable(
+  reservationDocId: string,
+): Promise<{ tableId: string; releasedAt: string }> {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Staff login required");
+  const idToken = await user.getIdToken();
+  const { status, json } = await post(
+    "/releaseUnusedAllocatedTable",
+    { reservationDocId },
+    idToken,
+  );
+  if (status >= 200 && status < 300 && json?.ok) {
+    return {
+      tableId: String(json.tableId || ""),
+      releasedAt: String(json.releasedAt || ""),
+    };
+  }
+  throw new Error(typeof json?.error === "string"
+    ? json.error
+    : json?.reason === "forbidden"
+      ? "Empty-table release access denied"
+      : "Table release service unavailable");
+}
+
 export async function serverManageStaff(
   operation: "create" | "update" | "delete",
   targetEmpId: string,
