@@ -546,6 +546,20 @@ async function trustedMenuItems(db, requested) {
     return { n: match.n, p: match.p, qty, cat: match.cat, t: match.t, alc: match.alc };
   });
 }
+function linkedTableCanRepairCover(ref, cover, table) {
+  if (!cover || !table) return false;
+  const coverData = cover.data() || {};
+  const tableData = table.data() || {};
+  const coverMatchesRef = String(coverData.ref || '') === ref
+    || String(coverData.bookingId || '') === ref
+    || String(cover.id || '') === ref;
+  const tableMatchesRef = String(tableData.bookingRef || '') === ref;
+  const tableBackRefMatches = !tableData.linkedCoverDocId
+    || String(tableData.linkedCoverDocId) === String(cover.id);
+  const coverBackRefMatches = !coverData.linkedTableRef
+    || String(coverData.linkedTableRef) === String(table.id);
+  return coverMatchesRef && tableMatchesRef && tableBackRefMatches && coverBackRefMatches;
+}
 const walletProjection = handler(async (req, res, db) => {
   const ref = String((req.body || {}).ref || '');
   const secret = String((req.body || {}).secret || '');
@@ -567,15 +581,15 @@ const walletProjection = handler(async (req, res, db) => {
   if (guestDirect.exists) guest = guestDirect;
   else guest = await firstBy(db, 'guestlist', 'ref', ref);
   const candidates = [cover, booking, table, guest].filter(Boolean);
-  const verified = candidates.some((doc) => {
-    const stored = String((doc.data() || {}).walletSecret || '');
+  const verifiedDoc = candidates.find((candidate) => {
+    const stored = String((candidate.data() || {}).walletSecret || '');
     if (!stored || stored.length !== secret.length) return false;
     return crypto.timingSafeEqual(Buffer.from(stored), Buffer.from(secret));
   });
-  const doc = cover || table || booking || guest;
+  let doc = verifiedDoc || cover || table || booking || guest;
   if (!doc) return res.status(404).json({ ok: false, error: 'wallet_unavailable' });
-  const kind = doc === cover ? 'cover' : doc === table ? 'table' : doc === booking ? 'booking' : 'guestlist';
-  if (!verified) {
+  let kind = doc === cover ? 'cover' : doc === table ? 'table' : doc === booking ? 'booking' : 'guestlist';
+  if (!verifiedDoc) {
     if (!legacyEligible) return res.status(404).json({ ok: false, error: 'wallet_unavailable' });
     res.set('Deprecation', 'true');
     res.set('Sunset', new Date(LEGACY_WALLET_COMPAT_UNTIL).toUTCString());
@@ -585,10 +599,20 @@ const walletProjection = handler(async (req, res, db) => {
       wallet: projectLegacyWallet(kind, doc.id, doc.data() || {}),
     });
   }
+  // Captain-created links authenticate against the master table reservation.
+  // Repair an older divergent cover only when both records prove they are the
+  // same booking. An unrelated matching candidate must never authorize a
+  // preferred cover projection.
+  if (verifiedDoc === table && cover && linkedTableCanRepairCover(ref, cover, table)) {
+    await cover.ref.update({ walletSecret: secret });
+    cover = await cover.ref.get();
+    doc = cover;
+    kind = 'cover';
+  }
   const projected = projectWallet(kind, doc.id, doc.data() || {});
   const releasedMarker = await db.collection('releasedReservations').doc(ref).get();
   if (releasedMarker.exists) projected.tableReleased = true;
-  if (verified && (kind === 'cover' || kind === 'table')) {
+  if (kind === 'cover' || kind === 'table') {
     const ctx = kind === 'cover' ? await walletContext(db, ref, secret) : null;
     const tableDoc = ctx && ctx.table;
     if (tableDoc) {
@@ -1418,7 +1442,7 @@ module.exports = {
     validateReservation, validatePublicBooking, timeMinutes, phoneNorm, applyCors,
     projectWallet, projectLegacyWallet, hasSlotCollision, actionKey, billAmount,
     billFingerprint, walletBillFingerprint, billOrderClaimDecision, billPaymentDecision,
-    walletCredentialValid, creditedBalance, notificationClaimDecision, notificationRequest,
+    walletCredentialValid, linkedTableCanRepairCover, creditedBalance, notificationClaimDecision, notificationRequest,
     notificationBookingContext, activeStaff, emailMessage, whatsappMessage, FLOORS, MAX_IP, MAX_PHONE,
   },
 };
