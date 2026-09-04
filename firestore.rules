@@ -1,0 +1,214 @@
+// HOD canonical strict Firestore rules.
+// Deploy this file. The v10 and final-deliverable copies must be byte-identical.
+//
+// Server-minted claim mapping:
+//   admin/manager (mgr or boss claim) = administration and every operation
+//   door/hostess                     = bookings, covers, guestlist, waitlists
+//   captain/steward                  = tables, orders, KOT and floor service
+//   bartender/cashier                = bar, billing, orders and KOT
+//   chef                              = KOT/KDS only
+// Roles come only from the custom token. Document role/owner fields never grant
+// access. Admin SDK Cloud Functions bypass these rules.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isStaff() {
+      return request.auth != null
+        && request.auth.token.staffId is string
+        && request.auth.uid == request.auth.token.staffId
+        && exists(/databases/$(database)/documents/posStaff/$(request.auth.uid))
+        && get(/databases/$(database)/documents/posStaff/$(request.auth.uid)).data.active != false
+        && get(/databases/$(database)/documents/posStaff/$(request.auth.uid)).data.authVersion is int
+        && request.auth.token.authVersion is int
+        && request.auth.token.authVersion
+          == get(/databases/$(database)/documents/posStaff/$(request.auth.uid)).data.authVersion;
+    }
+    function hasAnyRole(allowed) {
+      return isStaff() && (
+        (request.auth.token.roles is list
+          && request.auth.token.roles.hasAny(allowed))
+        || (request.auth.token.role is string
+          && request.auth.token.role in allowed)
+      );
+    }
+    function isOwnerEmail() {
+      return request.auth != null
+        && request.auth.token.email == 'houseofdopamineclub@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+    function isManagement() {
+      return isOwnerEmail() || (isStaff() && (
+        request.auth.token.mgr == true
+        || request.auth.token.boss == true
+        || hasAnyRole(['admin', 'manager'])
+      ));
+    }
+    function isBossManagement() {
+      return isOwnerEmail() || (isStaff() && (
+        request.auth.token.boss == true || hasAnyRole(['admin'])
+      ));
+    }
+    function isPrivilegedRoster(data) {
+      return (data.role is string && data.role in ['admin', 'manager'])
+        || (data.roles is list && data.roles.hasAny(['admin', 'manager']));
+    }
+    function isDoor() {
+      return isManagement() || hasAnyRole(['door', 'hostess']);
+    }
+    function isCaptain() {
+      return isManagement() || hasAnyRole(['captain', 'steward']);
+    }
+    function isBar() {
+      return isManagement() || hasAnyRole(['bartender', 'cashier']);
+    }
+    function isKitchen() {
+      return isManagement() || hasAnyRole(['chef']);
+    }
+    function isFloorOps() {
+      return isDoor() || isCaptain() || isBar();
+    }
+    function isServiceOps() {
+      return isCaptain() || isBar() || isKitchen();
+    }
+    function canSettle() {
+      return isManagement() || (isStaff() && request.auth.token.canSettle == true);
+    }
+    function canRedeem() {
+      return isManagement() || (isStaff() && request.auth.token.canRedeem == true);
+    }
+    function paymentFieldsUnchanged() {
+      return request.resource.data.get('paymentStatus', '') == resource.data.get('paymentStatus', '')
+        && request.resource.data.get('amountPaid', 0) == resource.data.get('amountPaid', 0)
+        && request.resource.data.get('paymentId', '') == resource.data.get('paymentId', '')
+        && request.resource.data.get('paymentMode', '') == resource.data.get('paymentMode', '')
+        && request.resource.data.get('paymentMethod', '') == resource.data.get('paymentMethod', '')
+        && request.resource.data.get('paidAt', '') == resource.data.get('paidAt', '');
+    }
+    function noPlaintextPin() {
+      return !request.resource.data.keys().hasAny(['pin']);
+    }
+
+    // Authentication, throttling, API idempotency and other server vaults.
+    match /posStaffSecrets/{id} { allow read, write: if false; }
+    match /staffAuthThrottle/{id} { allow read, write: if false; }
+    match /staffAuthBootstrap/{id} { allow read, write: if false; }
+    match /hodStaffPins/{id} { allow read, write: if false; }
+    match /myBookingsOtps/{id} { allow read, write: if false; }
+    match /myBookingsThrottle/{id} { allow read, write: if false; }
+    match /publicReservationThrottle/{id} { allow read, write: if false; }
+    match /publicReservationIdempotency/{id} { allow read, write: if false; }
+    match /publicBookingIdempotency/{id} { allow read, write: if false; }
+    match /publicGuestListClaims/{id} { allow read, write: if false; }
+    match /publicPaymentClaims/{id} { allow read, write: if false; }
+    match /publicWalletActionIdempotency/{id} { allow read, write: if false; }
+    match /publicWaitlistClaims/{id} { allow read, write: if false; }
+    match /publicWalletRechargeOrders/{id} { allow read, write: if false; }
+    match /publicWalletBillOrders/{id} { allow read, write: if false; }
+    match /publicReservationSlotClaims/{id} { allow read, write: if false; }
+    match /otps/{id} { allow read, write: if false; }
+    match /rate_limits/{id} { allow read, write: if false; }
+    match /verified_phones/{id} { allow read, write: if false; }
+    match /private_config/{id} { allow read, write: if false; }
+    match /businessEnquiries/{id} { allow read, write: if false; }
+    match /businessEnquiryTokens/{id} { allow read, write: if false; }
+    match /botInstructions/{id} {
+      allow read, write: if false;
+      match /versions/{version} { allow read, write: if false; }
+    }
+
+    // Roster/settings/admin/reporting. Basic staff cannot inspect or mutate.
+    match /posStaff/{id} {
+      allow read: if isManagement();
+      // All writes use manageStaffAccess (Admin SDK). This prevents a client
+      // from bypassing authVersion increments or privilege hierarchy checks.
+      allow write: if false;
+    }
+    match /venueSettings/{id} { allow read: if isStaff() || isOwnerEmail(); allow write: if isManagement(); }
+    match /posConfig/{id} { allow read, write: if isManagement(); }
+    match /posHappyHour/{id} { allow read, write: if isManagement(); }
+    match /posAggregatorSettings/{id} { allow read, write: if isManagement(); }
+    match /staff/{id} { allow read, write: if isManagement(); }
+    match /attendance/{id} { allow read, write: if isManagement(); }
+    match /edcTransactions/{id} { allow read: if isManagement(); allow write: if false; }
+    match /orphanZomatoPayments/{id} { allow read: if isManagement(); allow write: if false; }
+    match /gst_night_summaries/{id} { allow read, write: if isManagement(); }
+    match /daily_summaries/{id} { allow read, write: if isManagement(); }
+    match /posBotKnowledge/{id} { allow read, write: if isManagement(); }
+    match /botConversations/{id} { allow read, write: if isManagement(); }
+    match /customerFeedback/{id} { allow read, write: if isManagement(); }
+    match /feedback/{id} { allow read, write: if isManagement(); }
+
+    // Public, non-sensitive catalogue data. Mutations remain management-only.
+    match /events/{id} { allow read: if true; allow write: if isManagement(); }
+    match /menuCategories/{id} { allow read: if true; allow write: if isManagement(); }
+    match /venueMenu/{id} { allow read: if true; allow write: if isManagement(); }
+    match /promo_codes/{id} { allow read: if true; allow write: if isManagement(); }
+    match /music_library/{id} { allow read: if true; allow write: if isManagement(); }
+    match /music_queue/{id} { allow read: if true; allow write: if isManagement(); }
+    match /music_state/{id} { allow read: if true; allow write: if isManagement(); }
+    match /music_commands/{id} { allow read, write: if isManagement(); }
+    match /music_requests/{id} { allow read, write: if isManagement(); }
+    match /music_wishlist/{id} { allow read, write: if isManagement(); }
+
+    // PII-bearing customer/door data. Anonymous clients use server APIs only.
+    match /bookings/{id} { allow read, write: if isDoor() || isCaptain(); }
+    match /covers/{id} {
+      allow read, create: if isFloorOps();
+      allow update: if isFloorOps()
+        && (request.resource.data.get('coverBalance', 0) == resource.data.get('coverBalance', 0)
+          || canRedeem());
+      allow delete: if isManagement();
+    }
+    match /guestlist/{id} { allow read, write: if isDoor(); }
+    match /waitlist/{id} { allow read, write: if isDoor(); }
+    match /tableWaitlist/{id} { allow read, write: if isDoor() || isCaptain(); }
+    match /releasedReservations/{id} { allow read, write: if isDoor() || isCaptain(); }
+    match /unparsedBookings/{id} { allow read, write: if isDoor() || isCaptain(); }
+    match /aggregatorBookings/{id} { allow read: if isDoor() || isCaptain(); allow write: if false; }
+
+    // A reservation can span/transfer tables, so assignment cannot safely be
+    // inferred from client document fields. Access is restricted to floor roles;
+    // high-risk payment/approval checks remain server-authorized.
+    match /tableReservations/{id} {
+      allow read, create: if isFloorOps();
+      allow update: if isFloorOps() && (paymentFieldsUnchanged() || canSettle());
+      allow delete: if isManagement() || isDoor();
+    }
+    match /tableHistory/{id} { allow read, write: if isFloorOps(); }
+    match /posCounters/{id} { allow read, write: if isFloorOps(); }
+    match /captainVoidStats/{id} { allow read, write: if isCaptain(); }
+    match /voidNotificationsQueue/{id} { allow create: if isCaptain(); allow read: if isManagement(); }
+
+    // Orders, KOT and KDS. Chef cannot modify billing/order source records.
+    match /posOrders/{id} { allow read, write: if isCaptain() || isBar(); }
+    match /posBills/{id} { allow read, write: if isCaptain() || isBar(); }
+    match /billDue/{id} { allow read, write: if isCaptain() || isBar(); }
+    match /posKOTs/{id} { allow read, write: if isServiceOps(); }
+    match /posKDSItems/{id} { allow read, write: if isServiceOps(); }
+    match /barSessions/{id} { allow read, write: if isCaptain() || isBar(); }
+    match /posAggregatorOrders/{id} { allow read, write: if isCaptain() || isBar(); }
+    match /digitoryItemMap/{id} { allow read: if isServiceOps(); allow write: if isManagement(); }
+
+    // Operational configuration is readable by modes that render it, but only
+    // managers can alter configuration/menu policy.
+    match /posMenuOverrides/{id} { allow read: if isStaff(); allow write: if isManagement(); }
+    match /appSettings/{id} { allow read: if isStaff(); allow write: if isManagement(); }
+
+    // Service requests and operational records.
+    match /tableCallRequests/{id} { allow read, write: if isCaptain() || isBar(); }
+    match /waiterCalls/{id} { allow read, write: if isCaptain(); }
+    match /posShifts/{id} { allow read, write: if isManagement(); }
+    match /posComps/{id} { allow read, write: if isCaptain() || isBar(); }
+    match /posWastage/{id} { allow read, write: if isBar() || isKitchen(); }
+    match /posAudit/{id} {
+      allow create: if isStaff();
+      allow read: if isManagement();
+      allow update, delete: if false;
+    }
+    match /posAuditLog/{id} {
+      allow create: if isStaff();
+      allow read: if isManagement();
+      allow update, delete: if false;
+    }
+  }
+}
