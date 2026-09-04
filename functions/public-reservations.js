@@ -172,6 +172,21 @@ async function throttleIp(db, req, bucket, max) {
     return true;
   });
 }
+async function throttleCredential(db, bucket, refValue, secretValue, max) {
+  const now = Date.now();
+  const ref = db.collection('publicReservationThrottle')
+    .doc('wc_' + hash(bucket + '|' + String(refValue || '') + '|' + String(secretValue || '')));
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const d = snap.exists ? (snap.data() || {}) : {};
+    const live = now - Number(d.firstAt || 0) <= WINDOW_MS;
+    const firstAt = live ? Number(d.firstAt) : now;
+    const count = live ? Number(d.count || 0) : 0;
+    if (count >= max) return false;
+    tx.set(ref, { firstAt, count: count + 1, updatedAt: now });
+    return true;
+  });
+}
 function handler(fn, extraOptions) {
   return onRequest(Object.assign(
     { region: REGION, cors: false, timeoutSeconds: 30, memory: '256MiB', maxInstances: 20 },
@@ -546,6 +561,20 @@ async function trustedMenuItems(db, requested) {
     return { n: match.n, p: match.p, qty, cat: match.cat, t: match.t, alc: match.alc };
   });
 }
+function linkedTableCanRepairCover(ref, cover, table) {
+  if (!cover || !table) return false;
+  const coverData = cover.data() || {};
+  const tableData = table.data() || {};
+  const coverMatchesRef = String(coverData.ref || '') === ref
+    || String(coverData.bookingId || '') === ref
+    || String(cover.id || '') === ref;
+  const tableMatchesRef = String(tableData.bookingRef || '') === ref;
+  const tableBackRefMatches = !tableData.linkedCoverDocId
+    || String(tableData.linkedCoverDocId) === String(cover.id);
+  const coverBackRefMatches = !coverData.linkedTableRef
+    || String(coverData.linkedTableRef) === String(table.id);
+  return coverMatchesRef && tableMatchesRef && tableBackRefMatches && coverBackRefMatches;
+}
 const walletProjection = handler(async (req, res, db) => {
   const ref = String((req.body || {}).ref || '');
   const secret = String((req.body || {}).secret || '');
@@ -556,8 +585,6 @@ const walletProjection = handler(async (req, res, db) => {
       || (!secret && !legacyEligible)) {
     return res.status(404).json({ ok: false, error: 'wallet_unavailable' });
   }
-  const allowed = await throttle(db, req, hash(ref));
-  if (!allowed) return res.status(429).json({ ok: false, error: 'wallet_unavailable' });
   let cover = await firstBy(db, 'covers', 'ref', ref);
   if (!cover) cover = await firstBy(db, 'covers', 'bookingId', ref);
   const booking = await firstBy(db, 'bookings', 'ref', ref);
@@ -567,16 +594,19 @@ const walletProjection = handler(async (req, res, db) => {
   if (guestDirect.exists) guest = guestDirect;
   else guest = await firstBy(db, 'guestlist', 'ref', ref);
   const candidates = [cover, booking, table, guest].filter(Boolean);
-  const verified = candidates.some((doc) => {
-    const stored = String((doc.data() || {}).walletSecret || '');
+  const verifiedDoc = candidates.find((candidate) => {
+    const stored = String((candidate.data() || {}).walletSecret || '');
     if (!stored || stored.length !== secret.length) return false;
     return crypto.timingSafeEqual(Buffer.from(stored), Buffer.from(secret));
   });
-  const doc = cover || table || booking || guest;
+  let doc = verifiedDoc || cover || table || booking || guest;
   if (!doc) return res.status(404).json({ ok: false, error: 'wallet_unavailable' });
-  const kind = doc === cover ? 'cover' : doc === table ? 'table' : doc === booking ? 'booking' : 'guestlist';
-  if (!verified) {
+  let kind = doc === cover ? 'cover' : doc === table ? 'table' : doc === booking ? 'booking' : 'guestlist';
+  if (!verifiedDoc) {
     if (!legacyEligible) return res.status(404).json({ ok: false, error: 'wallet_unavailable' });
+    if (!(await throttleCredential(db, 'wallet_projection_legacy', ref, '', 600))) {
+      return res.status(429).json({ ok: false, error: 'wallet_unavailable' });
+    }
     res.set('Deprecation', 'true');
     res.set('Sunset', new Date(LEGACY_WALLET_COMPAT_UNTIL).toUTCString());
     return res.json({
@@ -585,10 +615,26 @@ const walletProjection = handler(async (req, res, db) => {
       wallet: projectLegacyWallet(kind, doc.id, doc.data() || {}),
     });
   }
+  // The customer page refreshes this projection every 15 seconds. Rate-limit
+  // the authenticated wallet session, not the venue's shared public IP or the
+  // booking ref at reservation-creation limits.
+  if (!(await throttleCredential(db, 'wallet_projection', ref, secret, 2000))) {
+    return res.status(429).json({ ok: false, error: 'wallet_unavailable' });
+  }
+  // Captain-created links authenticate against the master table reservation.
+  // Repair an older divergent cover only when both records prove they are the
+  // same booking. An unrelated matching candidate must never authorize a
+  // preferred cover projection.
+  if (verifiedDoc === table && cover && linkedTableCanRepairCover(ref, cover, table)) {
+    await cover.ref.update({ walletSecret: secret });
+    cover = await cover.ref.get();
+    doc = cover;
+    kind = 'cover';
+  }
   const projected = projectWallet(kind, doc.id, doc.data() || {});
   const releasedMarker = await db.collection('releasedReservations').doc(ref).get();
   if (releasedMarker.exists) projected.tableReleased = true;
-  if (verified && (kind === 'cover' || kind === 'table')) {
+  if (kind === 'cover' || kind === 'table') {
     const ctx = kind === 'cover' ? await walletContext(db, ref, secret) : null;
     const tableDoc = ctx && ctx.table;
     if (tableDoc) {
@@ -613,7 +659,9 @@ const walletOrder = handler(async (req, res, db) => {
   const body = req.body || {};
   const key = actionKey(body.idempotencyKey);
   const ctx = await walletContext(db, body.ref, body.secret);
-  if (!(await throttleIp(db, req, 'wallet_order', 120))) return res.status(429).json({ ok: false, error: 'request_failed' });
+  if (!(await throttleCredential(db, 'wallet_order', ctx.ref, body.secret, 120))) {
+    return res.status(429).json({ ok: false, error: 'request_failed' });
+  }
   const items = await trustedMenuItems(db, body.items);
   const note = cleanText(body.note, 160);
   const location = body.location === 'table' ? 'table' : 'bar';
@@ -667,7 +715,9 @@ const walletAction = handler(async (req, res, db) => {
   const action = String(body.action || '');
   if (!['location_bar', 'location_table', 'call_captain', 'request_bill'].includes(action)) throw new Error('invalid_request');
   const ctx = await walletContext(db, body.ref, body.secret);
-  if (!(await throttleIp(db, req, 'wallet_action', 120))) return res.status(429).json({ ok: false, error: 'request_failed' });
+  if (!(await throttleCredential(db, 'wallet_action', ctx.ref, body.secret, 120))) {
+    return res.status(429).json({ ok: false, error: 'request_failed' });
+  }
   const idemRef = db.collection('publicWalletActionIdempotency').doc(hash(ctx.ref + '|' + action + '|' + key));
   const result = await db.runTransaction(async (tx) => {
     const idem = await tx.get(idemRef);
@@ -1418,7 +1468,8 @@ module.exports = {
     validateReservation, validatePublicBooking, timeMinutes, phoneNorm, applyCors,
     projectWallet, projectLegacyWallet, hasSlotCollision, actionKey, billAmount,
     billFingerprint, walletBillFingerprint, billOrderClaimDecision, billPaymentDecision,
-    walletCredentialValid, creditedBalance, notificationClaimDecision, notificationRequest,
+    walletCredentialValid, linkedTableCanRepairCover, throttleCredential,
+    creditedBalance, notificationClaimDecision, notificationRequest,
     notificationBookingContext, activeStaff, emailMessage, whatsappMessage, FLOORS, MAX_IP, MAX_PHONE,
   },
 };
