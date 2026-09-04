@@ -32,16 +32,25 @@ const mirrorPosKotToKds = functions
   .firestore.document("posKOTs/{kotId}")
   .onCreate(async (snap, context) => {
     const kot = snap.data() || {};
+    // Rollout gate: legacy POS bundles still write posKDSItems directly.
+    // Mirroring those documents can create a second logical row in Bar/cover/NC
+    // flows because their old browser IDs use different source-specific fields.
+    // Only bundles that explicitly hand KDS ownership to this trigger may mirror.
+    if (Number(kot.kdsMirrorVersion || 0) !== 1) return null;
     if (kot.kind || !Array.isArray(kot.items) || kot.items.length === 0) return null;
     const items = kot.items.filter((item) => {
       const dest = String((item && item.dest) || "").toLowerCase();
-      return item && item.n && item.n !== "Bill copy" && !dest.endsWith("_bill");
+      const isFood = String((item && item.t) || "").toLowerCase() === "food";
+      return item && item.n && item.n !== "Bill copy" && !dest.endsWith("_bill")
+        && (!kot.kdsFoodOnly || isFood);
     });
     if (items.length === 0) return null;
 
     const base = String(kot.reservationId || kot.coverDocId || `${kot.tableId || "kot"}_${context.params.kotId}`)
       .replace(/\//g, "_");
     const roundNum = Number(kot.roundNum || 1);
+    const nonce = String(kot.kdsNonce || "").replace(/[^a-z0-9]/gi, "").slice(0, 48);
+    const noncePart = nonce ? `_${nonce}` : "";
     const firedAt = kot.createdAt || admin.firestore.FieldValue.serverTimestamp();
     const opNight = operationalNight(kot.createdAt);
     let created = 0;
@@ -49,7 +58,7 @@ const mirrorPosKotToKds = functions
     await Promise.all(items.map(async (item, index) => {
       const itemName = String(item.n || "");
       const key = normalizeItemKey(itemName);
-      const docId = `${base}_r${roundNum}_i${index}_${key.slice(0, 24).replace(/[^a-z0-9]/g, "")}`.slice(0, 1400);
+      const docId = `${base}_r${roundNum}${noncePart}_i${index}_${key.slice(0, 24).replace(/[^a-z0-9]/g, "")}`.slice(0, 1400);
       const row = {
         itemName,
         itemKey: key,

@@ -7757,6 +7757,10 @@ export async function logBarSession(staffName: string): Promise<void> {
 export async function printKOT(data: {
   tableId: string; floorLabel?: string; customerName?: string; staff: string;
   roundNum: number; items: HodOrderItem[]; roundTotal: number;
+  /** Bar-cover punches mirror food only; the bartender already handles drinks. */
+  kdsFoodOnly?: boolean;
+  /** Distinguishes a deliberate add-on KOT from the original round. */
+  kdsNonce?: string;
   /** Optional override; defaults to tablet-floor binding from localStorage. */
   tabletFloor?: TabletFloor | null;
   /** If true, ALSO route a bill copy to the tablet floor's bill printer. */
@@ -7835,6 +7839,11 @@ export async function printKOT(data: {
     // without kind" (see getRecentKotPrints / the print-server formatter switch);
     // stamping one could re-route chits on an old print-server build.
     const kotPayload: Record<string, unknown> = {
+      // KDS ownership handover: v1 means the server trigger is the only writer.
+      // Legacy bundles omit this and keep using their direct posKDSItems writes.
+      kdsMirrorVersion: 1,
+      kdsFoodOnly: data.kdsFoodOnly === true,
+      kdsNonce: (data.kdsNonce || "").replace(/[^a-z0-9]/gi, "").slice(0, 48) || null,
       tableId: data.tableId,
       floorLabel: data.floorLabel || null,
       customerName: data.customerName || null,
