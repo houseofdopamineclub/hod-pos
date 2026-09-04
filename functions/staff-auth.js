@@ -18,7 +18,10 @@ const db = admin.firestore();
 // ── Config ──────────────────────────────────────────────────────────────────
 const STAFF_PIN_SALT = process.env.STAFF_PIN_SALT || "";
 const STAFF_AUTH_BOOTSTRAP_TOKEN = process.env.STAFF_AUTH_BOOTSTRAP_TOKEN || "";
-const MAX_FAILS = 5;
+// Every venue tablet shares the Cloudflare-bypassed public IP. Keep a broad
+// abuse ceiling for that IP, but lock individual employee/IP pairs quickly.
+const PAIR_MAX_FAILS = 5;
+const IP_MAX_FAILS = 100;
 const LOCK_WINDOW_MS = 10 * 60 * 1000;
 const THROTTLE_COLLECTION = "staffAuthThrottle";
 const SECRETS_COLLECTION = "posStaffSecrets";
@@ -57,7 +60,8 @@ async function throttleCheck(key) {
   const d = snap.data();
   const elapsed = Date.now() - (d.firstAt || 0);
   if (elapsed > LOCK_WINDOW_MS) return 0;
-  if ((d.fails || 0) >= MAX_FAILS) return LOCK_WINDOW_MS - elapsed;
+  const maxFails = key.startsWith("ip:") ? IP_MAX_FAILS : PAIR_MAX_FAILS;
+  if ((d.fails || 0) >= maxFails) return LOCK_WINDOW_MS - elapsed;
   return 0;
 }
 
@@ -118,6 +122,15 @@ async function verifyStaffPin(empId, pin) {
 }
 
 async function verifyManagerByPinOnly(pin) {
+  try {
+    const secret = await db.collection(SECRETS_COLLECTION).doc(MANAGER_PIN_DOC).get();
+    const secretHash = secret.exists ? secret.data().pinHash : undefined;
+    if (typeof secretHash === "string"
+        && /^[0-9a-f]{64}$/.test(secretHash)
+        && safeEqual(secretHash, hashPin(pin))) {
+      return { id: "MANAGER_PIN", name: "Manager (venue PIN)", role: "manager", active: true };
+    }
+  } catch { /* fall through to legacy config and manager staff PINs */ }
   try {
     const cfg = await db.collection(ROSTER_COLLECTION).doc(MANAGER_PIN_DOC).get();
     const h = cfg.exists ? cfg.data().pinHash : undefined;
@@ -441,6 +454,54 @@ const setStaffPin = functionsV1
     }
   });
 
+// Owner-only rotation of the shared venue Manager approval PIN. The salted
+// hash lives in the server-only secret vault; the roster doc keeps metadata
+// only so Boss Mode can display when it was last changed.
+const setManagerPin = functionsV1
+  .runWith({ secrets: ["STAFF_PIN_SALT"] })
+  .region("asia-south1")
+  .https.onRequest(async (req, res) => {
+    setCors(res);
+    if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+    if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+    try {
+      if (!STAFF_PIN_SALT) {
+        res.status(503).json({ ok: false, reason: "service_unavailable" }); return;
+      }
+      const caller = await callerClaims(req);
+      if (!caller || caller.boss !== true) {
+        res.status(403).json({ ok: false, reason: "forbidden" }); return;
+      }
+      const newPin = String((req.body || {}).newPin || "").trim();
+      if (!/^\d{4}$/.test(newPin)) {
+        res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+      }
+      const now = admin.firestore.FieldValue.serverTimestamp();
+      await db.collection(SECRETS_COLLECTION).doc(MANAGER_PIN_DOC).set({
+        pinHash: hashPin(newPin),
+        updatedBy: String(caller.staffId),
+        updatedAt: now,
+      }, { merge: true });
+      await db.collection(ROSTER_COLLECTION).doc(MANAGER_PIN_DOC).set({
+        pinConfigured: true,
+        pinHash: admin.firestore.FieldValue.delete(),
+        pinUpdatedAt: now,
+        pinUpdatedBy: String(caller.staffName || caller.staffId),
+      }, { merge: true });
+      db.collection("posAuditLog").add({
+        action: "manager_pin_rotated",
+        staffId: String(caller.staffId),
+        staffName: String(caller.staffName || ""),
+        at: now,
+        details: { storage: "server_secret" },
+      }).catch(() => {});
+      res.json({ ok: true });
+    } catch {
+      functionsV1.logger.error("setManagerPin failed", { code: "internal" });
+      res.status(500).json({ ok: false, reason: "error" });
+    }
+  });
+
 const STAFF_MUTABLE_FIELDS = new Set([
   "name", "phone", "role", "roles", "active", "canSettle", "canRedeem",
   "canWalletScan", "kdsAccess", "menuAccess", "eventsAccess", "canSettleBillDue",
@@ -644,6 +705,6 @@ const migrateStaffAuthVersions = functionsV1.region("asia-south1").https.onReque
 });
 
 module.exports = {
-  bootstrapStaffAuth, staffLogin, setStaffPin, manageStaffAccess, enforceStaffAuthVersion,
+  bootstrapStaffAuth, staffLogin, setStaffPin, setManagerPin, manageStaffAccess, enforceStaffAuthVersion,
   migrateStaffPins, migrateStaffAuthVersions,
 };
