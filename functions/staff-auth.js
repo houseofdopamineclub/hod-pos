@@ -723,7 +723,9 @@ const releaseUnusedAllocatedTable = functionsV1
         }
         const reservation = resvSnap.data() || {};
         const bookingRef = String(reservation.bookingRef || "");
-        if (!reservation.tableId || reservation.isGroupHold === true || reservation.isCorporateBooking === true || reservation.groupRef) {
+        // Group/corporate metadata is not itself a reason to trap a table.
+        // The activity/payment checks below are the authoritative safety gate.
+        if (!reservation.tableId) {
           throw Object.assign(new Error("This table requires manager release"), { status: 409, reason: "manager_release_required" });
         }
 
@@ -763,8 +765,21 @@ const releaseUnusedAllocatedTable = functionsV1
           || !!reservation.paymentMode
           || reservation.status === "voided"
           || reservation.billStale === true;
+        const rounds = Array.isArray(reservation.tabRounds) ? reservation.tabRounds : [];
+        const hasCurrentItems = rounds.some((round) =>
+          Array.isArray(round && round.items)
+          && round.items.some((item) => Number((item && item.qty) || 0) > 0));
+        const fullyVoidedZeroBalance =
+          !hasCurrentItems
+          && Number(reservation.tabTotal || 0) <= 0
+          && amountPaid <= 0
+          && walletPaidAmount <= 0
+          && walletRedemptionTotal <= 0
+          && reservation.movedToBillDue !== true
+          && reservation.billDuePartial !== true
+          && reservation.paymentStatus !== "paid";
         const genuinelyUnused = !hasDurableActivity && !hasReservationActivity;
-        if (!genuinelyUnused && !settledByWalletOnly) {
+        if (!genuinelyUnused && !settledByWalletOnly && !fullyVoidedZeroBalance) {
           throw Object.assign(new Error("This table is not empty or fully settled by wallet redemption"), {
             status: 409, reason: "table_has_activity",
           });
@@ -780,7 +795,9 @@ const releaseUnusedAllocatedTable = functionsV1
             : null,
           captainName,
           releasedByStaffId: String(caller.staffId),
-          releaseReason: settledByWalletOnly ? "wallet-only-settled" : "unused-allocation",
+          releaseReason: settledByWalletOnly
+            ? "wallet-only-settled"
+            : fullyVoidedZeroBalance ? "fully-voided-zero-balance" : "unused-allocation",
         };
         tx.set(db.collection("tableHistory").doc(reservationDocId), archive);
         if (bookingRef && !bookingRef.includes("/") && bookingRef.length <= 300) {
@@ -790,7 +807,9 @@ const releaseUnusedAllocatedTable = functionsV1
             floorLabel: String(reservation.floorLabel || reservation.floor || ""),
             releasedAt,
             releasedBy: captainName,
-            releaseReason: settledByWalletOnly ? "wallet-only-settled" : "unused-allocation",
+            releaseReason: settledByWalletOnly
+              ? "wallet-only-settled"
+              : fullyVoidedZeroBalance ? "fully-voided-zero-balance" : "unused-allocation",
           });
         }
         tx.delete(resvRef);
