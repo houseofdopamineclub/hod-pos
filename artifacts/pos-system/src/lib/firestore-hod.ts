@@ -4463,18 +4463,15 @@ export async function voidWalletRound(
 }
 
 // ════════════════════════════════════════════════════════════════════════
-// V3 2026-05-10 — CAPTAIN VOID CAP + AUTO-SUSPEND (Anti-Fraud #A2)
+// CAPTAIN VOID AUDIT COUNTERS
 // ────────────────────────────────────────────────────────────────────────
-// Per-captain, per-operational-night caps. Crossing EITHER cap auto-locks
-// that captain from FURTHER voids until an Admin (9999) unlocks them.
-// The triggering void itself completes — Manager already approved it; we
-// just stop the bleeding for the rest of the night.
+// Per-captain, per-operational-night counters remain for audit visibility.
+// Automatic suspension is disabled: manager-approved corrections must never
+// be blocked during a live service.
 //
 // Storage: captainVoidStats/{nightStr}_{captainKey}. Composite key so each
 // new operational night starts clean and we can query "today's locks".
 // ════════════════════════════════════════════════════════════════════════
-const VOID_CAP_COUNT = 5;
-const VOID_CAP_VALUE = 3000;
 const CAPTAIN_VOID_STATS_COL = "captainVoidStats";
 
 const captainKey = (name: string) =>
@@ -4494,44 +4491,12 @@ export interface CaptainVoidStats {
   lastVoidAt?: string;
 }
 
-/** Throws a clear human-readable error if the captain is currently suspended
- *  from voiding. Call this BEFORE opening the void modal so the captain
- *  doesn't waste effort entering reason/PIN. */
-export async function assertCaptainCanVoid(captainName: string): Promise<void> {
-  const night = getOperationalNightStr();
-  const key = `${night}_${captainKey(captainName)}`;
-  const ref = doc(db, CAPTAIN_VOID_STATS_COL, key);
-  // V3 2026-05-10 FAIL-OPEN: anti-fraud cap is a NICE-TO-HAVE; voiding the
-  // bill is a CRITICAL revenue-correction flow. If Firestore rules deny the
-  // read (e.g. rules patch not yet deployed on Khushi's project), we MUST
-  // NOT block the captain from voiding — log a warn and let it through.
-  // Worst case = no daily-cap enforcement; correct behaviour preserved.
-  let snap;
-  try {
-    snap = await getDoc(ref);
-  } catch (e: any) {
-    const msg = String(e?.code || e?.message || e);
-    if (msg.includes("permission") || msg.includes("insufficient") || e?.code === "permission-denied") {
-      console.warn("[assertCaptainCanVoid] rules deny captainVoidStats read — failing OPEN (cap disabled until rules patch deployed)", e);
-      return;
-    }
-    throw e;
-  }
-  if (snap.exists() && (snap.data() as CaptainVoidStats).suspended) {
-    const d = snap.data() as CaptainVoidStats;
-    throw new Error(
-      `🚫 ${captainName.toUpperCase()} IS SUSPENDED FROM VOIDING TONIGHT.\n\n` +
-      `Reason: ${d.suspendReason || "Daily void cap reached"}\n` +
-      `Tonight's voids: ${d.voidCount} · ₹${d.voidValue}\n\n` +
-      `Call Admin to unlock from Admin Panel → 🔓 Locks tab.`
-    );
-  }
+/** Automatic void caps are disabled. Manager approval and audit logs remain. */
+export async function assertCaptainCanVoid(_captainName: string): Promise<void> {
+  return;
 }
 
-/** Atomically increments today's void counters for this captain. If the new
- *  totals cross EITHER cap, sets suspended=true so the next void is blocked.
- *  This call happens AFTER the manager-approved void persists, so the current
- *  void is never blocked retroactively. */
+/** Atomically increments today's audit counters without blocking future voids. */
 export async function recordCaptainVoidUsage(
   captainName: string, valueLost: number
 ): Promise<{ voidCount: number; voidValue: number; suspended: boolean }> {
@@ -4548,20 +4513,18 @@ export async function recordCaptainVoidUsage(
       const prev = snap.exists() ? (snap.data() as CaptainVoidStats) : null;
       const voidCount = (prev?.voidCount || 0) + 1;
       const voidValue = (prev?.voidValue || 0) + Math.max(0, Math.round(valueLost));
-      const willSuspend = voidCount >= VOID_CAP_COUNT || voidValue >= VOID_CAP_VALUE;
       const next: CaptainVoidStats = {
         id: key,
         captainName,
         nightStr: night,
         voidCount,
         voidValue,
-        suspended: prev?.suspended || willSuspend,
+        suspended: false,
         lastVoidAt: at,
-        ...(willSuspend && !prev?.suspended ? {
-          suspendedAt: at,
-          suspendReason: voidCount >= VOID_CAP_COUNT
-            ? `Hit count cap (${voidCount}/${VOID_CAP_COUNT} voids tonight)`
-            : `Hit value cap (₹${voidValue} ≥ ₹${VOID_CAP_VALUE} tonight)`,
+        ...(prev?.suspended ? {
+          unlockedAt: at,
+          unlockedBy: "Automatic cap removed",
+          suspendReason: "",
         } : {}),
       };
       tx.set(ref, next, { merge: true });
