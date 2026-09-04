@@ -25,7 +25,7 @@ import { sha256 } from "./firestore-hod";
 // the check becomes FAIL-CLOSED: no server confirmation → no approval. The
 // server accepts the venue-wide Manager PIN *or* any active manager/admin
 // staffer's personal PIN (superset of the legacy behaviour).
-import { STAFF_AUTH_ENABLED, serverVerifyManagerPin } from "./staff-auth";
+import { STAFF_AUTH_ENABLED, serverSetManagerPin, serverVerifyManagerPin } from "./staff-auth";
 
 const DEV_MANAGER_PIN_HASH =
   import.meta.env.DEV ? (import.meta.env.VITE_DEV_MANAGER_PIN_HASH || "") : "";
@@ -130,7 +130,8 @@ export async function getManagerPinInfo(): Promise<ManagerPinInfo> {
     const d = snap.data() as Record<string, unknown>;
     const raw = typeof d.pinHash === "string" ? d.pinHash : null;
     const ts = d.pinUpdatedAt instanceof Timestamp ? d.pinUpdatedAt.toMillis() : null;
-    const custom = !!raw && /^[0-9a-f]{64}$/.test(raw) && raw !== DEV_MANAGER_PIN_HASH;
+    const custom = d.pinConfigured === true
+      || (!!raw && /^[0-9a-f]{64}$/.test(raw) && raw !== DEV_MANAGER_PIN_HASH);
     if (raw) { cachedHash = /^[0-9a-f]{64}$/.test(raw) ? raw : cachedHash; fetchedAt = Date.now(); if (cachedHash) lsSet(cachedHash); }
     return { custom, updatedAtMs: ts, updatedBy: typeof d.pinUpdatedBy === "string" ? d.pinUpdatedBy : null };
   } catch {
@@ -144,6 +145,18 @@ export async function getManagerPinInfo(): Promise<ManagerPinInfo> {
 export async function setManagerPin(newPin: string, updatedBy: string): Promise<void> {
   const v = (newPin || "").trim();
   if (!/^\d{4}$/.test(v)) throw new Error("PIN must be exactly 4 digits.");
+  if (STAFF_AUTH_ENABLED) {
+    const result = await serverSetManagerPin(v);
+    if (!result.ok) {
+      throw new Error(result.reason === "forbidden"
+        ? "Boss login required"
+        : "secure Manager PIN service unavailable");
+    }
+    cachedHash = null;
+    fetchedAt = 0;
+    try { localStorage.removeItem(LS_KEY); } catch {}
+    return;
+  }
   const h = await sha256(v);
   await setDoc(
     doc(db, PIN_DOC_PATH[0], PIN_DOC_PATH[1]),
