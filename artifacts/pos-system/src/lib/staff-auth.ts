@@ -145,7 +145,8 @@ export async function serverVerifyPin(empId: string, pin: string): Promise<Serve
  *  manager/admin staffer's personal PIN. Returns who approved. */
 export async function serverVerifyManagerPin(pin: string): Promise<ServerLoginResult> {
   try {
-    const { status, json } = await post("/staffLogin", { pin, requireManager: true });
+    const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : undefined;
+    const { status, json } = await post("/staffLogin", { pin, requireManager: true }, idToken);
     if (!json?.ok || !json.staff) return failureFrom(status, json);
     const s = json.staff as { id: string; name: string; role: string };
     return { ok: true, staff: toStaffMember({ id: s.id, name: s.name, role: s.role, active: true }) };
