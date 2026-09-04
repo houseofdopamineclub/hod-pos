@@ -5068,7 +5068,9 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       .catch(() => { /* no cover yet — sendWhatsApp re-resolves after minting */ });
     return () => { cancelled = true; };
   }, [r.linkedCoverDocId, r.linkedCoverRef, r.bookingRef]);
-  const knownWalletSecret = linkedCover?.walletSecret || refCoverSecret;
+  // The master table reservation is the credential authority because its
+  // secret may already be present in a customer link sent before activation.
+  const knownWalletSecret = r.walletSecret || linkedCover?.walletSecret || refCoverSecret;
   // 💰 READ-COST 2026-06-28 (Khushi) — the Zomato orphan-payment AUTO-POLL was
   // REMOVED. It ran an unbounded `aggregatorBookings WHERE source==zomato AND
   // status==pending-booking` scan per unpaid Zomato table, per tablet, every
@@ -5173,6 +5175,8 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
               source: src,
               partySize: r.partySize,
               tableId: r.tableId,
+              tableReservationDocId: r._docId,
+              walletSecret: r.walletSecret,
               staffName: captainName,
             });
           } catch (e) { console.warn("[captain] cover mint on arrive failed", e); }
@@ -5837,6 +5841,8 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             source: src,
             partySize: r.partySize,
             tableId: r.tableId,
+            tableReservationDocId: r._docId,
+            walletSecret: r.walletSecret,
             staffName: captainName,
           });
           mintedSecret = minted?.walletSecret || "";
@@ -7361,6 +7367,8 @@ function BookingRow({ r, captainName, existingTables, allReservations, onClick }
                         source: src,
                         partySize: r.partySize,
                         tableId: r.tableId,
+                        tableReservationDocId: r._docId,
+                        walletSecret: r.walletSecret,
                         staffName: captainName,
                       });
                     } catch (e) { console.warn("[captain][inline-arrive] cover mint failed", e); }

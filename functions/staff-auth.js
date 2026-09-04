@@ -105,6 +105,9 @@ function isMgr(p) {
 function isBoss(p) {
   return rolesOf(p).includes("admin");
 }
+function isCaptain(p) {
+  return rolesOf(p).includes("captain");
+}
 
 async function verifyStaffPin(empId, pin) {
   const secret = await db.collection(SECRETS_COLLECTION).doc(empId).get();
@@ -360,7 +363,7 @@ const staffLogin = functionsV1
         mgr: isMgr(profile),
         boss: isBoss(profile),
         canSettle: profile.canSettle === true || isMgr(profile),
-        canRedeem: profile.canRedeem === true || profile.canSettle === true || isMgr(profile),
+        canRedeem: profile.canRedeem === true || profile.canSettle === true || isMgr(profile) || isCaptain(profile),
         kdsAccess: profile.kdsAccess || null,
         menuAccess: profile.menuAccess === true,
         eventsAccess: profile.eventsAccess === true,
