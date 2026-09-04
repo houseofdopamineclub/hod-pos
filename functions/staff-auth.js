@@ -119,6 +119,15 @@ async function verifyStaffPin(empId, pin) {
 
 async function verifyManagerByPinOnly(pin) {
   try {
+    const secret = await db.collection(SECRETS_COLLECTION).doc(MANAGER_PIN_DOC).get();
+    const secretHash = secret.exists ? secret.data().pinHash : undefined;
+    if (typeof secretHash === "string"
+        && /^[0-9a-f]{64}$/.test(secretHash)
+        && safeEqual(secretHash, hashPin(pin))) {
+      return { id: "MANAGER_PIN", name: "Manager (venue PIN)", role: "manager", active: true };
+    }
+  } catch { /* fall through to legacy config and manager staff PINs */ }
+  try {
     const cfg = await db.collection(ROSTER_COLLECTION).doc(MANAGER_PIN_DOC).get();
     const h = cfg.exists ? cfg.data().pinHash : undefined;
     if (typeof h === "string" && /^[0-9a-f]{64}$/.test(h) && safeEqual(h, sha256Hex(pin))) {
@@ -441,6 +450,54 @@ const setStaffPin = functionsV1
     }
   });
 
+// Owner-only rotation of the shared venue Manager approval PIN. The salted
+// hash lives in the server-only secret vault; the roster doc keeps metadata
+// only so Boss Mode can display when it was last changed.
+const setManagerPin = functionsV1
+  .runWith({ secrets: ["STAFF_PIN_SALT"] })
+  .region("asia-south1")
+  .https.onRequest(async (req, res) => {
+    setCors(res);
+    if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+    if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+    try {
+      if (!STAFF_PIN_SALT) {
+        res.status(503).json({ ok: false, reason: "service_unavailable" }); return;
+      }
+      const caller = await callerClaims(req);
+      if (!caller || caller.boss !== true) {
+        res.status(403).json({ ok: false, reason: "forbidden" }); return;
+      }
+      const newPin = String((req.body || {}).newPin || "").trim();
+      if (!/^\d{4}$/.test(newPin)) {
+        res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+      }
+      const now = admin.firestore.FieldValue.serverTimestamp();
+      await db.collection(SECRETS_COLLECTION).doc(MANAGER_PIN_DOC).set({
+        pinHash: hashPin(newPin),
+        updatedBy: String(caller.staffId),
+        updatedAt: now,
+      }, { merge: true });
+      await db.collection(ROSTER_COLLECTION).doc(MANAGER_PIN_DOC).set({
+        pinConfigured: true,
+        pinHash: admin.firestore.FieldValue.delete(),
+        pinUpdatedAt: now,
+        pinUpdatedBy: String(caller.staffName || caller.staffId),
+      }, { merge: true });
+      db.collection("posAuditLog").add({
+        action: "manager_pin_rotated",
+        staffId: String(caller.staffId),
+        staffName: String(caller.staffName || ""),
+        at: now,
+        details: { storage: "server_secret" },
+      }).catch(() => {});
+      res.json({ ok: true });
+    } catch {
+      functionsV1.logger.error("setManagerPin failed", { code: "internal" });
+      res.status(500).json({ ok: false, reason: "error" });
+    }
+  });
+
 const STAFF_MUTABLE_FIELDS = new Set([
   "name", "phone", "role", "roles", "active", "canSettle", "canRedeem",
   "canWalletScan", "kdsAccess", "menuAccess", "eventsAccess", "canSettleBillDue",
@@ -644,6 +701,6 @@ const migrateStaffAuthVersions = functionsV1.region("asia-south1").https.onReque
 });
 
 module.exports = {
-  bootstrapStaffAuth, staffLogin, setStaffPin, manageStaffAccess, enforceStaffAuthVersion,
+  bootstrapStaffAuth, staffLogin, setStaffPin, setManagerPin, manageStaffAccess, enforceStaffAuthVersion,
   migrateStaffPins, migrateStaffAuthVersions,
 };
