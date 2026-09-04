@@ -171,6 +171,23 @@ export async function serverSetStaffPin(targetEmpId: string, newPin: string): Pr
   }
 }
 
+/** Owner-only rotation of the shared venue Manager approval PIN. The server
+ * hashes and stores it in the staff secret vault; the browser never writes a
+ * PIN hash to Firestore. */
+export async function serverSetManagerPin(newPin: string): Promise<{ ok: boolean; reason?: StaffAuthFailure | "forbidden" }> {
+  try {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, reason: "forbidden" };
+    const idToken = await user.getIdToken();
+    const { json } = await post("/setManagerPin", { newPin }, idToken);
+    if (json?.ok) return { ok: true };
+    return { ok: false, reason: (json?.reason as StaffAuthFailure | "forbidden") || "error" };
+  } catch {
+    console.warn("[staff-auth] Manager PIN update request failed");
+    return { ok: false, reason: "network" };
+  }
+}
+
 export async function serverManageStaff(
   operation: "create" | "update" | "delete",
   targetEmpId: string,
