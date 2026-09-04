@@ -188,6 +188,51 @@ export async function serverSetManagerPin(newPin: string): Promise<{ ok: boolean
   }
 }
 
+export interface ServerWalletRedemption {
+  walletRef: string;
+  walletDocId?: string;
+  walletName: string;
+  walletPhone: string;
+  amount: number;
+  redeemedAt: string;
+  redeemedBy: string;
+  txId: string;
+}
+
+/** Permanent production path for Captain wallet redemption. The browser
+ * supplies identifiers and the bill cap; Firebase verifies the signed staff
+ * session and performs both ledger writes atomically with Admin SDK. */
+export async function serverRedeemTableWallet(input: {
+  reservationDocId: string;
+  walletDocId: string;
+  requested: number;
+  billCap?: number;
+}): Promise<{
+  amountRedeemed: number;
+  newWalletBalance: number;
+  redemption: ServerWalletRedemption;
+}> {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Staff login required");
+  const idToken = await user.getIdToken();
+  const { status, json } = await post("/redeemTableWallet", input, idToken);
+  if (status >= 200 && status < 300 && json?.ok
+      && typeof json.amountRedeemed === "number"
+      && typeof json.newWalletBalance === "number"
+      && json.redemption && typeof json.redemption === "object") {
+    return {
+      amountRedeemed: json.amountRedeemed,
+      newWalletBalance: json.newWalletBalance,
+      redemption: json.redemption as unknown as ServerWalletRedemption,
+    };
+  }
+  throw new Error(typeof json?.error === "string"
+    ? json.error
+    : json?.reason === "forbidden"
+      ? "Wallet redemption access denied"
+      : "Wallet redemption service unavailable");
+}
+
 export async function serverManageStaff(
   operation: "create" | "update" | "delete",
   targetEmpId: string,
