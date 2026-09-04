@@ -172,6 +172,21 @@ async function throttleIp(db, req, bucket, max) {
     return true;
   });
 }
+async function throttleCredential(db, bucket, refValue, secretValue, max) {
+  const now = Date.now();
+  const ref = db.collection('publicReservationThrottle')
+    .doc('wc_' + hash(bucket + '|' + String(refValue || '') + '|' + String(secretValue || '')));
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const d = snap.exists ? (snap.data() || {}) : {};
+    const live = now - Number(d.firstAt || 0) <= WINDOW_MS;
+    const firstAt = live ? Number(d.firstAt) : now;
+    const count = live ? Number(d.count || 0) : 0;
+    if (count >= max) return false;
+    tx.set(ref, { firstAt, count: count + 1, updatedAt: now });
+    return true;
+  });
+}
 function handler(fn, extraOptions) {
   return onRequest(Object.assign(
     { region: REGION, cors: false, timeoutSeconds: 30, memory: '256MiB', maxInstances: 20 },
@@ -570,8 +585,6 @@ const walletProjection = handler(async (req, res, db) => {
       || (!secret && !legacyEligible)) {
     return res.status(404).json({ ok: false, error: 'wallet_unavailable' });
   }
-  const allowed = await throttle(db, req, hash(ref));
-  if (!allowed) return res.status(429).json({ ok: false, error: 'wallet_unavailable' });
   let cover = await firstBy(db, 'covers', 'ref', ref);
   if (!cover) cover = await firstBy(db, 'covers', 'bookingId', ref);
   const booking = await firstBy(db, 'bookings', 'ref', ref);
@@ -591,6 +604,9 @@ const walletProjection = handler(async (req, res, db) => {
   let kind = doc === cover ? 'cover' : doc === table ? 'table' : doc === booking ? 'booking' : 'guestlist';
   if (!verifiedDoc) {
     if (!legacyEligible) return res.status(404).json({ ok: false, error: 'wallet_unavailable' });
+    if (!(await throttleCredential(db, 'wallet_projection_legacy', ref, '', 600))) {
+      return res.status(429).json({ ok: false, error: 'wallet_unavailable' });
+    }
     res.set('Deprecation', 'true');
     res.set('Sunset', new Date(LEGACY_WALLET_COMPAT_UNTIL).toUTCString());
     return res.json({
@@ -598,6 +614,12 @@ const walletProjection = handler(async (req, res, db) => {
       legacyExpiresAt: new Date(LEGACY_WALLET_COMPAT_UNTIL).toISOString(),
       wallet: projectLegacyWallet(kind, doc.id, doc.data() || {}),
     });
+  }
+  // The customer page refreshes this projection every 15 seconds. Rate-limit
+  // the authenticated wallet session, not the venue's shared public IP or the
+  // booking ref at reservation-creation limits.
+  if (!(await throttleCredential(db, 'wallet_projection', ref, secret, 2000))) {
+    return res.status(429).json({ ok: false, error: 'wallet_unavailable' });
   }
   // Captain-created links authenticate against the master table reservation.
   // Repair an older divergent cover only when both records prove they are the
@@ -637,7 +659,9 @@ const walletOrder = handler(async (req, res, db) => {
   const body = req.body || {};
   const key = actionKey(body.idempotencyKey);
   const ctx = await walletContext(db, body.ref, body.secret);
-  if (!(await throttleIp(db, req, 'wallet_order', 120))) return res.status(429).json({ ok: false, error: 'request_failed' });
+  if (!(await throttleCredential(db, 'wallet_order', ctx.ref, body.secret, 120))) {
+    return res.status(429).json({ ok: false, error: 'request_failed' });
+  }
   const items = await trustedMenuItems(db, body.items);
   const note = cleanText(body.note, 160);
   const location = body.location === 'table' ? 'table' : 'bar';
@@ -691,7 +715,9 @@ const walletAction = handler(async (req, res, db) => {
   const action = String(body.action || '');
   if (!['location_bar', 'location_table', 'call_captain', 'request_bill'].includes(action)) throw new Error('invalid_request');
   const ctx = await walletContext(db, body.ref, body.secret);
-  if (!(await throttleIp(db, req, 'wallet_action', 120))) return res.status(429).json({ ok: false, error: 'request_failed' });
+  if (!(await throttleCredential(db, 'wallet_action', ctx.ref, body.secret, 120))) {
+    return res.status(429).json({ ok: false, error: 'request_failed' });
+  }
   const idemRef = db.collection('publicWalletActionIdempotency').doc(hash(ctx.ref + '|' + action + '|' + key));
   const result = await db.runTransaction(async (tx) => {
     const idem = await tx.get(idemRef);
@@ -1442,7 +1468,8 @@ module.exports = {
     validateReservation, validatePublicBooking, timeMinutes, phoneNorm, applyCors,
     projectWallet, projectLegacyWallet, hasSlotCollision, actionKey, billAmount,
     billFingerprint, walletBillFingerprint, billOrderClaimDecision, billPaymentDecision,
-    walletCredentialValid, linkedTableCanRepairCover, creditedBalance, notificationClaimDecision, notificationRequest,
+    walletCredentialValid, linkedTableCanRepairCover, throttleCredential,
+    creditedBalance, notificationClaimDecision, notificationRequest,
     notificationBookingContext, activeStaff, emailMessage, whatsappMessage, FLOORS, MAX_IP, MAX_PHONE,
   },
 };
