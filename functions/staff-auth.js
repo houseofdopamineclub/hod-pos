@@ -54,6 +54,18 @@ function clientIp(req) {
   return String(req.ip || chain[chain.length - 1] || "unknown").trim().slice(0, 64);
 }
 
+async function optionalAuthenticatedStaffId(req) {
+  const h = req.headers.authorization || "";
+  const m = h.match(/^Bearer (.+)$/);
+  if (!m) return "";
+  try {
+    const claims = await admin.auth().verifyIdToken(m[1]);
+    return typeof claims.staffId === "string" ? claims.staffId : "";
+  } catch {
+    return "";
+  }
+}
+
 async function throttleCheck(key) {
   const snap = await db.collection(THROTTLE_COLLECTION).doc(key).get();
   if (!snap.exists) return 0;
@@ -283,8 +295,13 @@ const staffLogin = functionsV1
       }
 
       const ipKey = sha256Hex(clientIp(req));
-      const pairKey = sha256Hex(`${ipKey}:${empId || "manager-pin"}`);
-      const keys = [`ip:${ipKey}`, `pair:${pairKey}`];
+      // Manager approval is a shared venue PIN used by many logged-in staff.
+      // Never put every Captain/Bar/Door tablet into one five-failure bucket.
+      // Isolate approval failures by the authenticated staff session instead.
+      const approvalStaffId = requireManager ? await optionalAuthenticatedStaffId(req) : "";
+      const pairSubject = approvalStaffId || empId;
+      const pairKey = pairSubject ? sha256Hex(`${ipKey}:${pairSubject}`) : "";
+      const keys = [`ip:${ipKey}`, ...(pairKey ? [`pair:${pairKey}`] : [])];
       for (const k of keys) {
         const waitMs = await throttleCheck(k);
         if (waitMs > 0) {
