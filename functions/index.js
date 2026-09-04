@@ -635,6 +635,7 @@ exports.razorpayBookingWebhook = require('./bookingRescueWebhook').razorpayBooki
 const staffAuth = require("./staff-auth");
 exports.staffLogin = staffAuth.staffLogin;
 exports.setStaffPin = staffAuth.setStaffPin;
+exports.setManagerPin = staffAuth.setManagerPin;
 exports.manageStaffAccess = staffAuth.manageStaffAccess;
 exports.enforceStaffAuthVersion = staffAuth.enforceStaffAuthVersion;
 exports.migrateStaffPins = staffAuth.migrateStaffPins;
