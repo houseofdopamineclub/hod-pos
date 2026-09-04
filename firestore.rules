@@ -84,14 +84,6 @@ service cloud.firestore {
         && request.resource.data.get('paymentMethod', '') == resource.data.get('paymentMethod', '')
         && request.resource.data.get('paidAt', '') == resource.data.get('paidAt', '');
     }
-    function isUntouchedEmptyTable() {
-      return resource.data.get('tabRounds', []).size() == 0
-        && resource.data.get('tabTotal', 0) == 0
-        && resource.data.get('orderTotal', 0) == 0
-        && resource.data.get('amountPaid', 0) == 0
-        && resource.data.get('walletPaidAmount', 0) == 0
-        && resource.data.get('billPrintCount', 0) == 0;
-    }
     function noPlaintextPin() {
       return !request.resource.data.keys().hasAny(['pin']);
     }
@@ -180,10 +172,7 @@ service cloud.firestore {
     match /tableReservations/{id} {
       allow read, create: if isFloorOps();
       allow update: if isFloorOps() && (paymentFieldsUnchanged() || canSettle());
-      // Any captain may free a table that was allocated but never ordered or
-      // financially touched. Active/paid/printed tables remain restricted.
-      allow delete: if isManagement() || isDoor()
-        || (isCaptain() && isUntouchedEmptyTable());
+      allow delete: if isManagement() || isDoor();
     }
     match /tableHistory/{id} { allow read, write: if isFloorOps(); }
     match /posCounters/{id} { allow read, write: if isFloorOps(); }
