@@ -1486,7 +1486,10 @@ function WalletScanModal({ reservation, remaining, captainName, onClose }: {
         }
       }
     } catch (e: any) {
-      setError(e.message || String(e));
+      const message = e?.message || String(e);
+      setError(/missing or insufficient permissions|permission-denied/i.test(message)
+        ? "Your staff access changed. Log out of the POS, log in again with your Employee ID and PIN, then retry."
+        : message);
     }
     setBusy(false);
   };
@@ -1512,7 +1515,10 @@ function WalletScanModal({ reservation, remaining, captainName, onClose }: {
       const result = await redeemFromWalletAtTable(reservation._docId, docId, remaining, captainName, billCap);
       setSuccess({ amount: result.amountRedeemed, newBalance: result.newWalletBalance, name: found.name || found.ref || docId });
     } catch (e: any) {
-      setError(e.message || String(e));
+      const message = e?.message || String(e);
+      setError(/missing or insufficient permissions|permission-denied/i.test(message)
+        ? "Your staff access changed. Log out of the POS, log in again with your Employee ID and PIN, then retry."
+        : message);
     }
     setBusy(false);
   };
