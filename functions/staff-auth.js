@@ -18,7 +18,10 @@ const db = admin.firestore();
 // ── Config ──────────────────────────────────────────────────────────────────
 const STAFF_PIN_SALT = process.env.STAFF_PIN_SALT || "";
 const STAFF_AUTH_BOOTSTRAP_TOKEN = process.env.STAFF_AUTH_BOOTSTRAP_TOKEN || "";
-const MAX_FAILS = 5;
+// Every venue tablet shares the Cloudflare-bypassed public IP. Keep a broad
+// abuse ceiling for that IP, but lock individual employee/IP pairs quickly.
+const PAIR_MAX_FAILS = 5;
+const IP_MAX_FAILS = 100;
 const LOCK_WINDOW_MS = 10 * 60 * 1000;
 const THROTTLE_COLLECTION = "staffAuthThrottle";
 const SECRETS_COLLECTION = "posStaffSecrets";
@@ -57,7 +60,8 @@ async function throttleCheck(key) {
   const d = snap.data();
   const elapsed = Date.now() - (d.firstAt || 0);
   if (elapsed > LOCK_WINDOW_MS) return 0;
-  if ((d.fails || 0) >= MAX_FAILS) return LOCK_WINDOW_MS - elapsed;
+  const maxFails = key.startsWith("ip:") ? IP_MAX_FAILS : PAIR_MAX_FAILS;
+  if ((d.fails || 0) >= maxFails) return LOCK_WINDOW_MS - elapsed;
   return 0;
 }
 
