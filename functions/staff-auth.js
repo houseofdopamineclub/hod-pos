@@ -502,6 +502,153 @@ const setManagerPin = functionsV1
     }
   });
 
+// Server-authoritative Captain wallet redemption. Strict VAPT rules
+// intentionally prevent the browser from mutating wallet balances directly.
+// This endpoint verifies the signed staff session and live roster capability,
+// then updates the cover and table ledger atomically with Admin SDK.
+const redeemTableWallet = functionsV1
+  .region("asia-south1")
+  .https.onRequest(async (req, res) => {
+    setCors(res);
+    if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+    if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+    try {
+      const caller = await callerClaims(req);
+      if (!caller) { res.status(403).json({ ok: false, reason: "forbidden" }); return; }
+      const rosterSnap = await db.collection(ROSTER_COLLECTION).doc(String(caller.staffId)).get();
+      const roster = rosterSnap.exists ? rosterSnap.data() : {};
+      const roles = Array.isArray(caller.roles) ? caller.roles : [caller.role];
+      const mayRedeem = roles.some((r) => ["admin", "manager", "captain", "steward"].includes(String(r)))
+        || caller.canRedeem === true
+        || caller.canSettle === true
+        || roster.canRedeem === true
+        || roster.canWalletScan === true
+        || roster.canSettle === true;
+      if (!mayRedeem) { res.status(403).json({ ok: false, reason: "forbidden" }); return; }
+
+      const body = req.body || {};
+      const reservationDocId = String(body.reservationDocId || "").trim();
+      const walletDocId = String(body.walletDocId || "").trim();
+      const requested = Math.round(Number(body.requested) * 100) / 100;
+      const billCap = Math.round(Number(body.billCap || 0) * 100) / 100;
+      const validDocId = (v) => v.length > 0 && v.length <= 300 && !v.includes("/");
+      if (!validDocId(reservationDocId) || !validDocId(walletDocId)
+          || !Number.isFinite(requested) || requested <= 0 || requested > 10000000
+          || !Number.isFinite(billCap) || billCap < 0 || billCap > 10000000) {
+        res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+      }
+
+      const at = new Date().toISOString();
+      const txId = `${reservationDocId}-${walletDocId}-${Date.now()}`;
+      const resvRef = db.collection("tableReservations").doc(reservationDocId);
+      const coverRef = db.collection("covers").doc(walletDocId);
+      const captainName = String(caller.staffName || caller.staffId || "Captain").slice(0, 100);
+      let result = null;
+
+      await db.runTransaction(async (tx) => {
+        const [resvSnap, coverSnap] = await Promise.all([tx.get(resvRef), tx.get(coverRef)]);
+        if (!resvSnap.exists) throw Object.assign(new Error("Table reservation not found"), { status: 404, reason: "reservation_not_found" });
+        if (!coverSnap.exists) throw Object.assign(new Error("Wallet not found"), { status: 404, reason: "wallet_not_found" });
+        const resv = resvSnap.data() || {};
+        const cover = coverSnap.data() || {};
+        if (resv.paymentStatus === "paid" && (resv.paymentMode || resv.paidAt)) {
+          throw Object.assign(new Error("Bill already settled — cannot redeem more"), { status: 409, reason: "bill_settled" });
+        }
+        if (resv.status === "voided") {
+          throw Object.assign(new Error("Bill is voided — cannot redeem"), { status: 409, reason: "bill_voided" });
+        }
+        const expiryValue = cover.expiresAt;
+        const expiryMs = expiryValue && typeof expiryValue.toMillis === "function"
+          ? expiryValue.toMillis()
+          : new Date(expiryValue || "").getTime();
+        if (Number.isFinite(expiryMs) && expiryMs < Date.now()) {
+          throw Object.assign(new Error(`Wallet expired at ${new Date(expiryMs).toLocaleString("en-IN")}`), { status: 409, reason: "wallet_expired" });
+        }
+        const publicRef = String(cover.ref || walletDocId);
+        const balance = Number(cover.coverBalance || 0);
+        if (!Number.isFinite(balance) || balance <= 0) {
+          throw Object.assign(new Error(`Wallet ${publicRef} has zero balance`), { status: 409, reason: "zero_balance" });
+        }
+        const existing = Array.isArray(resv.walletRedemptions) ? resv.walletRedemptions : [];
+        const dupe = existing.find((r) =>
+          r && r.walletRef === publicRef
+          && Math.abs(Number(r.amount || 0) - requested) < 0.01
+          && Date.now() - new Date(r.redeemedAt || 0).getTime() < 60000);
+        if (dupe) {
+          result = { amountRedeemed: Number(dupe.amount || 0), newWalletBalance: balance, redemption: dupe, duplicate: true };
+          return;
+        }
+        if (existing.some((r) => r && r.walletRef === publicRef)) {
+          throw Object.assign(new Error(`Wallet ${publicRef} already redeemed at this table — undo first to re-scan`), { status: 409, reason: "already_redeemed" });
+        }
+        const existingTotal = existing.reduce((sum, r) => sum + Number((r && r.amount) || 0), 0);
+        const capRemaining = billCap > 0
+          ? Math.max(0, Math.round((billCap - existingTotal) * 100) / 100)
+          : Infinity;
+        if (capRemaining <= 0) {
+          throw Object.assign(new Error(`Bill already fully covered by wallets (${existingTotal} of ${billCap})`), { status: 409, reason: "bill_cap_reached" });
+        }
+        const amountRedeemed = Math.round(Math.min(requested, balance, capRemaining) * 100) / 100;
+        const newWalletBalance = Math.round((balance - amountRedeemed) * 100) / 100;
+        const redemption = {
+          walletRef: publicRef,
+          walletDocId,
+          walletName: String(cover.name || ""),
+          walletPhone: String(cover.phone || ""),
+          amount: amountRedeemed,
+          redeemedAt: at,
+          redeemedBy: captainName,
+          txId,
+        };
+        const oldUsed = Number(cover.coverUsed || 0);
+        const rounds = Array.isArray(cover.tabRounds) ? cover.tabRounds : [];
+        let roundsTouched = false;
+        const settledRounds = rounds.map((round) => {
+          if (round && (round.status === "preparing" || round.status === "activated")
+              && (!round.placedAt || String(round.placedAt) <= at)) {
+            roundsTouched = true;
+            return { ...round, status: "served", servedAt: at, servedBy: captainName };
+          }
+          return round;
+        });
+        const coverUpdate = {
+          coverBalance: newWalletBalance,
+          coverUsed: Math.round((oldUsed + amountRedeemed) * 100) / 100,
+          transactions: admin.firestore.FieldValue.arrayUnion({
+            type: "table-redemption",
+            amount: amountRedeemed,
+            note: `Redeemed at table ${resv.tableId || "?"} by ${captainName}`,
+            timestamp: at,
+            staff: captainName,
+            paymentId: txId,
+          }),
+        };
+        if (roundsTouched) coverUpdate.tabRounds = settledRounds;
+        tx.update(coverRef, coverUpdate);
+        tx.update(resvRef, { walletRedemptions: [...existing, redemption] });
+        result = { amountRedeemed, newWalletBalance, redemption };
+      });
+
+      functionsV1.logger.info("redeemTableWallet completed", {
+        staffId: String(caller.staffId),
+        reservationDocId,
+        walletDocId,
+        amount: result.amountRedeemed,
+        duplicate: result.duplicate === true,
+      });
+      res.json({ ok: true, ...result });
+    } catch (error) {
+      const status = Number(error && error.status) || 500;
+      const reason = String((error && error.reason) || "error");
+      if (status >= 500) functionsV1.logger.error("redeemTableWallet failed", { code: reason });
+      res.status(status).json({
+        ok: false,
+        reason,
+        error: status < 500 ? String(error.message || "Redemption failed") : "Redemption service unavailable",
+      });
+    }
+  });
+
 const STAFF_MUTABLE_FIELDS = new Set([
   "name", "phone", "role", "roles", "active", "canSettle", "canRedeem",
   "canWalletScan", "kdsAccess", "menuAccess", "eventsAccess", "canSettleBillDue",
@@ -705,6 +852,6 @@ const migrateStaffAuthVersions = functionsV1.region("asia-south1").https.onReque
 });
 
 module.exports = {
-  bootstrapStaffAuth, staffLogin, setStaffPin, setManagerPin, manageStaffAccess, enforceStaffAuthVersion,
+  bootstrapStaffAuth, staffLogin, setStaffPin, setManagerPin, redeemTableWallet, manageStaffAccess, enforceStaffAuthVersion,
   migrateStaffPins, migrateStaffAuthVersions,
 };
