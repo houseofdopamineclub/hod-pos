@@ -649,6 +649,114 @@ const redeemTableWallet = functionsV1
     }
   });
 
+// Normal Captains may release only a genuinely unused allocation. The browser
+// cannot delete tableReservations under strict rules and cannot prove absence
+// of activity, so the server verifies the live row plus durable KOT/KDS
+// evidence and archives/deletes atomically.
+const releaseUnusedAllocatedTable = functionsV1
+  .region("asia-south1")
+  .https.onRequest(async (req, res) => {
+    setCors(res);
+    if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+    if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+    try {
+      const caller = await callerClaims(req);
+      if (!caller) { res.status(403).json({ ok: false, reason: "forbidden" }); return; }
+      const rosterSnap = await db.collection(ROSTER_COLLECTION).doc(String(caller.staffId)).get();
+      const roster = rosterSnap.exists ? rosterSnap.data() : {};
+      const roles = Array.isArray(caller.roles) ? caller.roles : [caller.role];
+      const mayRelease = roles.some((r) => ["admin", "manager", "captain", "steward"].includes(String(r)))
+        || roster.canCaptain === true
+        || roster.canSettle === true;
+      if (!mayRelease) { res.status(403).json({ ok: false, reason: "forbidden" }); return; }
+
+      const reservationDocId = String((req.body || {}).reservationDocId || "").trim();
+      if (!reservationDocId || reservationDocId.length > 300 || reservationDocId.includes("/")) {
+        res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+      }
+      const resvRef = db.collection("tableReservations").doc(reservationDocId);
+      let released = null;
+
+      await db.runTransaction(async (tx) => {
+        const resvSnap = await tx.get(resvRef);
+        if (!resvSnap.exists) {
+          throw Object.assign(new Error("Table allocation was already released"), { status: 404, reason: "not_found" });
+        }
+        const reservation = resvSnap.data() || {};
+        const bookingRef = String(reservation.bookingRef || "");
+        if (!reservation.tableId || reservation.isGroupHold === true || reservation.isCorporateBooking === true || reservation.groupRef) {
+          throw Object.assign(new Error("This table requires manager release"), { status: 409, reason: "manager_release_required" });
+        }
+
+        const evidenceReads = [
+          tx.get(db.collection("posKOTs").where("reservationId", "==", reservationDocId).limit(1)),
+          tx.get(db.collection("posKDSItems").where("reservationId", "==", reservationDocId).limit(1)),
+        ];
+        if (bookingRef) {
+          evidenceReads.push(tx.get(db.collection("posKOTs").where("bookingRef", "==", bookingRef).limit(1)));
+        }
+        const evidence = await Promise.all(evidenceReads);
+        const hasDurableActivity = evidence.some((snap) => !snap.empty);
+        const hasReservationActivity =
+          (Array.isArray(reservation.tabRounds) && reservation.tabRounds.length > 0)
+          || Number(reservation.tabTotal || 0) > 0
+          || (Array.isArray(reservation.walletRedemptions) && reservation.walletRedemptions.length > 0)
+          || Number(reservation.billPrintCount || 0) > 0
+          || !!reservation.paidAt
+          || !!reservation.paymentMode
+          || reservation.status === "voided"
+          || reservation.billStale === true;
+        if (hasDurableActivity || hasReservationActivity) {
+          throw Object.assign(new Error("This table has order or payment activity and cannot use empty-table release"), {
+            status: 409, reason: "table_has_activity",
+          });
+        }
+
+        const releasedAt = new Date().toISOString();
+        const captainName = String(caller.staffName || roster.name || caller.staffId || "Captain").slice(0, 100);
+        const archive = {
+          ...reservation,
+          releasedAt,
+          sessionDuration: reservation.bookedAt
+            ? Math.round((Date.now() - new Date(reservation.bookedAt).getTime()) / 60000)
+            : null,
+          captainName,
+          releasedByStaffId: String(caller.staffId),
+          releaseReason: "unused-allocation",
+        };
+        tx.set(db.collection("tableHistory").doc(reservationDocId), archive);
+        if (bookingRef && !bookingRef.includes("/") && bookingRef.length <= 300) {
+          tx.set(db.collection("releasedReservations").doc(bookingRef), {
+            bookingRef,
+            tableId: String(reservation.tableId || ""),
+            floorLabel: String(reservation.floorLabel || reservation.floor || ""),
+            releasedAt,
+            releasedBy: captainName,
+            releaseReason: "unused-allocation",
+          });
+        }
+        tx.delete(resvRef);
+        released = { tableId: String(reservation.tableId), releasedAt };
+      });
+
+      functionsV1.logger.info("releaseUnusedAllocatedTable completed", {
+        staffId: String(caller.staffId),
+        reservationDocId,
+        tableId: released.tableId,
+      });
+      res.json({ ok: true, ...released });
+    } catch (error) {
+      const status = Number(error && error.status) || 500;
+      const reason = String((error && error.reason) || "error");
+      if (status >= 500) functionsV1.logger.error("releaseUnusedAllocatedTable failed", { code: reason });
+      res.status(status).json({
+        ok: false,
+        reason,
+        error: status < 500 ? String(error.message || "Release failed") : "Table release service unavailable",
+      });
+    }
+  });
+
 const STAFF_MUTABLE_FIELDS = new Set([
   "name", "phone", "role", "roles", "active", "canSettle", "canRedeem",
   "canWalletScan", "kdsAccess", "menuAccess", "eventsAccess", "canSettleBillDue",
@@ -852,6 +960,6 @@ const migrateStaffAuthVersions = functionsV1.region("asia-south1").https.onReque
 });
 
 module.exports = {
-  bootstrapStaffAuth, staffLogin, setStaffPin, setManagerPin, redeemTableWallet, manageStaffAccess, enforceStaffAuthVersion,
+  bootstrapStaffAuth, staffLogin, setStaffPin, setManagerPin, redeemTableWallet, releaseUnusedAllocatedTable, manageStaffAccess, enforceStaffAuthVersion,
   migrateStaffPins, migrateStaffAuthVersions,
 };
