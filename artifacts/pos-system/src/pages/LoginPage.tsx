@@ -12,9 +12,7 @@ import type { StaffRole } from "@/lib/types";
 //     existing `loginByStaffId(id, pin)` flow that the per-mode PIN pads
 //     used historically — staffId is the canonical attribution key for audit
 //     trails, voids, captain stats, etc).
-//   • Boss Mode → single 4-digit PIN (Owner backdoor PIN 0000 in
-//     FALLBACK_STAFF, or any admin/manager PIN). No staff ID required —
-//     Khushi taps Boss + 0000 and lands in the admin tab grid.
+//   • Production login is always Employee ID + server-verified PIN.
 //
 // Tile icons: replaced flat emoji with animated abstract CSS orbs — conic
 // gradient + slow rotation + border-radius morph + drop-shadow glow. Each
@@ -266,9 +264,9 @@ export default function LoginPage() {
     return () => clearInterval(t);
   }, [lockUntil]);
 
-  // ── Seed default staff on a fresh DB
+  // ── Seed synthetic defaults only in the explicit development fallback.
   useEffect(() => {
-    if (allStaff.length === 0 && !seeding) {
+    if (!STAFF_AUTH_ENABLED && import.meta.env.DEV && allStaff.length === 0 && !seeding) {
       setSeeding(true);
       Promise.all([
         seedDefaultStaff().catch(() => {}),
@@ -297,6 +295,7 @@ export default function LoginPage() {
         if (!res.ok) {
           if (res.reason === "locked") { flashError(`LOCKED — WAIT ${Math.ceil((res.retryAfterSec || 600) / 60)} MIN`); return; }
           if (res.reason === "network") { flashError("NETWORK ERROR — CHECK WIFI"); return; }
+          if (res.reason === "service_unavailable") { flashError("STAFF LOGIN SERVICE UNAVAILABLE — CONTACT ADMIN"); return; }
           registerFail(); flashError("WRONG ID OR PIN"); return;
         }
       } else {
