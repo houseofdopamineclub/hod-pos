@@ -24,7 +24,7 @@ import type { StaffMember, MenuOverride } from "@/lib/types";
 import { centeredTextPrompt, centeredConfirm } from "@/lib/centered-ui";
 
 // Same ROTATING manager PIN gate used elsewhere in AdminPage (owner-settable,
-// default 8888 — lib/manager-pin.ts).
+// lib/manager-pin.ts).
 // 🆕 2026-07-02 (Khushi: "pushing LOTS of items to rooftop — PIN per item is
 // painful, and kill the browser prompt") — the window.prompt PIN is replaced by
 // a Gumroad-styled in-app modal (see PinModal below), and a correct PIN now

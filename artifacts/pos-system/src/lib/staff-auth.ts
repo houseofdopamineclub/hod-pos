@@ -4,12 +4,9 @@
 // Talks to the `staffLogin` / `setStaffPin` cloud functions in the separate
 // hod-tickets Firebase project (source: cloud-functions/staff-auth/).
 //
-// FEATURE FLAG: VITE_STAFF_AUTH=1 (mirrors the VITE_EDC pattern).
-//   OFF (default) → nothing in this file is ever called; the legacy
-//   roster-compare login keeps working byte-identically.
-//   ON → StaffLogin / LoginPage / idle-unlock / manager approvals all verify
-//   PINs server-side and the tablet signs in with a per-staff custom token
-//   whose claims the v9 Firestore rules enforce.
+// Production is always server-authenticated. VITE_STAFF_AUTH=1 is retained
+// only so development can opt into the production flow; otherwise development
+// may use its non-production roster fallback.
 // ════════════════════════════════════════════════════════════════════════
 
 import { signInWithCustomToken } from "firebase/auth";
@@ -21,13 +18,20 @@ import type {
   HodBusinessEnquiryStatus,
 } from "./firestore-hod";
 
+const env = (import.meta as { env?: Record<string, string | boolean | undefined> }).env;
 export const STAFF_AUTH_ENABLED: boolean =
-  (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_STAFF_AUTH === "1";
+  env?.DEV !== true || env?.VITE_STAFF_AUTH === "1";
 
 const CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
 const TIMEOUT_MS = 15000;
 
-export type StaffAuthFailure = "bad_credentials" | "locked" | "invalid_input" | "network" | "error";
+export type StaffAuthFailure =
+  | "bad_credentials"
+  | "locked"
+  | "invalid_input"
+  | "network"
+  | "service_unavailable"
+  | "error";
 
 export interface ServerLoginResult {
   ok: boolean;
@@ -41,6 +45,8 @@ type WireStaff = {
   id: string; name: string; role: string; roles?: string[];
   active?: boolean; canSettle?: boolean; canRedeem?: boolean;
   kdsAccess?: string; phone?: string;
+  authVersion?: number;
+  menuAccess?: boolean; eventsAccess?: boolean; canSettleBillDue?: boolean;
 };
 
 function toStaffMember(w: WireStaff): StaffMember {
@@ -53,8 +59,12 @@ function toStaffMember(w: WireStaff): StaffMember {
     active: w.active !== false,
     canSettle: w.canSettle === true,
     canRedeem: w.canRedeem === true,
+    canWalletScan: w.canRedeem === true,
     kdsAccess: w.kdsAccess as StaffMember["kdsAccess"],
     phone: w.phone,
+    menuAccess: w.menuAccess === true,
+    eventsAccess: w.eventsAccess === true,
+    canSettleBillDue: w.canSettleBillDue === true,
   } as StaffMember;
 }
 
@@ -86,7 +96,9 @@ function failureFrom(status: number, json: Record<string, unknown> | null): Serv
   const reason = (json?.reason as StaffAuthFailure) || (status === 429 ? "locked" : "error");
   return {
     ok: false,
-    reason: ["bad_credentials", "locked", "invalid_input", "error"].includes(reason) ? reason : "error",
+    reason: ["bad_credentials", "locked", "invalid_input", "service_unavailable", "error"].includes(reason)
+      ? reason
+      : "error",
     retryAfterSec: typeof json?.retryAfterSec === "number" ? (json.retryAfterSec as number) : undefined,
   };
 }
@@ -98,8 +110,8 @@ export async function serverStaffLogin(empId: string, pin: string): Promise<Serv
     if (!json?.ok || typeof json.token !== "string" || !json.staff) return failureFrom(status, json);
     await signInWithCustomToken(auth, json.token as string);
     return { ok: true, staff: toStaffMember(json.staff as WireStaff) };
-  } catch (e) {
-    console.warn("[staff-auth] login failed (network)", e);
+  } catch {
+    console.warn("[staff-auth] login request failed");
     return { ok: false, reason: "network" };
   }
 }
@@ -111,8 +123,8 @@ export async function serverPinOnlyManagerLogin(pin: string): Promise<ServerLogi
     if (!json?.ok || typeof json.token !== "string" || !json.staff) return failureFrom(status, json);
     await signInWithCustomToken(auth, json.token as string);
     return { ok: true, staff: toStaffMember(json.staff as WireStaff) };
-  } catch (e) {
-    console.warn("[staff-auth] pin-only login failed (network)", e);
+  } catch {
+    console.warn("[staff-auth] pin-only login request failed");
     return { ok: false, reason: "network" };
   }
 }
@@ -123,8 +135,8 @@ export async function serverVerifyPin(empId: string, pin: string): Promise<Serve
     const { status, json } = await post("/staffLogin", { empId, pin, verifyOnly: true });
     if (!json?.ok || !json.staff) return failureFrom(status, json);
     return { ok: true, staff: toStaffMember(json.staff as WireStaff) };
-  } catch (e) {
-    console.warn("[staff-auth] verify failed (network)", e);
+  } catch {
+    console.warn("[staff-auth] verification request failed");
     return { ok: false, reason: "network" };
   }
 }
@@ -137,8 +149,8 @@ export async function serverVerifyManagerPin(pin: string): Promise<ServerLoginRe
     if (!json?.ok || !json.staff) return failureFrom(status, json);
     const s = json.staff as { id: string; name: string; role: string };
     return { ok: true, staff: toStaffMember({ id: s.id, name: s.name, role: s.role, active: true }) };
-  } catch (e) {
-    console.warn("[staff-auth] manager verify failed (network)", e);
+  } catch {
+    console.warn("[staff-auth] manager verification request failed");
     return { ok: false, reason: "network" };
   }
 }
@@ -153,8 +165,31 @@ export async function serverSetStaffPin(targetEmpId: string, newPin: string): Pr
     const { json } = await post("/setStaffPin", { targetEmpId, newPin }, idToken);
     if (json?.ok) return { ok: true };
     return { ok: false, reason: (json?.reason as StaffAuthFailure | "forbidden") || "error" };
-  } catch (e) {
-    console.warn("[staff-auth] setStaffPin failed", e);
+  } catch {
+    console.warn("[staff-auth] PIN update request failed");
+    return { ok: false, reason: "network" };
+  }
+}
+
+export async function serverManageStaff(
+  operation: "create" | "update" | "delete",
+  targetEmpId: string,
+  profile?: Partial<StaffMember>,
+): Promise<{ ok: boolean; result?: "created" | "existed" | "updated" | "deleted"; reason?: string }> {
+  try {
+    const user = auth.currentUser;
+    if (!user) return { ok: false, reason: "forbidden" };
+    const idToken = await user.getIdToken();
+    const { json } = await post("/manageStaffAccess", {
+      operation,
+      targetEmpId,
+      ...(profile ? { profile } : {}),
+    }, idToken);
+    return json?.ok
+      ? { ok: true, result: json.result as "created" | "existed" | "updated" | "deleted" }
+      : { ok: false, reason: String(json?.reason || "error") };
+  } catch {
+    console.warn("[staff-auth] roster update request failed");
     return { ok: false, reason: "network" };
   }
 }

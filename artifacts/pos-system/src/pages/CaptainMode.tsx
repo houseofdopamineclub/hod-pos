@@ -8,7 +8,7 @@ import {
 } from "@/lib/bill-due";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
-  sha256, subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, fetchTableReservationsForNight, fetchStaleUnsettledTables, subscribeActiveWaiterCalls, markGuestArrived, transferRoundToTable, markRoundServed, markRoundActivated,
+  subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, fetchTableReservationsForNight, fetchStaleUnsettledTables, subscribeActiveWaiterCalls, markGuestArrived, transferRoundToTable, markRoundServed, markRoundActivated,
   ensureCoverForAggregatorArrival,
   markTablePaid, releaseTable, setReservationAggregator, updateRoundItems,
   setSettleRequest, clearSettleRequest,
@@ -81,6 +81,7 @@ import { centeredPinPrompt, centeredAlert, centeredBusy, centeredConfirm, center
 import LiveReports from "./LiveReports";
 import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
+import { serverVerifyManagerPin } from "@/lib/staff-auth";
 import { sendWhatsAppViaMetaShared } from "@/lib/wa-send";
 // Shared with DoorMode so a single edit updates every WhatsApp message that
 // includes the venue location. Plain Google Maps URL — never a Firebase
@@ -99,15 +100,13 @@ import { HOD_LOCATION_URL } from "@/pages/DoorMode";
 // During local dev with Firebase emulator:
 //   http://localhost:5001/hod-tickets/asia-south1
 const WHATSAPP_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
-const CAPTAIN_HASH = "8eb63d4e8a9814c7f8d2af807808d010d4d2cc1930edae511792764ca53b679c";
 // Manager PIN — guards: changing source after a bill is printed (L1/L7),
 // marking paid without ever printing a bill (L9). ROTATING Manager PIN —
-// owner-settable in Boss → Staff (default 8888, lib/manager-pin.ts).
+// owner-settable in Boss → Staff.
 // Admin PIN — second-factor for the most dangerous moves: switching FROM an
 // aggregator (e.g. Zomato 30%) → in-house mid-tab (which would otherwise
-// silently strip the customer's pre-paid discount). Default Admin PIN is
-// 9999; rotate by computing sha256(newPin) and replacing this hash.
-const ADMIN_HASH = "888df25ae35772424a560c7152a1de794440e0ea5cfee62828333a456a506e05";
+// silently strip the customer's pre-paid discount). It is server-verified and
+// must belong to an active admin.
 const SERVICE_CHARGE_RATE = 0.10;
 // 🆕 2026-06-28 (Khushi BUG) — phantom "1 PENDING": a round can sit in status
 // "preparing" with ZERO items if a captain adds a round then removes every item
@@ -658,13 +657,16 @@ function VoidBillModal({ tableId, customerName, billTotal, onCancel, onConfirm }
   );
 }
 
-/** Prompt for the Admin PIN and verify against ADMIN_HASH. Used as a second
+/** Prompt for an active admin's PIN. Used as a second
  *  factor on the most dangerous moves (e.g. aggregator → in-house downgrade). */
 async function requireAdminPin(reason: string): Promise<boolean> {
   const pin = await centeredPinPrompt(`🛡️ ADMIN PIN ALSO REQUIRED — ${reason}`, true);
   if (!pin) return false;
-  const h = await sha256(pin.trim());
-  if (h !== ADMIN_HASH) { await centeredAlert("WRONG ADMIN PIN", "That Admin PIN did not match. Action cancelled.", "error", true); return false; }
+  const result = await serverVerifyManagerPin(pin.trim());
+  if (!result.ok || result.staff?.role !== "admin") {
+    await centeredAlert("WRONG ADMIN PIN", "That Admin PIN did not match. Action cancelled.", "error", true);
+    return false;
+  }
   return true;
 }
 
@@ -5066,7 +5068,9 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       .catch(() => { /* no cover yet — sendWhatsApp re-resolves after minting */ });
     return () => { cancelled = true; };
   }, [r.linkedCoverDocId, r.linkedCoverRef, r.bookingRef]);
-  const knownWalletSecret = linkedCover?.walletSecret || refCoverSecret;
+  // The master table reservation is the credential authority because its
+  // secret may already be present in a customer link sent before activation.
+  const knownWalletSecret = r.walletSecret || linkedCover?.walletSecret || refCoverSecret;
   // 💰 READ-COST 2026-06-28 (Khushi) — the Zomato orphan-payment AUTO-POLL was
   // REMOVED. It ran an unbounded `aggregatorBookings WHERE source==zomato AND
   // status==pending-booking` scan per unpaid Zomato table, per tablet, every
@@ -5171,6 +5175,8 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
               source: src,
               partySize: r.partySize,
               tableId: r.tableId,
+              tableReservationDocId: r._docId,
+              walletSecret: r.walletSecret,
               staffName: captainName,
             });
           } catch (e) { console.warn("[captain] cover mint on arrive failed", e); }
@@ -5835,6 +5841,8 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
             source: src,
             partySize: r.partySize,
             tableId: r.tableId,
+            tableReservationDocId: r._docId,
+            walletSecret: r.walletSecret,
             staffName: captainName,
           });
           mintedSecret = minted?.walletSecret || "";
@@ -7359,6 +7367,8 @@ function BookingRow({ r, captainName, existingTables, allReservations, onClick }
                         source: src,
                         partySize: r.partySize,
                         tableId: r.tableId,
+                        tableReservationDocId: r._docId,
+                        walletSecret: r.walletSecret,
                         staffName: captainName,
                       });
                     } catch (e) { console.warn("[captain][inline-arrive] cover mint failed", e); }
@@ -10375,23 +10385,9 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
 
 export default function CaptainMode() {
   const { isLoggedIn, currentStaff, hasRole, activeMode } = useStaff();
-  const [captainName, setCaptainName] = useState<string | null>(() => {
-    const token = `hod_cap_${CAPTAIN_HASH.slice(0, 16)}_${new Date().toISOString().split("T")[0]}`;
-    // 🔴 2026-07-02 (Khushi) — the name fallback here was the literal string
-    // "Captain": handleLogin never persisted hod_captain_name, so after ANY
-    // page reload the auth token matched but the name was gone → every KOT
-    // "Punched:" line read "Captain" instead of the real staff name. Fix:
-    // persist the name at login (below) and NEVER fall back to "Captain" —
-    // a missing name returns null so the CaptainLogin bridge re-fires and
-    // re-supplies currentStaff.name (no extra login for the user).
-    if (sessionStorage.getItem("hod_captain_auth") === token) return sessionStorage.getItem("hod_captain_name") || null;
-    return null;
-  });
+  const [captainName, setCaptainName] = useState<string | null>(null);
 
   const handleLogin = (name: string) => {
-    const token = `hod_cap_${CAPTAIN_HASH.slice(0, 16)}_${new Date().toISOString().split("T")[0]}`;
-    sessionStorage.setItem("hod_captain_auth", token);
-    sessionStorage.setItem("hod_captain_name", name);
     setCaptainName(name);
   };
 

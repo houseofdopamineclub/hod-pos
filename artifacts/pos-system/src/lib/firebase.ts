@@ -89,11 +89,10 @@ export const auth = getAuth(app);
 // the firebase npm package — no new dependency needed.
 export const storage = getStorage(app);
 
-// 🆕 2026-07-07 Path A — VITE_STAFF_AUTH=1 turns on server-side staff login
-// (custom tokens minted by the staffLogin cloud function). Flag OFF keeps the
-// legacy anonymous-auth boot byte-identical.
-const STAFF_AUTH_ON = (import.meta as { env?: Record<string, string | undefined> })
-  .env?.VITE_STAFF_AUTH === "1";
+// Production must never fall back to anonymous/roster-based staff identity.
+// The flag only lets development opt into the production custom-token flow.
+const authEnv = (import.meta as { env?: Record<string, string | boolean | undefined> }).env;
+const STAFF_AUTH_ON = authEnv?.DEV !== true || authEnv?.VITE_STAFF_AUTH === "1";
 
 // Firestore rules on `bookings` (and a few other collections) require `request.auth != null`
 // for updates/deletes. The customer site authenticates via email/password admin login;
@@ -107,16 +106,13 @@ const STAFF_AUTH_ON = (import.meta as { env?: Record<string, string | undefined>
 // (restoration finished) and only then fall back to anonymous if nobody is
 // signed in. Legacy path (flag off) is unchanged.
 export const authReady: Promise<void> = new Promise((resolve) => {
-  if (STAFF_AUTH_ON) {
-    let decided = false;
+  if (import.meta.env.PROD || STAFF_AUTH_ON) {
     const unsub = onAuthStateChanged(auth, (user) => {
       if (user) { unsub(); resolve(); return; }
-      if (!decided) {
-        decided = true;
-        signInAnonymously(auth).catch((e) => {
-          console.error("[firebase] anonymous sign-in failed — enable Anonymous auth in Firebase Console → Authentication → Sign-in method", e);
-        });
-      }
+      // Production login is intentionally Firestore-independent and
+      // unauthenticated until staffLogin returns a custom token.
+      unsub();
+      resolve();
     });
     return;
   }
@@ -137,6 +133,7 @@ export async function resetToAnonymous(): Promise<void> {
   try {
     await signOut(auth);
   } catch { /* ignore */ }
+  if (import.meta.env.PROD || STAFF_AUTH_ON) return;
   try {
     await signInAnonymously(auth);
   } catch (e) {
