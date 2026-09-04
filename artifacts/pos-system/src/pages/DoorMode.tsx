@@ -4456,7 +4456,7 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
       // no covers doc and never got a HOD WhatsApp. Mint a zero-balance wallet
       // (so the menu URL unlocks for them) and fire WhatsApp via Meta Cloud API.
       if (isAggregator && r.bookingRef) {
-        let _aggSecret: string | undefined;
+        let _aggSecret: string | undefined = r.walletSecret;
         try {
           const _aggResult = await ensureCoverForAggregatorArrival({
             bookingRef: r.bookingRef,
@@ -4465,10 +4465,17 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
             source: src,
             partySize: r.partySize,
             tableId: r.tableId,
+            tableReservationDocId: r._docId,
+            walletSecret: r.walletSecret,
             staffName: agentName,
           });
           _aggSecret = _aggResult.walletSecret;
         } catch (e) { console.warn("[door] aggregator cover mint failed", e); }
+        if (!_aggSecret) {
+          await centeredAlert("WALLET LINK NOT READY", WALLET_LINK_NOT_READY, "error", true);
+          setArrBusy("");
+          return;
+        }
 
         const phone = (r.phone || "").replace(/\D/g, "").slice(-10);
         const link = mkWalletUrl(r.bookingRef, _aggSecret);
@@ -5723,8 +5730,8 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           markArrived: unlockNow, unlockMenu: unlockNow,
           ...sharedExtras,
         });
-        // 🔒 2026-07-09 — extract ref + walletSecret; secret only set when
-        // unlockMenu=true (menu unlock writes the cover with the secret token).
+        // The credential is minted with every reservation, including future
+        // bookings whose cover/menu is not active yet.
         refId = _tblResult.ref;
         tableWalletSecret = _tblResult.walletSecret;
         summary = "TABLE BOOKING (IN-HOUSE)";
@@ -5732,7 +5739,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
         // Same-day arriving-now → unlock menu + stamp arrival immediately.
         // Future-time aggregator bookings stay locked and unlock on ARRIVED scan.
         const unlockNow = shouldUnlockNow();
-        refId = await createAggregatorTableBooking({
+        const _aggResult = await createAggregatorTableBooking({
           aggregator,
           discountPercent: aggDiscount,
           customerName: name.trim(), phone: phone.trim(), partySize: pax,
@@ -5744,6 +5751,8 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           markArrived: unlockNow, unlockMenu: unlockNow,
           ...sharedExtras,
         });
+        refId = _aggResult.ref;
+        tableWalletSecret = _aggResult.walletSecret;
         const aggLabel = aggOptions.find((a) => a.value === aggregator)?.label || aggregator;
         summary = `AGGREGATOR (${aggLabel.toUpperCase()})`;
       } else {
@@ -8000,7 +8009,7 @@ function AddAggregatorBookingModal({ agentName, onClose, onBack }: { agentName: 
     setBusy(true);
     try {
       const t = tableId ? ALL_TABLES.find((x) => x.id === tableId) : undefined;
-      const ref = await createAggregatorTableBooking({
+      const result = await createAggregatorTableBooking({
         aggregator, discountPercent: discountPct,
         customerName: name, phone, partySize: Number(partySize) || 2,
         date, arrivalTime,
@@ -8011,6 +8020,7 @@ function AddAggregatorBookingModal({ agentName, onClose, onBack }: { agentName: 
       // Log the manager override to the freshly-created reservation. The
       // helper throws on failure (no silent drop) — caught below so the door
       // agent sees the booking succeeded but the audit didn't (rare).
+      const ref = result.ref;
       if (needOverrideLog) {
         try {
           await recordWalkInDiscountOverride(ref, {

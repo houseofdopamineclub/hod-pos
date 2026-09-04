@@ -451,6 +451,8 @@ export interface HodTableReservation {
   bookingRef?: string;
   bookedAt?: string;
   source?: string;
+  /** Secure customer-wallet credential minted with the master reservation. */
+  walletSecret?: string;
   tabRounds?: HodTabRound[];
   tabTotal?: number;
   orderTotal?: number;
@@ -1267,6 +1269,9 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
     || _earlyTtype === "table4" || _earlyTtype === "vip" || _earlyTtype === "vvip"
     || _earlyLooksLikeTableRef;
 
+  // Preserve the credential minted with the reservation/booking.  This value
+  // must be shared by every record behind one customer URL.
+  const walletSecret = (booking as any).walletSecret || existingWalletSecret || generateWalletSecret();
   const cover: Record<string, unknown> = {
     bookingId,
     ref: booking.ref || bookingId,
@@ -1324,7 +1329,7 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
     // (generated at purchase time by hodclub.in saveBooking). This keeps the
     // booking confirmation link valid after activation. Legacy bookings that
     // pre-date this change have no walletSecret — fall back to a fresh one.
-    walletSecret: (booking as any).walletSecret || existingWalletSecret || generateWalletSecret(),
+    walletSecret,
   };
   // 🆕 2026-07-03 (architect review) — REACTIVATION-AFTER-FORCE-VOID guard.
   // A force-voided cover (voided:true with coverUsed > 0) keeps its redeemed
@@ -1427,6 +1432,7 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
           coverActivatedAt: new Date().toISOString(),
           coverActivatedBy: staffName,
           coverDocId: docId,
+          walletSecret,
         });
       } else {
         console.warn("[activateCoverForBooking] no tableReservations doc found for bookingRef", booking.ref);
@@ -1451,13 +1457,25 @@ export async function ensureCoverForAggregatorArrival(input: {
   source: string;          // "zomato" | "swiggy" | "eazydiner" | etc.
   partySize?: number;
   tableId?: string;
+  tableReservationDocId?: string;
+  walletSecret?: string;
   staffName: string;
 }): Promise<{ created: boolean; docId: string; walletSecret?: string }> {
   const docId = input.bookingRef;
   if (!docId) throw new Error("Missing bookingRef");
   const ref = doc(db, COVERS_COL, docId);
   const existing = await getDoc(ref);
-  if (existing.exists()) return { created: false, docId };
+  if (existing.exists()) {
+    const existingSecret = String(existing.data().walletSecret || "");
+    // Prefer the reservation credential because it may already be in a URL
+    // handed to the guest; repair a stale/mismatched cover to that same value.
+    const walletSecret = input.walletSecret || existingSecret || generateWalletSecret();
+    if (existingSecret !== walletSecret) await updateDoc(ref, { walletSecret });
+    if (input.tableReservationDocId) {
+      await updateDoc(doc(db, TABLE_RES_COL, input.tableReservationDocId), { walletSecret });
+    }
+    return { created: false, docId, walletSecret };
+  }
 
   const today = getOperationalNightStr();
   const expDate = getCoverExpiryFor(today);
@@ -1498,10 +1516,13 @@ export async function ensureCoverForAggregatorArrival(input: {
     // instead of TABLE-TAB view (open menu, order freely). Table guests should
     // never see a cover wallet — they pay at the bill, not up-front.
     isTableBooking: true,
-    walletSecret: generateWalletSecret(),
+    walletSecret: input.walletSecret || generateWalletSecret(),
   };
   await setDoc(ref, cover);
   const secret = cover.walletSecret as string;
+  if (input.tableReservationDocId) {
+    await updateDoc(doc(db, TABLE_RES_COL, input.tableReservationDocId), { walletSecret: secret });
+  }
   return { created: true, docId, walletSecret: secret };
 }
 
@@ -6111,7 +6132,7 @@ export async function createAggregatorTableBooking(input: {
    *  so the customer menu unlocks immediately — same as createWalkInTableReservation. */
   markArrived?: boolean;
   unlockMenu?: boolean;
-}): Promise<string> {
+}): Promise<{ ref: string; walletSecret: string }> {
   const { aggregator, discountPercent, customerName, phone, email, partySize, date, arrivalTime,
     tableId, floor, floorLabel, externalRef, notes, amenities, amenitiesPaymentMode, staffName,
     markArrived, unlockMenu } = input;
@@ -6148,6 +6169,7 @@ export async function createAggregatorTableBooking(input: {
   // every attempt collides — never overwrite (the old timestamp ref couldn't
   // collide; the new short readable ref needs this guard).
   let ref = "";
+  const walletSecret = generateWalletSecret();
   await runTransaction(db, async (txn) => {
     let candidate = "";
     for (let attempt = 0; attempt < 8; attempt++) {
@@ -6181,10 +6203,25 @@ export async function createAggregatorTableBooking(input: {
       status: "confirmed",
       createdBy: staffName,
       isManualAggregatorEntry: true,
+      walletSecret,
     });
+    if (unlockMenu) {
+      txn.set(doc(db, COVERS_COL, candidate), {
+        bookingId: candidate, ref: candidate, bookingRef: candidate,
+        name: customerName.trim(), customerName: customerName.trim(),
+        phone: (phone || "").replace(/\D/g, "").slice(-10),
+        email: (email || "").trim(), partySize: partySize || 2,
+        tableId: tableId || "", floor: floor || "", floorLabel: floorLabel || "",
+        date: getOperationalNightStr(), arrivalTime,
+        ...(markArrived ? { actualArrivalTime: arrivalTime, checkedIn: true } : {}),
+        coverBalance: 0, coverActivated: 0, coverUsed: 0, transactions: [],
+        isTableBooking: true, source: `aggregator_arrival_${aggregator.toLowerCase()}`,
+        aggregator, walletSecret,
+      }, { merge: true });
+    }
     ref = candidate;
   });
-  return ref;
+  return { ref, walletSecret };
 }
 
 // 🔴 2026-05-19 (Khushi LIVE-NIGHT) — door staff walk-in TABLE booking.
@@ -6220,7 +6257,7 @@ export async function createWalkInTableReservation(input: {
   //     exactly like createWalkInTable does.
   markArrived?: boolean;
   unlockMenu?: boolean;
-}): Promise<{ ref: string; walletSecret?: string }> {
+}): Promise<{ ref: string; walletSecret: string }> {
   const { customerName, phone, email, partySize, date, arrivalTime,
     tableId, floor, floorLabel, notes, amenities, amenitiesPaymentMode, staffName, hasLinkedCover,
     markArrived, unlockMenu } = input;
@@ -6260,7 +6297,7 @@ export async function createWalkInTableReservation(input: {
   // operational-night string so the tonight-scoped covers feed catches it.
   // 🔒 2026-07-09 — generate walletSecret here so it's available for both the
   // cover write and the return value; callers use it to build the secure wallet URL.
-  const walletSecret = unlockMenu ? generateWalletSecret() : undefined;
+  const walletSecret = generateWalletSecret();
   if (unlockMenu) {
     await setDoc(doc(db, COVERS_COL, ref), {
       isTableBooking: true,
@@ -6305,6 +6342,7 @@ export async function createWalkInTableReservation(input: {
     createdBy: staffName,
     isWalkIn: true,
     walkInBy: staffName,
+    walletSecret,
     // 🆕 v3.172 — CHECK-IN. Stamp arrival so the reservation shows as arrived
     // in the TABLES tab without a separate "Guest Arrived" tap.
     ...(markArrived ? { actualArrivalTime: arrivalTime, arrivalProcessedAt: nowIso, arrivedBy: staffName } : {}),
@@ -6505,6 +6543,17 @@ export async function linkCoverToTable(
   await authReady;
   const now = new Date().toISOString();
   const out: CoverTableLinkResult = { tableOk: false, coverOk: false };
+  const [tableSnap, coverSnap] = await Promise.all([
+    getDoc(doc(db, TABLE_RES_COL, tableResDocId)),
+    getDoc(doc(db, COVERS_COL, coverDocId)),
+  ]);
+  // The reservation credential wins because it may already be in a customer
+  // link. Legacy rows fall back to the cover credential, then a single mint.
+  const walletSecret = String(
+    (tableSnap.exists() && tableSnap.data().walletSecret)
+    || (coverSnap.exists() && coverSnap.data().walletSecret)
+    || generateWalletSecret(),
+  );
   // Update table reservation
   try {
     await updateDoc(doc(db, TABLE_RES_COL, tableResDocId), {
@@ -6514,6 +6563,7 @@ export async function linkCoverToTable(
       linkedCoverInitial: initialBalance,
       linkedCoverLinkedAt: now,
       linkedCoverPending: false,
+      walletSecret,
     });
     out.tableOk = true;
   } catch (e: any) {
@@ -6528,6 +6578,7 @@ export async function linkCoverToTable(
       linkedFloorLabel: tableInfo.floorLabel || "",
       linkedAt: now,
       source: "walkin_door_cover_table",
+      walletSecret,
     });
     out.coverOk = true;
   } catch (e: any) {
@@ -6596,6 +6647,7 @@ export async function createCorporateTableBooking(input: {
 
   const ref = mintHodRef("group");
   const nowIso = new Date().toISOString();
+  const walletSecret = generateWalletSecret();
   const phoneClean = (phone || "").replace(/\D/g, "").slice(-10);
   const masterTable = allTables[0] || "";
 
@@ -6630,6 +6682,7 @@ export async function createCorporateTableBooking(input: {
     status: "confirmed",
     createdBy: staffName,
     isCorporateBooking: true,
+    walletSecret,
   });
 
   // HOLD docs: one per EXTRA table so every table shows occupied on the floor
@@ -6915,6 +6968,7 @@ export async function createProxyTable(
     bookingRef: ref, bookedAt: now.toISOString(), source: aggregator,
     aggregator, aggregatorDiscount, tabRounds: [], tabTotal: 0,
     status: "confirmed", createdBy: captainName, isWalkIn: true, isProxy: true,
+    walletSecret,
   });
   return { ref, walletSecret };
 }
