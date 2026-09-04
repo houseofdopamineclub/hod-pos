@@ -697,17 +697,36 @@ const releaseUnusedAllocatedTable = functionsV1
         }
         const evidence = await Promise.all(evidenceReads);
         const hasDurableActivity = evidence.some((snap) => !snap.empty);
+        const redemptions = Array.isArray(reservation.walletRedemptions) ? reservation.walletRedemptions : [];
+        const walletRedemptionTotal = redemptions.reduce(
+          (sum, entry) => sum + Math.max(0, Number((entry && entry.amount) || 0)), 0);
+        const amountPaid = Math.max(0, Number(reservation.amountPaid || 0));
+        const walletPaidAmount = Math.max(0, Number(reservation.walletPaidAmount || 0));
+        const paymentMode = String(reservation.paymentMode || "").toLowerCase();
+        const billSettled = reservation.paymentStatus === "paid"
+          && (!!reservation.paidAt || !!reservation.paymentMode);
+        const settledByWalletOnly =
+          billSettled
+          && paymentMode === "wallet"
+          && amountPaid > 0
+          && walletPaidAmount >= amountPaid - 1
+          && walletRedemptionTotal >= amountPaid - 1
+          && (!Array.isArray(reservation.paymentSplits) || reservation.paymentSplits.length === 0)
+          && reservation.movedToBillDue !== true
+          && reservation.billDuePartial !== true
+          && reservation.complimentary !== true;
         const hasReservationActivity =
           (Array.isArray(reservation.tabRounds) && reservation.tabRounds.length > 0)
           || Number(reservation.tabTotal || 0) > 0
-          || (Array.isArray(reservation.walletRedemptions) && reservation.walletRedemptions.length > 0)
+          || redemptions.length > 0
           || Number(reservation.billPrintCount || 0) > 0
           || !!reservation.paidAt
           || !!reservation.paymentMode
           || reservation.status === "voided"
           || reservation.billStale === true;
-        if (hasDurableActivity || hasReservationActivity) {
-          throw Object.assign(new Error("This table has order or payment activity and cannot use empty-table release"), {
+        const genuinelyUnused = !hasDurableActivity && !hasReservationActivity;
+        if (!genuinelyUnused && !settledByWalletOnly) {
+          throw Object.assign(new Error("This table is not empty or fully settled by wallet redemption"), {
             status: 409, reason: "table_has_activity",
           });
         }
@@ -722,7 +741,7 @@ const releaseUnusedAllocatedTable = functionsV1
             : null,
           captainName,
           releasedByStaffId: String(caller.staffId),
-          releaseReason: "unused-allocation",
+          releaseReason: settledByWalletOnly ? "wallet-only-settled" : "unused-allocation",
         };
         tx.set(db.collection("tableHistory").doc(reservationDocId), archive);
         if (bookingRef && !bookingRef.includes("/") && bookingRef.length <= 300) {
@@ -732,7 +751,7 @@ const releaseUnusedAllocatedTable = functionsV1
             floorLabel: String(reservation.floorLabel || reservation.floor || ""),
             releasedAt,
             releasedBy: captainName,
-            releaseReason: "unused-allocation",
+            releaseReason: settledByWalletOnly ? "wallet-only-settled" : "unused-allocation",
           });
         }
         tx.delete(resvRef);

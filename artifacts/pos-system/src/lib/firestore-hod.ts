@@ -7098,6 +7098,20 @@ export async function addRoundToTable(
 export async function releaseTable(
   docId: string, reservation: HodTableReservation, captainName: string
 ): Promise<void> {
+  const walletRedemptionTotal = (reservation.walletRedemptions || [])
+    .reduce((sum, entry) => sum + Math.max(0, Number(entry.amount || 0)), 0);
+  const amountPaid = Math.max(0, Number(reservation.amountPaid || 0));
+  const walletPaidAmount = Math.max(0, Number(reservation.walletPaidAmount || 0));
+  const settledByWalletOnly =
+    isTableBillSettled(reservation)
+    && String(reservation.paymentMode || "").toLowerCase() === "wallet"
+    && amountPaid > 0
+    && walletPaidAmount >= amountPaid - 1
+    && walletRedemptionTotal >= amountPaid - 1
+    && (!Array.isArray((reservation as any).paymentSplits) || (reservation as any).paymentSplits.length === 0)
+    && !(reservation as any).movedToBillDue
+    && !(reservation as any).billDuePartial
+    && !(reservation as any).complimentary;
   const unusedAllocation =
     (!Array.isArray(reservation.tabRounds) || reservation.tabRounds.length === 0)
     && Number(reservation.tabTotal || 0) <= 0
@@ -7106,7 +7120,7 @@ export async function releaseTable(
     && !reservation.paidAt
     && !reservation.paymentMode
     && reservation.status !== "voided";
-  if (STAFF_AUTH_ENABLED && unusedAllocation) {
+  if (STAFF_AUTH_ENABLED && (unusedAllocation || settledByWalletOnly)) {
     await serverReleaseUnusedAllocatedTable(docId);
     return;
   }
