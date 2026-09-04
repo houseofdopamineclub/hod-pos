@@ -23,13 +23,16 @@ service cloud.firestore {
         && request.auth.token.authVersion
           == get(/databases/$(database)/documents/posStaff/$(request.auth.uid)).data.authVersion;
     }
-    function hasAnyRole(allowed) {
-      return isStaff() && (
+    function tokenHasAnyRole(allowed) {
+      return request.auth != null && (
         (request.auth.token.roles is list
           && request.auth.token.roles.hasAny(allowed))
         || (request.auth.token.role is string
           && request.auth.token.role in allowed)
       );
+    }
+    function hasAnyRole(allowed) {
+      return isStaff() && tokenHasAnyRole(allowed);
     }
     function isOwnerEmail() {
       return request.auth != null
@@ -40,12 +43,12 @@ service cloud.firestore {
       return isOwnerEmail() || (isStaff() && (
         request.auth.token.mgr == true
         || request.auth.token.boss == true
-        || hasAnyRole(['admin', 'manager'])
+        || tokenHasAnyRole(['admin', 'manager'])
       ));
     }
     function isBossManagement() {
       return isOwnerEmail() || (isStaff() && (
-        request.auth.token.boss == true || hasAnyRole(['admin'])
+        request.auth.token.boss == true || tokenHasAnyRole(['admin'])
       ));
     }
     function isPrivilegedRoster(data) {
@@ -53,22 +56,40 @@ service cloud.firestore {
         || (data.roles is list && data.roles.hasAny(['admin', 'manager']));
     }
     function isDoor() {
-      return isManagement() || hasAnyRole(['door', 'hostess']);
+      return isOwnerEmail() || (isStaff() && (
+        request.auth.token.mgr == true || request.auth.token.boss == true
+        || tokenHasAnyRole(['admin', 'manager', 'door', 'hostess'])
+      ));
     }
     function isCaptain() {
-      return isManagement() || hasAnyRole(['captain', 'steward']);
+      return isOwnerEmail() || (isStaff() && (
+        request.auth.token.mgr == true || request.auth.token.boss == true
+        || tokenHasAnyRole(['admin', 'manager', 'captain', 'steward'])
+      ));
     }
     function isBar() {
-      return isManagement() || hasAnyRole(['bartender', 'cashier']);
+      return isOwnerEmail() || (isStaff() && (
+        request.auth.token.mgr == true || request.auth.token.boss == true
+        || tokenHasAnyRole(['admin', 'manager', 'bartender', 'cashier'])
+      ));
     }
     function isKitchen() {
-      return isManagement() || hasAnyRole(['chef']);
+      return isOwnerEmail() || (isStaff() && (
+        request.auth.token.mgr == true || request.auth.token.boss == true
+        || tokenHasAnyRole(['admin', 'manager', 'chef'])
+      ));
     }
     function isFloorOps() {
-      return isDoor() || isCaptain() || isBar();
+      return isOwnerEmail() || (isStaff() && (
+        request.auth.token.mgr == true || request.auth.token.boss == true
+        || tokenHasAnyRole(['admin', 'manager', 'door', 'hostess', 'captain', 'steward', 'bartender', 'cashier'])
+      ));
     }
     function isServiceOps() {
-      return isCaptain() || isBar() || isKitchen();
+      return isOwnerEmail() || (isStaff() && (
+        request.auth.token.mgr == true || request.auth.token.boss == true
+        || tokenHasAnyRole(['admin', 'manager', 'captain', 'steward', 'bartender', 'cashier', 'chef'])
+      ));
     }
     function canSettle() {
       return isManagement() || (isStaff() && request.auth.token.canSettle == true);
