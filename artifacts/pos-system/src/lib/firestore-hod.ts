@@ -6,7 +6,7 @@ import {
 import { db, authReady, storage } from "./firebase";
 import { ref as _storageRef, uploadString as _uploadString, getDownloadURL as _getDownloadURL } from "firebase/storage";
 import { getOperationalNightStr, getCoverExpiryFor, effectiveExpiryMs } from "./utils-pos";
-import { STAFF_AUTH_ENABLED, serverRedeemTableWallet } from "./staff-auth";
+import { STAFF_AUTH_ENABLED, serverRedeemTableWallet, serverReleaseUnusedAllocatedTable } from "./staff-auth";
 // 🆕 2026-05-26 v3.10 (Fix #1 Listener Scoping) — floor lookup for the scoped
 // reservations listener. getFloorFromTableId() returns null for off-map IDs;
 // the scoped subscriber MUST fail-open and keep those rows visible.
@@ -7098,6 +7098,18 @@ export async function addRoundToTable(
 export async function releaseTable(
   docId: string, reservation: HodTableReservation, captainName: string
 ): Promise<void> {
+  const unusedAllocation =
+    (!Array.isArray(reservation.tabRounds) || reservation.tabRounds.length === 0)
+    && Number(reservation.tabTotal || 0) <= 0
+    && (!Array.isArray(reservation.walletRedemptions) || reservation.walletRedemptions.length === 0)
+    && Number(reservation.billPrintCount || 0) <= 0
+    && !reservation.paidAt
+    && !reservation.paymentMode
+    && reservation.status !== "voided";
+  if (STAFF_AUTH_ENABLED && unusedAllocation) {
+    await serverReleaseUnusedAllocatedTable(docId);
+    return;
+  }
   const archive: Record<string, unknown> = {};
   Object.keys(reservation).forEach((k) => { if (k !== "_docId") archive[k] = (reservation as any)[k]; });
   const releasedAtIso = new Date().toISOString();
@@ -9427,41 +9439,30 @@ export async function writeKDSItemsFromKOT(input: {
   }
 }
 
-/** Kitchen tablet subscribes to all non-bumped items for today.
- *  🛟 NOTE: single-field `where` only — NO orderBy on firedAt. The composite
- *  index (status + firedAt) is NOT deployed and would silently break the
- *  whole subscription (kitchen would forever show "ALL CLEAR" even when KOTs
- *  fire). Sorting is done client-side in KitchenMode.tsx instead. */
+/** Kitchen tablet subscribes to all KDS rows fired during the current
+ * operational night, then filters pending rows client-side. firedAt is the
+ * server timestamp written on every KDS row, so this remains compatible with
+ * old Captain bundles that omitted or mis-stamped opNight. A single-field
+ * range needs no composite index. */
 export function subscribeToActiveKDSItems(
   cb: (items: HodKDSItem[]) => void
 ): Unsubscribe {
-  // 🔴 2026-07-03 LIVE INCIDENT — the old query was `status=="pending"` with
-  // limit(200) and NO night scope. Un-bumped tickets from PREVIOUS nights
-  // accumulate forever in that cap (nothing ever expires a pending row), and
-  // with BAR KDS (2026-07-02) drink rows also counting against it, tonight's
-  // backlog crossed 200 mid-service → Firestore returned an arbitrary first-200
-  // (doc-id order, no orderBy) and BRAND-NEW tickets stopped fitting into the
-  // window: paper KOTs kept printing while KDS looked frozen. FIX: scope to
-  // TONIGHT (status + opNight are both equality filters — served by merged
-  // single-field indexes, NO composite index needed, same as the fetchBumped
-  // query) + raise the cap. Legacy pre-opNight pending rows drop out — that IS
-  // the stale backlog. The listener re-keys itself when the 7 AM operational
-  // night rolls over so an always-on tablet doesn't stare at yesterday.
   let currentNight = getOperationalNightStr();
+  const nightStart = (): Timestamp =>
+    Timestamp.fromDate(new Date(`${currentNight}T07:00:00+05:30`));
   const buildSub = (): Unsubscribe =>
     onSnapshot(
       query(
         collection(db, KDS_COL),
-        where("status", "==", "pending"),
-        where("opNight", "==", currentNight),
-        // 🆕 2026-07-03 (weekend headroom) — 1500-pax Fri/Sat: even if the
-        // kitchen falls badly behind on bumping, a whole night's un-bumped
-        // tickets fit. limit() costs NOTHING unless that many docs exist.
-        limit(KDS_PENDING_CAP)
+        where("firedAt", ">=", nightStart()),
+        limit(KDS_PENDING_CAP * 5)
       ),
       (snap) => {
         const items: HodKDSItem[] = [];
-        snap.forEach((d) => items.push({ id: d.id, ...(d.data() as any) }));
+        snap.forEach((d) => {
+          const item = { id: d.id, ...(d.data() as any) } as HodKDSItem;
+          if (item.status === "pending") items.push(item);
+        });
         // Client-side sort: oldest fired first (matches the dropped orderBy asc).
         items.sort((a, b) => {
           const ta = a.firedAt?.toMillis ? a.firedAt.toMillis() : 0;
