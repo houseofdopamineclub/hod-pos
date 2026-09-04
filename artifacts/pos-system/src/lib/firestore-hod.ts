@@ -6,6 +6,7 @@ import {
 import { db, authReady, storage } from "./firebase";
 import { ref as _storageRef, uploadString as _uploadString, getDownloadURL as _getDownloadURL } from "firebase/storage";
 import { getOperationalNightStr, getCoverExpiryFor, effectiveExpiryMs } from "./utils-pos";
+import { STAFF_AUTH_ENABLED, serverRedeemTableWallet } from "./staff-auth";
 // 🆕 2026-05-26 v3.10 (Fix #1 Listener Scoping) — floor lookup for the scoped
 // reservations listener. getFloorFromTableId() returns null for off-map IDs;
 // the scoped subscriber MUST fail-open and keep those rows visible.
@@ -3472,6 +3473,19 @@ export async function redeemFromWalletAtTable(
 ): Promise<{ amountRedeemed: number; newWalletBalance: number; redemption: WalletRedemption }> {
   if (!reservationDocId || !walletDocId) throw new Error("Missing reservation or wallet doc id");
   if (!requested || requested <= 0) throw new Error("Amount must be > 0");
+  if (STAFF_AUTH_ENABLED) {
+    const result = await serverRedeemTableWallet({
+      reservationDocId,
+      walletDocId,
+      requested,
+      billCap,
+    });
+    return {
+      amountRedeemed: result.amountRedeemed,
+      newWalletBalance: result.newWalletBalance,
+      redemption: result.redemption,
+    };
+  }
   const want = Math.round(requested * 100) / 100;
   const at = new Date().toISOString();
   const txId = `${reservationDocId}-${walletDocId}-${Date.now()}`;
