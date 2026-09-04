@@ -9,9 +9,8 @@ import {
   recordPendingPaymentScreenshot,
   getCoverByRef, computeHodBreakdown, computeHodBreakdownAdjusted, computeCumulativeBreakdownFromRounds, setCoverBillDiscount, updatePreparingRoundItems, createBarWalkinCover, moveParkedOrderToNewWalkin, allocateInvoiceNumber, allocateNcInvoiceNumber,
   coverDocIdFor, subscribeToCoversForNight, subscribeToBookingsForNights, sumPaidEntryCollected, type HodBooking, getTabletFloor, setTabletFloor,
-  // 2026-05-21 — KDS (Kitchen Display) — write food items to chef screen on KOT fire,
-  // listen for ready-bumps so bartender can run-the-pass when food is up.
-  writeKDSItemsFromKOT, subscribeToReadyKDSItems, markKDSPickedUp, type HodKDSItem,
+  // Listen for KDS ready-bumps so bartender can run the pass.
+  subscribeToReadyKDSItems, markKDSPickedUp, type HodKDSItem,
   type HodCover, type HodOrderItem, type TabletFloor, tableFloorForIdOrNull, type HodGuestSearchHit, type HodTransaction, type HodTabRound,
   type HodTableReservation,
   // 2026-06-14 — Live menu categories (admin Menu CRM): filter Bar picker to live-cat items (with category discount); fail-open when none live.
@@ -1470,26 +1469,9 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
         customerPhone: (cv as any).phone || (cv as any).customerPhone || "",
         roundNum: (cv.transactions || []).filter((t) => t.type === "activate").length + 1,
         items: allItems, roundTotal: total,
-        token: tokenForActivate, roundNote: roundNote.trim(),
+        token: tokenForActivate, roundNote: roundNote.trim(), kdsFoodOnly: true,
       }).catch(() => {});
 
-      // 🍳 KDS — mirror food items to kitchen screen for bar walk-in orders.
-      // Best-effort; paper KOT already handled by printKOT above. Drinks
-      // are silently filtered inside writeKDSItemsFromKOT.
-      if ((allItems || []).some((it) => it.t === "food")) {
-        writeKDSItemsFromKOT({
-          coverDocId: cover.id,
-          reservationId: "",
-          tableId: cv.tableId || cv.ref || "BAR",
-          tableLabel: cv.tableId ? cv.tableId : "BAR",
-          floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: servingFloor }) || "Unknown",
-          customerName: cv.name || "",
-          bookingRef: cv.ref || "",
-          staff: staffName,
-          roundNum: (cv.transactions || []).filter((t) => t.type === "activate").length + 1,
-          items: allItems, roundNote: roundNote.trim(),
-        } as any).catch((e) => console.warn("[KDS] bar write failed", e));
-      }
 
       // 2026-05-14 — COMBINED "PRINT KOT + BILL" path. Used by ground-floor
       // cash-and-carry where bartender wants both prints in one tap.
@@ -5385,32 +5367,6 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
         token,
         roundNote: ncNote.trim(),
       }).catch(() => {});
-
-      // 🆕 2026-07-31 (Khushi: "NC food orders are not reflecting in KDS") —
-      // mirror NC items to the KDS, exactly like every other punch path (the
-      // paper KOT above stays authoritative; this is best-effort).
-      // 🔴 2026-07-31 round 2 (Khushi: NC water bottle missing on FF BAR) —
-      // ALSO pass tabletFloor so DRINKS reach this tablet's bar station
-      // (writeKDSItemsFromKOT drops drinks when tabletFloor is absent). Food
-      // still auto-routes to the main/rooftop kitchen. Floor falls back to
-      // "ground" when the tablet has no saved floor — same rule as bar prints.
-      // idNonce = the NC token: NC rows have no reservationId, so without a
-      // nonce two NC entries in the same millisecond-window could collide on
-      // the fallback doc id.
-      if (kotItems.length > 0) {
-        writeKDSItemsFromKOT({
-          tableId: "NC",
-          tableLabel: "NC",
-          floorLabel: kind === "owner" ? "NC · OWNER" : kind === "ladies" ? "NC · LADIES" : `NC · ${role}`,
-          customerName: name.trim(),
-          staff: staffName,
-          roundNum: 1,
-          items: kotItems,
-          roundNote: ncNote.trim(),
-          idNonce: String(token),
-          tabletFloor: getTabletFloor() === "first" ? "first" : "ground",
-        }).catch((e) => console.warn("[KDS] NC write failed", e));
-      }
 
       // 🆕 2026-07-02 (Khushi LIVE) — NC BILL PRINT. Bill items carry t + alc
       // (drinks default alcohol → GST-exempt, mirrors computeNcBill) so the GST
