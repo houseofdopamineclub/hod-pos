@@ -636,6 +636,7 @@ const staffAuth = require("./staff-auth");
 exports.staffLogin = staffAuth.staffLogin;
 exports.setStaffPin = staffAuth.setStaffPin;
 exports.setManagerPin = staffAuth.setManagerPin;
+exports.redeemTableWallet = staffAuth.redeemTableWallet;
 exports.manageStaffAccess = staffAuth.manageStaffAccess;
 exports.enforceStaffAuthVersion = staffAuth.enforceStaffAuthVersion;
 exports.migrateStaffPins = staffAuth.migrateStaffPins;
