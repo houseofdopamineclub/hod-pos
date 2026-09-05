@@ -7,7 +7,7 @@ const ALLOWED_ORIGINS = new Set(['https://hodclub.in', 'https://www.hodclub.in']
 const ACTIVE_STATUSES = new Set(['booked', 'confirmed', 'pending']);
 const FLOORS = {
   dance: { label: 'GROUND FLOOR', tables: { C1: 4, C2: 4, C3: 4, C4: 4, VIP1: 6, VIP2: 6 } },
-  dining: { label: 'Second Floor', tables: {
+  dining: { label: 'FIRST FLOOR / DINING', tables: {
     FD1: 4, FD2: 4, FD3: 3, FD4: 6, FD5: 4, FD6: 6, FD7: 3, FD8: 2,
     FD9: 2, FD10: 2, FD11: 2, FD12: 4, FD14: 4, FD15: 4, FD16: 3,
     FD17: 3, FD18: 3, SMK1: 4, SMK2: 8, SMK4: 2, SMK5: 2, SMK6: 2,
@@ -395,11 +395,20 @@ const createTableReservation = handler(async (req, res, db) => {
   if (result.idempotencyConflict) return res.status(409).json({ ok: false, error: 'request_failed' });
   if (result.collision) return res.status(409).json({ ok: false, error: 'slot_unavailable' });
   if (result.noAvailability) return res.status(409).json({ ok: false, error: 'no_availability' });
+  let whatsappDelivery = 'pending_retry';
+  try {
+    whatsappDelivery = await deliverTableBookingWhatsApp(db, result.ref, result.walletSecret);
+  } catch (_) {
+    console.error('table booking WhatsApp failed', {
+      bookingRefHash: hash(result.ref).slice(0, 16), category: 'provider_failed',
+    });
+  }
   return res.status(result.replay ? 200 : 201).json({
     ok: true, ref: result.ref, walletSecret: result.walletSecret,
-    tableId: result.tableId, seats: result.seats, floorLabel: v.floorLabel, replay: !!result.replay,
+    tableId: result.tableId, seats: result.seats, floorLabel: v.floorLabel,
+    replay: !!result.replay, whatsappDelivery,
   });
-});
+}, { secrets: ['META_WHATSAPP_ACCESS_TOKEN', 'META_WHATSAPP_PHONE_NUMBER_ID'] });
 
 function projectWallet(kind, id, d) {
   const common = {
@@ -1428,6 +1437,24 @@ async function sendMetaTemplate(message) {
     }),
   });
   if (!response.ok) throw new Error('provider_rejected');
+}
+
+async function deliverTableBookingWhatsApp(db, bookingRef, walletSecret) {
+  const ctx = await notificationBookingContext(db, bookingRef, walletSecret, false);
+  const message = whatsappMessage(ctx);
+  const claim = await claimNotification(db, ctx.ref, 'whatsapp');
+  if (claim.decision !== 'send') return claim.decision;
+  try {
+    await sendMetaTemplate(message);
+    await claim.doc.set({ status: 'sent', sentAt: Date.now(), leaseUntil: 0 }, { merge: true });
+    console.log('booking notification sent', {
+      channel: 'whatsapp', bookingRefHash: hash(ctx.ref).slice(0, 16),
+    });
+    return 'sent';
+  } catch (error) {
+    await claim.doc.set({ status: 'failed', leaseUntil: 0, updatedAt: Date.now() }, { merge: true });
+    throw error;
+  }
 }
 
 function messagingHandler(channel, buildMessage, sendProvider, options) {
