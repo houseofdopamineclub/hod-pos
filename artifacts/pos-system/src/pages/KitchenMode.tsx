@@ -34,13 +34,14 @@ import { StaffLogin } from "@/components/StaffLogin";
 // both kitchens AND both bars. A bar tablet opens this same screen and taps
 // its own station chip (choice remembered per tablet). Captain punches a
 // drink for a GROUND table → it appears on the GF BAR station; FIRST floor
-// (and rooftop — RT has no bar) → FF BAR. Same routing as the paper KOT.
-type KdsStation = "main" | "rt" | "gf_bar" | "ff_bar";
+// Rooftop-selected drinks use RT BAR; other rooftop drinks remain at FF BAR.
+type KdsStation = "main" | "rt" | "gf_bar" | "ff_bar" | "rt_bar";
 const STATION_META: Record<KdsStation, { chip: string; title: string; badge: string }> = {
   main:   { chip: "🍳 MAIN",    title: "🍳 HOD KITCHEN",     badge: "MAIN KITCHEN" },
   rt:     { chip: "🍕 ROOFTOP", title: "🍕 ROOFTOP KITCHEN", badge: "ROOFTOP" },
   gf_bar: { chip: "🍸 GF BAR",  title: "🍸 GROUND FLOOR BAR", badge: "GF BAR" },
   ff_bar: { chip: "🍸 FF BAR",  title: "🍸 FIRST FLOOR BAR",  badge: "FF BAR" },
+  rt_bar: { chip: "🍹 RT BAR",  title: "🍹 ROOFTOP BAR",      badge: "RT BAR" },
 };
 const STATION_KEY = "hod_kds_station";
 
@@ -114,7 +115,7 @@ export default function KitchenMode() {
     // binding (rooftop → ROOFTOP kitchen), then MAIN. Fail-open.
     try {
       const saved = localStorage.getItem(STATION_KEY);
-      if (saved === "main" || saved === "rt" || saved === "gf_bar" || saved === "ff_bar") return saved;
+      if (saved === "main" || saved === "rt" || saved === "gf_bar" || saved === "ff_bar" || saved === "rt_bar") return saved;
     } catch { /* fail-open */ }
     return getTabletFloor() === "rooftop" ? "rt" : "main";
   });
@@ -130,8 +131,8 @@ export default function KitchenMode() {
   const kdsAccess = hasRole("admin", "manager") ? undefined : (currentStaff as any)?.kdsAccess;
   const allowedStations: KdsStation[] =
     kdsAccess === "kitchen" ? ["main", "rt"]
-    : kdsAccess === "bar" ? ["gf_bar", "ff_bar"]
-    : ["main", "rt", "gf_bar", "ff_bar"];
+    : kdsAccess === "bar" ? ["gf_bar", "ff_bar", "rt_bar"]
+    : ["main", "rt", "gf_bar", "ff_bar", "rt_bar"];
   // If the tablet's remembered chip isn't allowed for THIS person, snap to
   // their first allowed station (don't persist — the tablet is shared and the
   // next person may have wider access).
@@ -307,7 +308,7 @@ export default function KitchenMode() {
       // it: kitchens → kitchen printers, bars → that bar's own printer (dest
       // strings match the print-server config exactly: gf_bar / ff_bar).
       const st = (first.station || "main") as KdsStation;
-      const dest = st === "rt" ? "rt_kitchen" : st === "gf_bar" ? "gf_bar" : st === "ff_bar" ? "ff_bar" : "kitchen";
+      const dest = st === "rt" ? "rt_kitchen" : st === "gf_bar" ? "gf_bar" : st === "ff_bar" ? "ff_bar" : st === "rt_bar" ? "rt_bar" : "kitchen";
       const tableLabel = first.tableLabel || "—";
       printRunnerKOT({
         tableLabel,
@@ -494,7 +495,7 @@ export default function KitchenMode() {
           {/* 🆕 2026-08-02 (owner) — bar screens aren't in live use yet; CLEAR
               ALL empties the pending backlog (manager OTP/PIN gated). Bar
               stations only, and only when something is pending. */}
-          {(station === "gf_bar" || station === "ff_bar") &&
+          {(station === "gf_bar" || station === "ff_bar" || station === "rt_bar") &&
             items.some((it) => ((it.station || "main") as KdsStation) === station) && (
             <button onClick={() => void handleClearAllBar()} disabled={clearingAll}
               style={{
@@ -836,7 +837,7 @@ export default function KitchenMode() {
           <span style={{
             display: "inline-block", padding: "2px 8px", borderRadius: 6,
             border: "2px solid #000", fontSize: 11, fontWeight: 900, letterSpacing: 0.5,
-            background: st === "gf_bar" || st === "ff_bar" ? "#B5E5FB" : st === "rt" ? "#FFE066" : "#ECF7F5",
+            background: st === "gf_bar" || st === "ff_bar" || st === "rt_bar" ? "#B5E5FB" : st === "rt" ? "#FFE066" : "#ECF7F5",
             color: "#000",
           }}>{STATION_META[st].badge}</span>
         );

@@ -19,6 +19,7 @@ function stationFor(item, tabletFloor) {
   if (dest === "rt_kitchen") return "rt";
   if (dest === "gf_bar") return "gf_bar";
   if (dest === "ff_bar") return "ff_bar";
+  if (dest === "rt_bar") return "rt_bar";
   if (String(item.t || "").toLowerCase() === "food") return "main";
   return tabletFloor === "ground" ? "gf_bar" : "ff_bar";
 }
@@ -96,4 +97,4 @@ const mirrorPosKotToKds = functions
     return null;
   });
 
-module.exports = { mirrorPosKotToKds };
+module.exports = { mirrorPosKotToKds, _test: { stationFor } };

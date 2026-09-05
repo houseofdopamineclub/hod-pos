@@ -133,7 +133,7 @@ if (typeof window !== "undefined") {
     const billDest = eff === "ground" ? (counter2 ? "gf_bill2 (COUNTER 2)" : "gf_bill") : eff === "rooftop" ? "rt_bill" : "ff_bill";
     void centeredAlert(
       "TABLET FLOOR SET",
-      `This tablet is now set to: ${eff.toUpperCase()} FLOOR${counter2 ? " — BILL COUNTER 2" : ""}\n\nDrinks → ${eff === "ground" ? "gf_bar" : eff === "first" ? "ff_bar" : "rt_bar"}\nBills → ${billDest}`,
+      `This tablet is now set to: ${eff.toUpperCase()} FLOOR${counter2 ? " — BILL COUNTER 2" : ""}\n\nDrinks → ${eff === "ground" ? "gf_bar" : eff === "first" ? "ff_bar" : "selected RT BAR drinks → rt_bar; all others → ff_bar"}\nBills → ${billDest}`,
       "success", true,
     );
   }
