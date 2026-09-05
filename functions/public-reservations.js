@@ -102,16 +102,27 @@ function validateReservation(body, now = Date.now()) {
   const idempotencyKey = String(body.idempotencyKey || '');
   const cfg = FLOORS[floor];
   const today = istToday(now);
-  if (!cfg || !Object.prototype.hasOwnProperty.call(cfg.tables, tableId)) throw new Error('invalid_request');
+  const explicitTable = !!tableId;
+  if (!cfg || (explicitTable && !Object.prototype.hasOwnProperty.call(cfg.tables, tableId))) throw new Error('invalid_request');
   if (!date || date < today || date > addDays(today, 30)) throw new Error('invalid_request');
   const mins = timeMinutes(arrivalTime);
   if (mins < 720 || mins > 1440 || (floor === 'dance' && mins < 1200)) throw new Error('invalid_request');
   if (!phone || name.length < 2 || !/[A-Za-z]/.test(name)) throw new Error('invalid_request');
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('invalid_request');
-  if (!Number.isInteger(partySize) || partySize < 1 || partySize > cfg.tables[tableId]) throw new Error('invalid_request');
+  const maxFloorCapacity = Math.max(...Object.values(cfg.tables));
+  if (!Number.isInteger(partySize) || partySize < 1
+      || partySize > (explicitTable ? cfg.tables[tableId] : maxFloorCapacity)) throw new Error('invalid_request');
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(idempotencyKey)) throw new Error('invalid_request');
-  return { floor, floorLabel: cfg.label, tableId, seats: cfg.tables[tableId], date,
+  return { floor, floorLabel: cfg.label, tableId, seats: explicitTable ? cfg.tables[tableId] : 0, date,
     arrivalTime, arrivalMinutes: mins, phone, name, email, partySize, idempotencyKey };
+}
+function fittingTables(floor, partySize, tableId) {
+  const tables = FLOORS[floor].tables;
+  if (tableId) return [{ tableId, seats: tables[tableId] }];
+  return Object.keys(tables)
+    .filter((id) => tables[id] >= partySize)
+    .map((id) => ({ tableId: id, seats: tables[id] }))
+    .sort((a, b) => a.seats - b.seats || a.tableId.localeCompare(b.tableId));
 }
 function clientIp(req) {
   return String((req.headers['x-forwarded-for'] || '').split(',')[0] || req.ip || 'unknown').trim().slice(0, 64);
@@ -307,7 +318,10 @@ const createTableReservation = handler(async (req, res, db) => {
     const idem = await tx.get(idemRef);
     if (idem.exists) {
       if (idem.data().payloadHash !== payloadHash) return { idempotencyConflict: true };
-      return { ref: idem.data().bookingRef, walletSecret: idem.data().walletSecret, replay: true };
+      return {
+        ref: idem.data().bookingRef, walletSecret: idem.data().walletSecret,
+        tableId: idem.data().tableId, seats: idem.data().seats, replay: true,
+      };
     }
     const query = db.collection('tableReservations').where('date', '==', v.date).limit(500);
     const existing = await tx.get(query);
@@ -315,58 +329,76 @@ const createTableReservation = handler(async (req, res, db) => {
     for (let minute = v.arrivalMinutes; minute <= v.arrivalMinutes + 90; minute += 30) {
       if (minute >= 720 && minute <= 1440) claimMinutes.push(minute);
     }
-    const claimRefs = claimMinutes.map((minute) => db.collection('publicReservationSlotClaims')
-      .doc(hash(v.date + '|' + v.floor + '|' + v.tableId + '|' + minute)));
-    const claimSnaps = await Promise.all(claimRefs.map((ref) => tx.get(ref)));
+    const candidates = fittingTables(v.floor, v.partySize, v.tableId);
+    if (!candidates.length) return { noAvailability: true };
+    const candidateClaims = candidates.map((candidate) => claimMinutes.map((minute) => (
+      db.collection('publicReservationSlotClaims')
+        .doc(hash(v.date + '|' + v.floor + '|' + candidate.tableId + '|' + minute))
+    )));
+    const claimSnaps = await Promise.all(candidateClaims.flat().map((ref) => tx.get(ref)));
     const ownerSnaps = await Promise.all(claimSnaps.map((snap) => {
       const ownerRef = snap.exists && (snap.data() || {}).reservationDocId;
       return ownerRef ? tx.get(db.collection('tableReservations').doc(ownerRef)) : null;
     }));
-    const sameTable = existing.docs.filter((d) => (d.data() || {}).tableId === v.tableId);
-    const liveClaim = claimSnaps.some((snap, i) => {
-      if (!snap.exists) return false;
-      const claim = snap.data() || {};
-      const owner = ownerSnaps[i];
-      const ownerActive = owner
-        ? owner.exists && ACTIVE_STATUSES.has(String((owner.data() || {}).status || '').toLowerCase())
-        : true;
-      if (!ownerActive || (claim.claimExpiresAt && Number(claim.claimExpiresAt) <= Date.now())) {
-        return false;
-      }
-      return true;
+    const claimsPerTable = claimMinutes.length;
+    const chosen = candidates.find((candidate, candidateIndex) => {
+      const sameTable = existing.docs.filter((d) => {
+        const data = d.data() || {};
+        return data.floor === v.floor && data.tableId === candidate.tableId;
+      });
+      const offset = candidateIndex * claimsPerTable;
+      const liveClaim = claimSnaps.slice(offset, offset + claimsPerTable).some((snap, i) => {
+        if (!snap.exists) return false;
+        const claim = snap.data() || {};
+        const owner = ownerSnaps[offset + i];
+        const ownerActive = owner
+          ? owner.exists && ACTIVE_STATUSES.has(String((owner.data() || {}).status || '').toLowerCase())
+          : true;
+        return ownerActive && (!claim.claimExpiresAt || Number(claim.claimExpiresAt) > Date.now());
+      });
+      return !hasSlotCollision(sameTable, v.arrivalMinutes) && !liveClaim;
     });
-    const collision = hasSlotCollision(sameTable, v.arrivalMinutes) || liveClaim;
-    if (collision) return { collision: true };
+    if (!chosen) return v.tableId ? { collision: true } : { noAvailability: true };
+    const allocatedTableId = chosen.tableId;
+    const allocatedSeats = chosen.seats;
+    const claimRefs = candidateClaims[candidates.indexOf(chosen)];
     const bookingRef = 'TBL-' + crypto.randomBytes(6).toString('base64url').toUpperCase();
     const walletSecret = crypto.randomBytes(24).toString('base64url');
-    const reservationDocId = v.date + '_' + v.tableId + '_' + String(v.arrivalMinutes).padStart(4, '0');
+    const reservationDocId = v.date + '_' + allocatedTableId + '_' + String(v.arrivalMinutes).padStart(4, '0');
     const ref = db.collection('tableReservations').doc(reservationDocId);
     tx.set(ref, {
-      tableId: v.tableId, floor: v.floor, floorLabel: v.floorLabel, seats: v.seats,
+      tableId: allocatedTableId, floor: v.floor, floorLabel: v.floorLabel, seats: allocatedSeats,
       date: v.date, customerName: v.name, phone: v.phone, phoneNorm: v.phone.slice(-10),
       email: v.email, partySize: v.partySize, arrivalTime: v.arrivalTime, status: 'booked',
-      bookedAt: new Date().toISOString(), bookingRef, isVip: /VIP/.test(v.tableId),
+      bookedAt: new Date().toISOString(), bookingRef, isVip: /VIP/.test(allocatedTableId),
       source: 'inhouse', paymentStatus: 'na', amountDue: 0, hasLinkedCover: false,
       linkedCoverRef: '', walletSecret,
     });
     tx.set(db.collection('covers').doc(bookingRef), {
       ref: bookingRef, bookingId: bookingRef, name: v.name, phone: v.phone,
       email: v.email, coverBalance: 0, coverActivated: 0, coverUsed: 0,
-      transactions: [], tableId: v.tableId, floor: v.floor, floorLabel: v.floorLabel,
+      transactions: [], tableId: allocatedTableId, floor: v.floor, floorLabel: v.floorLabel,
       date: v.date, arrivalTime: v.arrivalTime, partySize: v.partySize,
       paymentStatus: 'na', isTableBooking: true, tablePrePaid: false,
       createdAt: new Date().toISOString(), walletSecret,
     });
-    tx.create(idemRef, { bookingRef, walletSecret, payloadHash, createdAt: Date.now(), expiresAt: Date.now() + 31 * 86400000 });
+    tx.create(idemRef, {
+      bookingRef, walletSecret, tableId: allocatedTableId, seats: allocatedSeats,
+      payloadHash, createdAt: Date.now(), expiresAt: Date.now() + 31 * 86400000,
+    });
     claimRefs.forEach((claimRef, i) => tx.set(claimRef, {
-      bookingRef, reservationDocId, date: v.date, floor: v.floor, tableId: v.tableId,
+      bookingRef, reservationDocId, date: v.date, floor: v.floor, tableId: allocatedTableId,
       minute: claimMinutes[i], createdAt: Date.now(), claimExpiresAt: slotExpiryMs(v.date, v.arrivalMinutes),
     }));
-    return { ref: bookingRef, walletSecret };
+    return { ref: bookingRef, walletSecret, tableId: allocatedTableId, seats: allocatedSeats };
   });
   if (result.idempotencyConflict) return res.status(409).json({ ok: false, error: 'request_failed' });
   if (result.collision) return res.status(409).json({ ok: false, error: 'slot_unavailable' });
-  return res.status(result.replay ? 200 : 201).json({ ok: true, ref: result.ref, walletSecret: result.walletSecret, replay: !!result.replay });
+  if (result.noAvailability) return res.status(409).json({ ok: false, error: 'no_availability' });
+  return res.status(result.replay ? 200 : 201).json({
+    ok: true, ref: result.ref, walletSecret: result.walletSecret,
+    tableId: result.tableId, seats: result.seats, floorLabel: v.floorLabel, replay: !!result.replay,
+  });
 });
 
 function projectWallet(kind, id, d) {
@@ -1040,6 +1072,7 @@ function validatePublicBooking(body) {
       || !/^[A-Za-z0-9_-]{20,100}$/.test(walletSecret) || !phone || name.length < 2
       || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) || !eventId
       || !Number.isInteger(qty) || qty < 1 || qty > 20 || !Number.isFinite(total) || total < 0 || total > 1000000
+      || (entryType.indexOf('guestlist_') === 0 && qty > 10)
       || !/^(pay_|cash_pending_|free_|free_entry_|demo_)/.test(paymentId)
       || !date || numericFields.some((key) => !Number.isFinite(Number(b[key] || 0)))
       || !['', 'table4', 'vip'].includes(tableType)) throw new Error('invalid_request');
@@ -1117,9 +1150,11 @@ const createGuestListEntry = handler(async (req, res, db) => {
   const phone = phoneNorm(body.phone);
   const email = cleanText(body.email, 120).toLowerCase();
   const type = String(body.type || '');
+  const qty = Number(body.qty);
   const ref = String(body.ref || '');
   if (!eventId || name.length < 2 || !phone || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-      || !['couple', 'ladies', 'stag'].includes(type) || !/^(HODGL[A-Z0-9]{6,}|GL-[A-Z0-9]{8,})$/.test(ref)) {
+      || !['couple', 'ladies', 'stag'].includes(type) || !Number.isInteger(qty) || qty < 1 || qty > 10
+      || !/^(HODGL[A-Z0-9]{6,}|GL-[A-Z0-9]{8,})$/.test(ref)) {
     throw new Error('invalid_request');
   }
   if (!(await throttle(db, req, phone))) return res.status(429).json({ ok: false, error: 'request_failed' });
@@ -1128,7 +1163,7 @@ const createGuestListEntry = handler(async (req, res, db) => {
   const created = await db.runTransaction(async (tx) => {
     if ((await tx.get(claimRef)).exists) return false;
     tx.create(db.collection('guestlist').doc(ref), {
-      eventId, name, phone, phoneNorm: phone.slice(-10), email, type,
+      eventId, name, phone, phoneNorm: phone.slice(-10), email, type, qty, partySize: qty,
       joinedAt: new Date().toISOString(), checkedIn: false, ref, id: ref, walletSecret,
     });
     tx.create(claimRef, { eventId, guestListRef: ref, createdAt: Date.now(), expiresAt: Date.now() + 31 * 86400000 });
@@ -1465,7 +1500,7 @@ module.exports = {
   sendBookingEmailSecure,
   sendBookingWhatsApp,
   _test: {
-    validateReservation, validatePublicBooking, timeMinutes, phoneNorm, applyCors,
+    validateReservation, validatePublicBooking, fittingTables, timeMinutes, phoneNorm, applyCors,
     projectWallet, projectLegacyWallet, hasSlotCollision, actionKey, billAmount,
     billFingerprint, walletBillFingerprint, billOrderClaimDecision, billPaymentDecision,
     walletCredentialValid, linkedTableCanRepairCover, throttleCredential,
