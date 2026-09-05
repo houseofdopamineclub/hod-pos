@@ -6,7 +6,7 @@ import {
 import { db, authReady, storage } from "./firebase";
 import { ref as _storageRef, uploadString as _uploadString, getDownloadURL as _getDownloadURL } from "firebase/storage";
 import { getOperationalNightStr, getCoverExpiryFor, effectiveExpiryMs } from "./utils-pos";
-import { STAFF_AUTH_ENABLED, serverRedeemTableWallet, serverReleaseUnusedAllocatedTable } from "./staff-auth";
+import { STAFF_AUTH_ENABLED, serverRedeemTableWallet, serverReleaseUnusedAllocatedTable, serverSearchPrintedBills } from "./staff-auth";
 // 🆕 2026-05-26 v3.10 (Fix #1 Listener Scoping) — floor lookup for the scoped
 // reservations listener. getFloorFromTableId() returns null for off-map IDs;
 // the scoped subscriber MUST fail-open and keep those rows visible.
@@ -8351,6 +8351,10 @@ function _nightOfMs(ms: number | null): string {
 export async function searchPrintedBills(rawQuery: string, nightYmd?: string): Promise<StoredBillDoc[]> {
   const q0 = String(rawQuery || "").trim();
   const night = String(nightYmd || "").trim();
+  // Strict production rules intentionally deny historical financial reads to
+  // browsers. The authenticated function reads the authoritative collections;
+  // retain this direct path only for the explicit non-production fallback.
+  if (STAFF_AUTH_ENABLED) return serverSearchPrintedBills(q0, night || undefined);
 
   // 📅 2026-08-08 (accountant: "last week's NC bills don't show") — the
   // generic NC listing below is capped at the 40 NEWEST prints, which at

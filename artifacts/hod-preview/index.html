@@ -2,8 +2,32 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<!-- 🆕 2026-07-23 (owner: Insta/FB Android) — interactive-widget=resizes-content
+     makes the Android in-app WebView SHRINK the page when the keypad opens
+     (instead of panning over it), so the booking form + CTA stay scrollable.
+     maximum-scale=1 kills the input-tap auto-zoom on the same browsers.
+     iOS ignores unknown keys, so this is Android-only in effect. -->
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,interactive-widget=resizes-content"/>
+<!-- 🔴 2026-07-04 (Khushi LIVE-BUG) — dark-mode Androids force-darken the page
+     (Chrome/WebView Auto Dark), inverting the white QR box to BLACK → scanner
+     machines can't read inverted QRs. "only light" opts the page out. -->
+<meta name="color-scheme" content="only light"/>
 <title>HOD — House of Dopamine · Book Tickets v4</title>
+
+<!-- Meta Pixel Code -->
+<script>
+!function(f,b,e,v,n,t,s)
+{if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+n.callMethod.apply(n,arguments):n.queue.push(arguments)};
+if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
+n.queue=[];t=b.createElement(e);t.async=!0;
+t.src=v;s=b.getElementsByTagName(e)[0];
+s.parentNode.insertBefore(t,s)}(window, document,'script',
+'https://connect.facebook.net/en_US/fbevents.js');
+fbq('init', '1533489350622092');
+fbq('track', 'PageView');
+</script>
+<!-- End Meta Pixel Code -->
 
 <!-- ⚙️ HOD-CUSTOMER-SITE BUILD: v3.183 · 2026-06-02 — DEPLOY VERIFY MARKER.
      After deploying to Netlify, open the live site — a tiny grey "build v3.182"
@@ -28,7 +52,7 @@
   window.addEventListener("unhandledrejection",function(ev){try{if(_benign(ev&&ev.reason)){ev.preventDefault();if(ev.stopImmediatePropagation)ev.stopImmediatePropagation();}}catch(_e){}},true);
 }catch(_e){}})();
 </script>
-<script>window.HOD_BUILD="v3.253";try{console.log("%c[HOD] customer-site build "+window.HOD_BUILD+" (2026-06-08)","color:#23A094;font-weight:700");}catch(e){}
+<script>window.HOD_BUILD="v3.425";try{console.log("%c[HOD] customer-site build "+window.HOD_BUILD+" (direct table allocation + guest quantities)","color:#23A094;font-weight:700");}catch(e){}
 // Tiny VISIBLE build badge so a non-technical owner can verify a deploy landed
 // at a glance (no dev-tools needed). Unobtrusive, bottom-right, low opacity.
 try{document.addEventListener("DOMContentLoaded",function(){var b=document.createElement("div");b.textContent="build "+window.HOD_BUILD;b.style.cssText="position:fixed;right:6px;bottom:6px;z-index:2147483647;font:600 9px/1 ui-monospace,monospace;color:rgba(0,0,0,.40);background:rgba(0,0,0,.08);padding:2px 5px;border-radius:5px;pointer-events:none;letter-spacing:.5px;";document.body.appendChild(b);});}catch(e){}</script>
@@ -48,7 +72,7 @@ try{document.addEventListener("DOMContentLoaded",function(){var b=document.creat
 (function(){
   try {
     var p = new URLSearchParams(window.location.search);
-    var isPrivate = p.has('admin') || p.has('door') || p.has('captain') || p.has('bar')
+    var isPrivate = p.has('door') || p.has('captain') || p.has('bar')
                  || p.has('wallet') || p.has('verify') || p.has('booking');
     if (isPrivate) {
       var m = document.createElement('meta');
@@ -187,9 +211,23 @@ html,body{background:var(--bg);color:#000;font-family:var(--ff);min-height:100vh
 
 
 /* 1:1 BANNER */
-.ev-banner{width:100%;aspect-ratio:1/1;position:relative;overflow:hidden;background:#F4F4F0;}
+.ev-banner{width:100%;aspect-ratio:4/5;position:relative;overflow:hidden;background:#F4F4F0;}
 .ev-banner img{width:100%;height:100%;object-fit:cover;transition:transform .55s cubic-bezier(.23,1,.32,1);}
 .ev-card:hover .ev-banner img{transform:scale(1.05);}
+/* 🆕 multi-poster carousel (scroll-snap + dots) */
+.poster-carousel{position:absolute;inset:0;width:100%;height:100%;}
+.pc-track{display:flex;width:100%;height:100%;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none;}
+.pc-track::-webkit-scrollbar{display:none;}
+.pc-slide{flex:0 0 100%;width:100%;height:100%;scroll-snap-align:center;}
+.pc-slide img{width:100%;height:100%;object-fit:cover;display:block;transition:none;}
+.ev-card:hover .pc-slide img{transform:none;}
+.pc-dots{position:absolute;top:11px;left:0;right:0;display:flex;justify-content:center;gap:5px;z-index:4;}
+.pc-dot{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.6);border:1px solid rgba(0,0,0,.4);cursor:pointer;transition:transform .2s,background .2s;}
+.pc-dot.on{background:#fff;transform:scale(1.3);}
+.pc-arrow{position:absolute;top:50%;transform:translateY(-50%);width:30px;height:30px;border-radius:50%;background:rgba(255,255,255,.88);border:1.5px solid #000;color:#000;font-size:18px;font-weight:900;line-height:1;display:flex;align-items:center;justify-content:center;cursor:pointer;z-index:5;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.28);-webkit-tap-highlight-color:transparent;}
+.pc-arrow:active{transform:translateY(-50%) scale(.9);}
+.pc-prev{left:8px;}
+.pc-next{right:8px;}
 .banner-vis{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;overflow:hidden;}
 .bv-rings{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;}
 .bv-ring{position:absolute;border-radius:50%;border:1px solid;animation:rotate3d linear infinite;}
@@ -242,11 +280,26 @@ html,body{background:var(--bg);color:#000;font-family:var(--ff);min-height:100vh
 /* MODAL */
 .mbg{position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:500;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(10px);padding:16px;animation:fadeIn .2s ease;}
 .modal{background:#F4F4F0;border:2px solid #000;border-radius:8px;width:100%;max-width:540px;max-height:94vh;overflow-y:auto;animation:fadeUp .32s cubic-bezier(.23,1,.32,1);position:relative;scroll-behavior:auto;}
-@media(max-width:480px){.modal{border-radius:6px;}.mbg{padding:8px;}.m-body{padding:16px;}}
+/* 🆕 2026-07-23 (owner: Insta/FB ad landings) — the Meta in-app browser mishandles
+   the keyboard: (a) inputs <16px trigger iOS auto-zoom that pans the field UNDER
+   the keyboard (typed digits invisible), (b) 94vh + vertical centering ignores the
+   keyboard-shrunk visible area so the Total/CTA hides behind the keypad, (c) inner
+   modal scroll fights the page scroll. Mobile fixes: top-anchored modal, dvh units
+   (dynamic viewport = keyboard-aware where supported), 16px inputs, momentum
+   scrolling. A JS visualViewport clamp below covers browsers without dvh. */
+@media(max-width:480px){
+  .modal{border-radius:6px;}
+  .mbg{padding:8px;align-items:flex-start;}
+  .m-body{padding:16px;}
+  .modal{max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);-webkit-overflow-scrolling:touch;overscroll-behavior:contain;}
+  /* !important so inline-styled 13px inputs (BOOK A TABLE / guest-list forms)
+     are covered too — anything typeable inside any overlay must be ≥16px. */
+  .mbg input,.mbg select,.mbg textarea,.modal input,.modal select,.modal textarea{font-size:16px!important;}
+}
 .modal::-webkit-scrollbar{width:3px;}
 .modal-x{position:absolute;top:14px;right:14px;width:30px;height:30px;border-radius:50%;background:#fff;border:2px solid #000;color:#000;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;z-index:10;transition:all .2s;}
 .modal-x:hover{background:#FF5733;color:#000;border-color:#000;}
-.m-banner{width:100%;aspect-ratio:1/1;border-radius:6px 6px 0 0;overflow:hidden;position:relative;}
+.m-banner{width:100%;aspect-ratio:4/5;border-radius:6px 6px 0 0;overflow:hidden;position:relative;}
 .m-banner img{width:100%;height:100%;object-fit:cover;}
 .m-body{padding:22px;}
 .m-title{font-family:var(--ff);font-size:24px;font-weight:700;margin-bottom:14px;line-height:1.2;color:#000;}
@@ -471,7 +524,7 @@ html,body{background:var(--bg);color:#000;font-family:var(--ff);min-height:100vh
 /* ── Skeleton shimmer for instant-feel loading (2026-06-05) */
 @keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
 .sk-card{background:#fff;border:2px solid #000;border-radius:12px;overflow:hidden}
-.sk-banner{width:100%;aspect-ratio:1/1;background:linear-gradient(90deg,#F4F4F0 25%,#fff 50%,#F4F4F0 75%);background-size:200% 100%;animation:shimmer 1.5s infinite}
+.sk-banner{width:100%;aspect-ratio:4/5;background:linear-gradient(90deg,#F4F4F0 25%,#fff 50%,#F4F4F0 75%);background-size:200% 100%;animation:shimmer 1.5s infinite}
 .sk-body{padding:14px}
 .sk-line{height:14px;border-radius:6px;background:linear-gradient(90deg,#F4F4F0 25%,#fff 50%,#F4F4F0 75%);background-size:200% 100%;animation:shimmer 1.5s infinite;margin-bottom:10px}
 .sk-line.short{width:60%}
@@ -577,6 +630,9 @@ html,body{background:var(--bg);color:#000;font-family:var(--ff);min-height:100vh
   </script>
 </head>
 <body>
+<noscript><img height="1" width="1" style="display:none"
+src="https://www.facebook.com/tr?id=1533489350622092&ev=PageView&noscript=1"
+/></noscript>
 <!-- ⚡ 2026-06-06 — Instant branded splash. Sits above everything and is removed
      the moment the first render() runs (or after a 4.5s fail-open timeout) so the
      customer never stares at a blank white page while the deferred SDK loads. -->
@@ -704,7 +760,7 @@ var RAZORPAY_KEY = "rzp_live_Sgf6ON1mQY95kT";
 // ════════════════════════════════════════════════════════════════
 // 🔒 SERVER-VERIFIED RECHARGE (Mon 11 May 2026 — Khushi feature)
 // ────────────────────────────────────────────────────────────────
-// Replaces every old `firestore.collection('covers').doc(ref).update({
+// Replaces every old direct cover-document update:
 //   coverBalance: increment(amt) })` direct-write with a 2-step flow:
 //   1. POST {amount, coverRef, kind, name, phone} to createOrder
 //      → returns a Razorpay order_id.
@@ -733,6 +789,89 @@ var HOD_FUNCTIONS_BASE = 'https://asia-south1-hod-tickets.cloudfunctions.net';
 // without trusting any client-supplied input.
 var CREATE_ORDER_URL = HOD_FUNCTIONS_BASE + '/createWalletOrder';
 var VERIFY_RECHARGE_URL = HOD_FUNCTIONS_BASE + '/verifyRechargePayment';
+// 🆕 2026-06-15 v3.295 (Phase 2) — My Bookings server lookup. The browser POSTs
+// just { phone } and gets back ONLY that phone's docs (indexed phoneNorm== query
+// server-side), instead of downloading hundreds of other guests' rows and
+// filtering client-side. Fail-closed: endpoint failures show a generic retry
+// state and never fall back to raw Firestore collection reads.
+var MYBOOKINGS_LOOKUP_URL = HOD_FUNCTIONS_BASE + '/myBookingsLookup';
+// 🔒 2026-07-13 (VAPT #2 full close) — WhatsApp OTP gate for My Bookings.
+// The lookup now REQUIRES a 6-digit code WhatsApped to the number being
+// looked up, so only the phone's owner can see its bookings.
+var MYBOOKINGS_OTP_URL = HOD_FUNCTIONS_BASE + '/myBookingsRequestOtp';
+// Public reservation data is now mediated by narrow server projections. These
+// endpoints accept no Firebase account; App Check is attached when available.
+var TABLE_AVAILABILITY_URL = HOD_FUNCTIONS_BASE + '/tableAvailability';
+var CREATE_TABLE_RESERVATION_URL = HOD_FUNCTIONS_BASE + '/createTableReservation';
+var WALLET_PROJECTION_URL = HOD_FUNCTIONS_BASE + '/walletProjection';
+var WALLET_ORDER_URL = HOD_FUNCTIONS_BASE + '/walletOrder';
+var WALLET_ACTION_URL = HOD_FUNCTIONS_BASE + '/walletAction';
+var WALLET_CREATE_RECHARGE_URL = HOD_FUNCTIONS_BASE + '/walletCreateRechargeOrder';
+var WALLET_VERIFY_RECHARGE_URL = HOD_FUNCTIONS_BASE + '/walletVerifyRecharge';
+var WALLET_CREATE_BILL_ORDER_URL = HOD_FUNCTIONS_BASE + '/walletCreateBillOrder';
+var WALLET_VERIFY_BILL_PAYMENT_URL = HOD_FUNCTIONS_BASE + '/walletVerifyBillPayment';
+var CREATE_PUBLIC_BOOKING_URL = HOD_FUNCTIONS_BASE + '/createPublicBooking';
+var CREATE_GUESTLIST_URL = HOD_FUNCTIONS_BASE + '/createGuestListEntry';
+var CREATE_WAITLIST_URL = HOD_FUNCTIONS_BASE + '/createWaitlistEntry';
+var CREATE_WALLET_FEEDBACK_URL = HOD_FUNCTIONS_BASE + '/createWalletFeedback';
+function hodPublicEndpoint(url,body){
+  var tokenP=Promise.resolve('');
+  try{
+    if(firebase&&firebase.appCheck) tokenP=firebase.appCheck().getToken(false).then(function(x){return (x&&x.token)||'';}).catch(function(){return '';});
+  }catch(_e){}
+  return tokenP.then(function(tok){
+    var headers={'Content-Type':'application/json'};if(tok)headers['X-Firebase-AppCheck']=tok;
+    return fetch(url,{method:'POST',headers:headers,body:JSON.stringify(body||{})}).then(function(r){
+      return r.json().catch(function(){return {};}).then(function(j){if(!r.ok||!j.ok){var e=new Error(j.error||'request_failed');e.status=r.status;throw e;}return j;});
+    });
+  });
+}
+// 🆕 2026-06-15 v3.296 (Phase 3) — customer MONEY/PAYMENT writes move server-side.
+// The browser no longer writes tabRounds / tabTotal / paymentStatus / amountPaid
+// directly to Firestore; it POSTs to these Cloud Functions which recompute the
+// TRUE prices/totals server-side (selfOrderPlace + requestBill), and verify the
+// Razorpay charge before marking a table paid (createTableBillOrder +
+// verifyTableBillPayment). EVERY call is fail-open: on any non-OK response or
+// outage the client falls back to its original direct-write path, so a function
+// outage can never stop a guest from ordering, calling for a bill, or paying.
+// Once these are verified live, Firestore rules v8 block the browser writes.
+var SELF_ORDER_PLACE_URL          = HOD_FUNCTIONS_BASE + '/selfOrderPlace';
+var REQUEST_BILL_URL              = HOD_FUNCTIONS_BASE + '/requestBill';
+var CREATE_TABLE_BILL_ORDER_URL   = HOD_FUNCTIONS_BASE + '/createTableBillOrder';
+var VERIFY_TABLE_BILL_PAYMENT_URL = HOD_FUNCTIONS_BASE + '/verifyTableBillPayment';
+// 🆕 2026-06-15 v3.297 (Phase 4) — the LAST browser money-write to coverBalance.
+// Prepaid table bookings used to create their redeemable `covers` wallet
+// DIRECTLY from the browser (coverBalance set client-side). Now the browser
+// POSTs the payment to verifyBookingCover, which fetches the charge from
+// Razorpay and creates the wallet with a SERVER-VERIFIED balance clamped to
+// the REAL captured amount (no value can be minted). Verification failures are
+// surfaced as pending activation; there is no browser money-write fallback.
+var VERIFY_BOOKING_COVER_URL      = HOD_FUNCTIONS_BASE + '/verifyBookingCover';
+// hodVerifyBookingCover — POST a captured Razorpay payment and let the server
+// create the prepaid table wallet. Resolves on a verified create; REJECTS on
+// any error so the caller can surface pending verification without minting value.
+function hodVerifyBookingCover(opts){
+  try{
+    if(!VERIFY_BOOKING_COVER_URL) return Promise.reject(new Error('no url'));
+    if(!opts || !opts.paymentId || String(opts.paymentId).indexOf('pay_')!==0) return Promise.reject(new Error('not an online payment'));
+    // Hard timeout so a stalled verification becomes an explicit pending state.
+    var ctrl=null, timer=null;
+    try{ if(typeof AbortController!=='undefined'){ ctrl=new AbortController(); } }catch(_){}
+    var p=new Promise(function(resolve,reject){
+      var fetchOpts={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(opts)};
+      if(ctrl){ fetchOpts.signal=ctrl.signal; }
+      timer=setTimeout(function(){ try{ if(ctrl) ctrl.abort(); }catch(_){}; reject(new Error('timeout')); }, 12000);
+      fetch(VERIFY_BOOKING_COVER_URL,fetchOpts).then(function(r){
+        return r.json().catch(function(){return {ok:false};}).then(function(j){
+          if(r.ok && j && j.ok) return j;
+          throw new Error((j&&j.error)||('HTTP '+r.status));
+        });
+      }).then(resolve, reject);
+    });
+    return p.then(function(v){ if(timer) clearTimeout(timer); return v; },
+                  function(e){ if(timer) clearTimeout(timer); throw e; });
+  }catch(e){ return Promise.reject(e); }
+}
 //
 // kind: 'topup' (regular wallet recharge) | 'diff_paid' (table-booking
 //       cover-charge top-up — also clears pendingTopUp on the cover doc)
@@ -750,23 +889,19 @@ function hodPayAndCredit(opts){
   // Step 1 — ask the server for an order_id. createWalletOrder writes a
   // server-trusted {orderId → coverRef, amount, kind} ledger so the
   // verify endpoint won't trust ANY of the values we send back here.
-  fetch(CREATE_ORDER_URL, {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({
+  hodPublicEndpoint(WALLET_CREATE_RECHARGE_URL, {
       amount: amount, // INR (cloud function multiplies by 100)
-      coverRef: String(opts.coverRef),
+      ref: String(opts.coverRef),
+      secret: String(opts.walletSecret||''),
       kind: kind,
-      name: opts.name||'',
-      phone: opts.phone||''
-    })
-  }).then(function(r){ return r.json(); }).then(function(orderResp){
+    }).then(function(orderResp){
     if(!orderResp || !orderResp.orderId){
       throw new Error(orderResp && orderResp.error ? orderResp.error : 'Could not create order');
     }
     // Step 2 — open Razorpay with the order_id. Now the success callback
     // gets razorpay_signature too (it doesn't without an order_id).
     var rzOpts = {
-      key: RAZORPAY_KEY,
+      key: orderResp.keyId||RAZORPAY_KEY,
       order_id: orderResp.orderId,
       amount: amount*100, currency:'INR',
       name: 'HOD — House of Dopamine',
@@ -780,14 +915,11 @@ function hodPayAndCredit(opts){
         // (idempotent on paymentId). NOTE: we deliberately do NOT send
         // coverRef/amount here — the server reads them from its own
         // ledger using the order_id. This is what closes the fraud hole.
-        fetch(VERIFY_RECHARGE_URL, {
-          method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({
+        hodPublicEndpoint(WALLET_VERIFY_RECHARGE_URL, {
             razorpay_order_id: resp.razorpay_order_id,
             razorpay_payment_id: resp.razorpay_payment_id,
             razorpay_signature: resp.razorpay_signature
-          })
-        }).then(function(r){ return r.json(); }).then(function(v){
+          }).then(function(v){
           if(v && v.ok){
             opts.onSuccess && opts.onSuccess(v.newBalance, resp.razorpay_payment_id);
           } else {
@@ -963,6 +1095,11 @@ HOD_SMOKE_MENU_FALLBACK.forEach(function(c){c.items.forEach(function(it){if(it.t
       _attached=true;
       _maybeRefreshAllTabs(db);  // prime (only if menu UI mounted)
       if(!_menuPollIv){
+        // NOTE: 30s is INTENTIONAL — this full-menu poll is how a menu-item
+        // ADD/DELETE in the backend syncs to open wallets in ~near-real-time
+        // (posMenuOverrides only carries OOS/discount, NOT item add/remove).
+        // Do NOT slow this for read-cost without a real-time replacement for
+        // item add/delete. (Read-cost optimisation parked 2026-06-15.)
         _menuPollIv=setInterval(function(){
           if(document.visibilityState==='visible') _maybeRefreshAllTabs(db);
         },30000);
@@ -1000,8 +1137,8 @@ function hodGetMenuByTab(tab){
   var FOOD = (typeof window!=='undefined' && window.HOD_FOOD_MENU) || (typeof HOD_FOOD_MENU_FALLBACK!=='undefined' ? HOD_FOOD_MENU_FALLBACK : []);
   var BAR  = (typeof window!=='undefined' && window.HOD_BAR_MENU)  || (typeof HOD_BAR_MENU_FALLBACK !=='undefined' ? HOD_BAR_MENU_FALLBACK  : []);
   var SMK  = (typeof window!=='undefined' && window.HOD_SMOKE_MENU)|| (typeof HOD_SMOKE_MENU_FALLBACK!=='undefined' ? HOD_SMOKE_MENU_FALLBACK: []);
-  if(tab==='food') return FOOD;
-  if(tab==='smoke') return SMK;
+  if(tab==='food') return _hodApplyLiveCats(FOOD);
+  if(tab==='smoke') return _hodApplyLiveCats(SMK);
   var split=[];
   BAR.forEach(function(c){
     var matched=(c.items||[]).filter(function(it){
@@ -1010,9 +1147,67 @@ function hodGetMenuByTab(tab){
     });
     if(matched.length) split.push({cat:c.cat,items:matched});
   });
-  return split;
+  return _hodApplyLiveCats(split);
+}
+// 2026-06-14 — LIVE MENU CATEGORIES (admin Menu CRM). Mirror of the POS
+// filterMenuByLiveCategories so the customer wallet matches Bar + Captain:
+// when 1+ categories are toggled LIVE, the customer menu shows ONLY items whose
+// name matches a live-category item (with the category discount applied). When
+// none are live (or the read fails / rules block it) → full menu (fail-open).
+var HOD_LIVE_CATEGORIES=[];
+function _hodLiveCatMap(){
+  // lowercased item name -> max discount% across the LIVE categories it appears in
+  var m={};
+  (HOD_LIVE_CATEGORIES||[]).forEach(function(c){
+    if(!c||c.isLive!==true) return;
+    (c.items||[]).forEach(function(it){
+      var k=String((it&&it.name)||'').toLowerCase().trim();
+      if(!k) return;
+      var d=Number(c.discountPercent||0);
+      if(m[k]===undefined||d>m[k]) m[k]=d;
+    });
+  });
+  return m;
+}
+function _hodApplyLiveCats(menuData){
+  try{
+    var map=_hodLiveCatMap();
+    var keys=Object.keys(map);
+    if(keys.length===0) return menuData; // fail-open → full menu
+    var out=[];
+    (menuData||[]).forEach(function(c){
+      var hits=[];
+      (c.items||[]).forEach(function(it){
+        var k=String((it&&it.n)||'').toLowerCase().trim();
+        if(!(k in map)) return;
+        var d=map[k];
+        if(d>0){ var nit={}; for(var p in it){ if(Object.prototype.hasOwnProperty.call(it,p)) nit[p]=it[p]; } nit.p=Math.round(it.p*(1-d/100)*100)/100; hits.push(nit); }
+        else hits.push(it);
+      });
+      if(hits.length) out.push({cat:c.cat,items:hits});
+    });
+    return out;
+  }catch(e){ return menuData; } // fail-open on any error
+}
+function _hodLoadLiveCats(){
+  try{
+    if(typeof firestore==='undefined'||!firestore) return;
+    firestore.collection('menuCategories').get().then(function(snap){
+      var live=[];
+      snap.forEach(function(d){ var c=d.data()||{}; if(c&&c.isLive===true) live.push(c); });
+      HOD_LIVE_CATEGORIES=live;
+      // repaint the open wallet menu (if any) so a toggle reflects without reload
+      try{ if(typeof window.__rebuildWalletMenu==='function') window.__rebuildWalletMenu(); }catch(e){}
+    }).catch(function(){ HOD_LIVE_CATEGORIES=[]; /* fail-open: drop filter → full menu */ try{ if(typeof window.__rebuildWalletMenu==='function') window.__rebuildWalletMenu(); }catch(e){} });
+  }catch(e){}
 }
 var HOD_GST_RATE=0.05, HOD_SC_RATE=0.10;
+// 🆕 2026-06-30 (Khushi) — CIGARETTES / tobacco get NEITHER service charge NOR
+// GST. They live on the "smoke" tab (t:'drink', alc:false), so we match by
+// name/category (mirrors POS isHodItemTobacco) — applies retroactively to
+// already-saved rounds. Fail-safe: a non-matching item falls through to the
+// taxed buckets (never under-charges by accident).
+var HOD_TOBACCO_RE=/\bcig|cigar|cigarette|tobacco|\bpaan\b|hookah|hooka|sheesha|shisha|\bvape\b|smoke/i;
 function hodComputeBreakdown(items, discPct, scOn){
   // 🆕 2026-06-07 — DISCOUNT + SC-toggle aware (mirrors the POS
   // computeHodBreakdownAdjusted EXACTLY). With discPct=0 & scOn!==false this is
@@ -1022,23 +1217,31 @@ function hodComputeBreakdown(items, discPct, scOn){
   // on the cover (billDiscountPct / billScOn) and passed in ONLY at the
   // final-bill views, so the customer's "VIEW BILL" total matches the bar's bill
   // to the rupee (kills the ₹2,000 bar vs ₹2,105 phone mismatch).
-  var foodSub=0, alcSub=0, nonAlcSub=0;
+  var foodSub=0, alcSub=0, nonAlcSub=0, cigSub=0;
   (items||[]).forEach(function(it){
     var line=(it.p||0)*(it.qty||0);
     var t=it.t||'drink';
     if(t==='food')foodSub+=line;
+    else if(HOD_TOBACCO_RE.test(String(it.n||'')+' '+String(it.cat||'')))cigSub+=line; // cigarettes/tobacco → NO SC, NO GST
     else if(it.alc===false)nonAlcSub+=line;
     else alcSub+=line;
   });
-  var subtotal=foodSub+alcSub+nonAlcSub;
+  var subtotal=foodSub+alcSub+nonAlcSub+cigSub;
   var pct=Math.min(100, Math.max(0, discPct||0));
   var factor=(100-pct)/100;
-  var dFood=foodSub*factor, dAlc=alcSub*factor, dNonAlc=nonAlcSub*factor;
-  var discountedSub=dFood+dAlc+dNonAlc;
+  var dFood=foodSub*factor, dAlc=alcSub*factor, dNonAlc=nonAlcSub*factor, dCig=cigSub*factor;
+  var discountedSub=dFood+dAlc+dNonAlc+dCig;
   var discount=Math.round((subtotal-discountedSub)*100)/100;
   var scApplied=(scOn===false)?false:true;
-  var sc=scApplied?Math.round(discountedSub*HOD_SC_RATE*100)/100:0;
-  var gstBase=dFood+dNonAlc+sc; // alcohol is GST-exempt
+  // 🆕 2026-06-30 (Khushi) — cigarettes/tobacco carry NO service charge, so the
+  // SC base excludes them (food + alcohol + non-alc only).
+  var scBase=dFood+dAlc+dNonAlc;
+  var sc=scApplied?Math.round(scBase*HOD_SC_RATE*100)/100:0;
+  // only the ALCOHOL ITEM VALUE is GST-exempt; the SERVICE CHARGE is a taxable
+  // service → 5% GST on the FULL service charge (beer ₹450 → SC ₹45 → GST ₹2.25),
+  // never on the alcohol item value. Cigarettes carry no SC and no GST.
+  var taxableSub=dFood+dNonAlc;
+  var gstBase=taxableSub+sc; // alcohol value exempt; full service charge taxed
   var gst=Math.round(gstBase*HOD_GST_RATE*100)/100;
   var cgst=Math.round(gst*50)/100;
   var sgst=Math.round((gst-cgst)*100)/100;
@@ -1046,7 +1249,7 @@ function hodComputeBreakdown(items, discPct, scOn){
   var grandTotal=Math.round(raw);
   var roundOff=Math.round((grandTotal-raw)*100)/100;
   return {foodSubtotal:foodSub, alcSubtotal:alcSub, nonAlcSubtotal:nonAlcSub,
-          drinkSubtotal:alcSub+nonAlcSub, subtotal:subtotal,
+          cigSubtotal:cigSub, drinkSubtotal:alcSub+nonAlcSub+cigSub, subtotal:subtotal,
           serviceCharge:sc, gst:gst, cgst:cgst, sgst:sgst,
           roundOff:roundOff, grandTotal:grandTotal,
           discount:discount, discountPct:pct};
@@ -1136,7 +1339,7 @@ function _hodFlattenRounds(rounds){
 // ⚡ ZEPTOMAIL CLOUD FUNCTION URL (10,000 free emails/month)
 // Hosted in the separate `hod-tickets` Firebase project.
 // ══════════════════════════════════════════════════
-var CLOUD_FN_EMAIL_URL = "https://us-central1-hod-tickets.cloudfunctions.net/sendBookingEmail";
+var CLOUD_FN_EMAIL_URL = "https://asia-south1-hod-tickets.cloudfunctions.net/sendBookingEmailSecure";
 
 // ── ZeptoMail-only email sender. NO fallback (the old EmailJS path was
 // firing the wrong "Gmail" template to customers whenever ZeptoMail had
@@ -1154,30 +1357,28 @@ function _HOD_sendMail(params){
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify(params)
       }).then(function(r){
-        if(r.ok){console.log('✉️  via ZeptoMail'); resolve({ok:true, via:'zeptomail'});}
-        else { console.warn('✉️  ZeptoMail HTTP', r.status, '— email NOT sent (no fallback)'); resolve({ok:false, via:'zeptomail', status:r.status}); }
-      }).catch(function(e){console.warn('✉️  ZeptoMail network error:', e, '— email NOT sent (no fallback)'); resolve({ok:false, via:'zeptomail', error:e});});
-    }catch(e){console.warn('✉️  ZeptoMail threw:', e); resolve({ok:false, via:'zeptomail', error:e});}
+        if(r.ok){console.log('Booking email sent'); resolve({ok:true});}
+        else { console.warn('Booking email not sent'); resolve({ok:false}); }
+      }).catch(function(){console.warn('Booking email not sent'); resolve({ok:false});});
+    }catch(e){console.warn('Booking email not sent'); resolve({ok:false});}
   });
 }
 
 // ── HOD POS WhatsApp sender — fires templated message via POS API (Meta Cloud API)
 // Set _HOD_POS_API to your published POS API URL (e.g. https://your-app.replit.app/api/whatsapp/send-template)
-var _HOD_POS_API = 'https://asia-south1-hod-tickets.cloudfunctions.net/sendWhatsAppTemplate';
-function _HOD_sendWhatsAppTemplate(phone, template, params){
+var _HOD_POS_API = 'https://asia-south1-hod-tickets.cloudfunctions.net/sendBookingWhatsApp';
+function _HOD_sendWhatsAppTemplate(bookingRef, walletSecret){
   try{
-    if(!phone || !template || !_HOD_POS_API) return;
-    var clean = (phone||'').replace(/\D/g,'').slice(-10);
-    if(clean.length !== 10) { console.warn('WA skip — bad phone:', phone); return; }
+    if(!bookingRef || !walletSecret || !_HOD_POS_API) return;
     fetch(_HOD_POS_API, {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ to: clean, template: template, language: 'en', params: params })
-    }).then(function(r){return r.json();}).then(function(j){
-      if(j && j.ok) console.log('📲 WA ['+template+'] sent to', clean);
-      else console.warn('WA ['+template+'] failed:', j);
-    }).catch(function(e){console.warn('WA network error:', e);});
-  }catch(e){console.warn('WA send threw:', e);}
+      body: JSON.stringify({ bookingRef: bookingRef, walletSecret: walletSecret })
+    }).then(function(r){
+      if(r.ok) console.log('Booking WhatsApp sent');
+      else console.warn('Booking WhatsApp not sent');
+    }).catch(function(){console.warn('Booking WhatsApp not sent');});
+  }catch(e){console.warn('Booking WhatsApp not sent');}
 }
 
 // 🔴 2026-05-13 (Khushi) — EmailJS init block removed. ZeptoMail is the
@@ -1188,52 +1389,15 @@ console.log('✅ Email transport: ZeptoMail only (no EmailJS fallback)');
 function sendBookingEmail(booking, eventTitle, eventDate, eventTime, eventVenue, ev){
   try{
     if(!CLOUD_FN_EMAIL_URL) return;
-    // ── BUG FIX: Use event-specific prices, not hardcoded values
-    var stagPr=(ev&&ev.stagPrice)||999;
-    var couplePr=(ev&&ev.couplePrice)||1499;
-    var groupPr=(ev&&ev.groupPrice)||2999;
-    var perHead=(ev&&ev.groupPerHeadPrice)||500;
-    var t4Pr=(ev&&ev.table4Price)||5000;
-    var vipPr=(ev&&ev.vipPrice)||15000;
-    var entryOnlyPr=(ev&&ev.entryOnlyPrice)||599;
-    var entryLabels={
-      stag:'Stag Entry (₹'+stagPr+') · Cover Redeemable',
-      couple:'Couple Entry (₹'+couplePr+') · Cover Redeemable',
-      female:'Ladies Entry (FREE)',
-      group:'Group Entry — '+(booking.qty||1)+' People × ₹'+perHead+' · Cover Redeemable',
-      entryonly:'Door Entry (₹'+entryOnlyPr+') · NOT Redeemable on F&B',
-      guestlist_couple:'Guest List · Couple (FREE before 9PM)',
-      table4:'Table for 4 (₹'+t4Pr.toLocaleString('en-IN')+') · Cover Redeemable',
-      vip:'VVIP Table for 6 (₹'+vipPr.toLocaleString('en-IN')+') · Cover Redeemable'
-    };
-    var templateParams={
-      to_email:    booking.email,
-      to_name:     booking.name,
-      ref:         booking.ref,
-      event_title: eventTitle,
-      event_date:  eventDate,
-      event_time:  eventTime,
-      event_venue: eventVenue,
-      entry_type:  entryLabels[booking.tableType||booking.entryType||'stag'] || (booking.tableType||booking.entryType||'Booking'),
-      qty:         booking.qty,
-      total:       booking.total===0 ? 'FREE'
-                 : (booking.paymentId&&booking.paymentId.startsWith('cash_')) ? 'Pay at Venue — ₹'+booking.total.toLocaleString('en-IN')
-                 : '₹'+booking.total.toLocaleString('en-IN')+' Paid',
-      phone:       booking.phone,
-      club_name:   'HOD — House of Dopamine',
-      club_phone:  '+91 96864 44906',
-      club_address:'Koramangala 7th Block, Bengaluru',
-      wallet_link: 'https://hodclub.in/?wallet='+booking.ref,
-      qr_url:      'https://hodclub.in/?verify='+booking.ref,
-    };
+    var templateParams={bookingRef:booking.ref,walletSecret:booking.walletSecret};
     _HOD_sendMail(templateParams).then(function(res){
-      if(res.ok){console.log('✅ Booking confirmation sent to', booking.email, '·', res.via);}
+      if(res.ok){console.log('Booking confirmation sent');}
       else{
         // One retry after 2s in case of transient network blip
         setTimeout(function(){
           _HOD_sendMail(templateParams).then(function(r2){
-            if(r2.ok)console.log('✅ Sent on retry ·', r2.via);
-            else console.warn('❌ Email failed after retry');
+            if(r2.ok)console.log('Booking confirmation sent');
+            else console.warn('Booking email not sent');
           });
         }, 2000);
       }
@@ -1241,9 +1405,8 @@ function sendBookingEmail(booking, eventTitle, eventDate, eventTime, eventVenue,
   }catch(e){console.warn('sendBookingEmail error:',e);}
 }
 
-// ── ADMIN AUTH — password stored as SHA-256 hash (not plaintext)
-// Hash of 'hod@admin2024' + salt. Change password by recomputing hash.
-// To generate new hash: open browser console → run: hashAdminPw('yourNewPassword')
+// ── Admin auth lives in the POS (not the customer site). Any prior admin
+// credentials were removed from this public file — staff modes are POS-only.
 var DB_KEY='hod_v4_db';
 
 // ── Firebase init — runs after all scripts loaded
@@ -1319,6 +1482,33 @@ function initFirebase(){
       // Keyed by slug(name) so it bridges menu-data.ts ↔ hod-menu.ts ↔ this wallet.
       // Customer sees OOS items disappear and discounts auto-apply (with reason).
       startMenuOverridesListener();
+      // 2026-06-14 — LIVE MENU CATEGORIES (admin Menu CRM). One-shot read now + on
+      // tab-focus (cheap, menuCategories is tiny & rarely changes). Fail-open.
+      _hodLoadLiveCats();
+      try{ document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='visible') _hodLoadLiveCats(); }); }catch(_e){}
+      // 🆕 2026-06-14 v3.294 (Khushi) — AUTO-REPAINT the open wallet menu when the
+      // menu DATA changes. The 30s poll (startMenuOverridesListener replaced the old
+      // onSnapshot to kill the "reads in millions" cost) updates window.HOD_*_MENU in
+      // the background and fires 'hod-menu-updated' (hash-guarded — ONLY on a real
+      // change), but nothing was listening, so a deleted/added item lingered on screen
+      // until a manual refresh. This listener repaints the mounted menu the moment a
+      // change lands → add/delete now reflect on their own within ≤30s. ZERO new reads
+      // (it only re-renders already-fetched data). __rebuildWalletMenu no-ops when the
+      // wallet is closed. Debounced so the 3 near-simultaneous food/smoke/bar dispatches
+      // collapse into ONE rebuild.
+      try{
+        if(!window.__hodMenuRepaintBound){
+          window.__hodMenuRepaintBound=true; // single-attach guard (init could re-run)
+          var _hodMenuRepaintT=null;
+          window.addEventListener('hod-menu-updated', function(){
+            if(_hodMenuRepaintT) return;
+            _hodMenuRepaintT=setTimeout(function(){
+              _hodMenuRepaintT=null;
+              try{ if(typeof window.__rebuildWalletMenu==='function') window.__rebuildWalletMenu(); }catch(_e){}
+            },80);
+          });
+        }
+      }catch(_e){}
       console.log('✅ Firebase connected — real-time database active');
     } else if(typeof firebase === 'undefined'){
       console.log('ℹ️ Firebase SDK not loaded yet — using localStorage');
@@ -1598,8 +1788,7 @@ function _hodOperationalNightStr(){
 //       multiple customers race, Firestore's per-doc write serialisation
 //       has time to absorb the conflict instead of returning errors that
 //       Firestore then re-broadcasts to every listener.
-//   (c) ADMIN GATE: only customers who open ?admin=… are allowed to write.
-//       Regular customers DO read events (they see correct stock counts
+//   (c) CUSTOMER SAFETY: regular customers DO read events (they see correct stock counts
 //       within seconds once admin writes), but they NEVER attempt to mutate
 //       the events collection. Customers shouldn't be writing reset rows
 //       in the first place — that was a 2026-05-13 oversight.
@@ -1690,15 +1879,26 @@ function startEventsListener(){
   _refresh();
   // 30s poll while tab is visible (no work when backgrounded — same
   // visibilityState gate as the menu poll at line ~822).
+  // 🆕 2026-06-12 v3.257 READ-COST: events change ~once a day, so poll every
+  // 5min (was 30s = 10× overkill).
   var _iv=setInterval(function(){
     if(document.visibilityState==='visible') _refresh();
-  },30000);
-  // Foreground refresh — customer who came back after backgrounding
-  // sees fresh stock counts within <1s.
-  var _vis=function(){ if(document.visibilityState==='visible') _refresh(); };
+  },300000);
+  // Foreground refresh — customer who came back after backgrounding sees fresh
+  // stock counts. 🆕 v3.257: DEBOUNCED 3s so rapid app-switching (WhatsApp →
+  // back → Insta → back, 10-20×/hr × every open wallet) fires at most ONE
+  // events fetch instead of one full fetch per switch (was the biggest reader).
+  var _visTimer=null;
+  var _vis=function(){
+    if(document.visibilityState==='visible'){
+      if(_visTimer) clearTimeout(_visTimer);
+      _visTimer=setTimeout(function(){ _visTimer=null; _refresh(); },3000);
+    }
+  };
   try{ document.addEventListener('visibilitychange',_vis); }catch(e){}
   S._eventsUnsub=function(){
     try{ clearInterval(_iv); }catch(e){}
+    try{ if(_visTimer) clearTimeout(_visTimer); }catch(e){}
     try{ document.removeEventListener('visibilitychange',_vis); }catch(e){}
   };
   S._eventsListenerStarted=true;
@@ -1840,41 +2040,49 @@ function saveEventToFirebase(ev, callback){
 
 // ── Firebase: Save booking
 function saveBookingToFirebase(booking, callback){
-  if(!firestore){var db=getDB();db.bookings.push(booking);saveDB(db);if(callback)callback();return;}
-  firestore.collection('bookings').doc(booking.id).set(booking)
-    .then(function(){if(callback)callback();})
-    .catch(function(e){console.error(e);var db=getDB();db.bookings.push(booking);saveDB(db);if(callback)callback();});
+  var p=hodPublicEndpoint(CREATE_PUBLIC_BOOKING_URL,{booking:booking});
+  p.then(function(result){
+    if(result.ref!==booking.ref)throw new Error('booking_reference_mismatch');
+    if(callback)callback(null,result);
+  }).catch(function(){if(callback)callback(new Error('booking_failed'));});
+  return p;
+}
+function hodShowBookingAfterServer(ref){
+  var p=S._bookingCreatePromise;
+  if(!p){showToast('Couldn\u2019t save this booking. Please try again.','err',6000);return;}
+  p.then(function(result){
+    if(!result||result.ref!==ref)throw new Error('booking_reference_mismatch');
+    var m=qs('booking-modal');if(m)m.scrollTop=0;
+    set({step:3,bref:result.ref});
+  }).catch(function(){
+    _bookingInProgress=false;
+    showToast('Couldn\u2019t save this booking. No duplicate was created; please try again.','err',8000);
+  });
 }
 
 // ── Firebase: Load bookings (admin only)
-function loadBookingsFromFirebase(callback){
-  // If firestore not ready, retry up to 5 times (500ms apart)
-  function attempt(tries){
-    if(!firestore){
-      initFirebase(); // try to init again
-      if(!firestore){
-        if(tries>0){
-          setTimeout(function(){attempt(tries-1);},500);
-        } else {
-          console.warn('Firebase not available — using localStorage');
-          callback(getDB().bookings);
-        }
-        return;
-      }
+// 🆕 2026-06-12 v3.271 (My Bookings first-tap-empty fix) — resolve once Firebase
+// is ready (retry init up to maxTries × 500ms), so callers can AWAIT readiness
+// before issuing get() queries. Without this, the My Bookings lookup evaluated
+// `firestore ? query : []` synchronously while Firebase was still initialising,
+// so the table-reservation + guest-list queries silently returned [] on the
+// FIRST tap (only the bookings query retried). Adds NO Firestore reads.
+function ensureFirestoreReady(maxTries){
+  return new Promise(function(resolve){
+    function tryOnce(n){
+      if(firestore){resolve(true);return;}
+      try{initFirebase();}catch(_e){}
+      if(firestore){resolve(true);return;}
+      if(n<=0){resolve(false);return;}
+      setTimeout(function(){tryOnce(n-1);},500);
     }
-    // 🔴 2026-05-24 COST FIX: was unbounded (thousands of docs every admin load).
-    // Limit to recent 200 — admin date-filters in UI; phone-lookup only needs recent.
-    firestore.collection('bookings').orderBy('bookedAt','desc').limit(200).get()
-      .then(function(snap){
-        var bks=[];snap.forEach(function(doc){bks.push(Object.assign({id:doc.id},doc.data()));});
-        callback(bks);
-      })
-      .catch(function(e){
-        console.warn('Firebase bookings fetch error:',e);
-        callback(getDB().bookings);
-      });
-  }
-  attempt(5);
+    tryOnce(maxTries==null?5:maxTries);
+  });
+}
+function loadBookingsFromFirebase(callback){
+  // Retired customer-build admin helper. Raw inventory belongs in the
+  // authenticated POS; this public build never attempts the collection read.
+  callback(getDB().bookings);
 }
 
 // ── Firebase: Update event sold count
@@ -1982,11 +2190,19 @@ function mkBtn(type,text,onClick){
 }
 
 function set(patch){
-  if(patch.adminTab){
+  // 🆕 2026-06-12 v3.257 READ-COST: only wipe the bookings cache when the admin
+  // actually OPENS the Bookings tab — was wiping on EVERY tab switch (events →
+  // promo → analytics → …), forcing a full ~200-doc refetch each time the admin
+  // clicked around. Now other tabs reuse the cache; Bookings still re-fetches.
+  if(patch.adminTab==='bookings'){
     S._bookingsFetched=false;
     S._fbBookings=null;
   }
-  if(patch.adminTab==='bookings'){S._fbBookings=null;}
+  // 🆕 2026-06-12 v3.272 — when LEAVING My Bookings, forget the looked-up number so
+  // the next person to open My Bookings on this device must re-enter their own
+  // number (the auto-replay must only ever re-show results to the SAME person who
+  // just searched, during a same-session re-render — never to a later viewer).
+  if(patch.view && patch.view!=='myBookings'){try{window._hodLastBkPhone=null;}catch(_e){}}
   Object.assign(S,patch);render();
 }
 
@@ -2159,6 +2375,7 @@ function render(){
       if(S.view==='privacy'){ kids.push(renderPrivacy()); }
       else if(S.view==='myBookings'){ kids.push(renderMyBookings()); }
       else if(S.view==='tables'){ kids.push(renderTableReservations()); }
+      else if(S.view==='menu'){ kids.push(renderPublicMenu()); }
       else if(S.view==='wallet'){ kids.push(renderWalletPage(S._walletRef)); }
       else if(S.view==='topup'){ kids.push(renderTopUp(S._topupBookingId, S._topupDiff||0)); }
       else { kids.push(renderHome()); }
@@ -2492,11 +2709,7 @@ function buildEvCard(ev,idx){
 
   // Banner 1:1
   var banner=el('div','ev-banner');
-  if(ev.image&&(ev.image.startsWith('data:')||ev.image.startsWith('http'))){
-    var img=document.createElement('img');img.src=ev.image;img.alt=ev.title;banner.appendChild(img);
-  } else {
-    banner.appendChild(buildBannerVis(ev));
-  }
+  banner.appendChild(buildPosterCarousel(ev));
   var grad=el('div','banner-grad');
   grad.innerHTML='<div style="font-size:8px;color:rgba(0,0,0,.5);letter-spacing:1.4px;text-transform:uppercase">'+sanitize(ev.genre||'Live DJ Night')+'</div>';
   banner.appendChild(grad);
@@ -2608,7 +2821,7 @@ function buildEvCard(ev,idx){
       set({modal:ev.id,step:1,bdata:{name:'',email:'',phone:'',qty:1,bookMode:'guestlist',entryType:'guestlist_couple',entryPrice:0}});
     };
 
-    // CTA 2: Book a Table → jump straight to the floor-plan page
+    // CTA 2: Book a Table → direct form; HOD allocates the table server-side.
     var bkBtn=document.createElement('button');
     bkBtn.style.cssText='flex:1;padding:14px 10px;border-radius:8px;background:#FF90E8;border:2px solid #000;color:#000;font-size:12px;font-weight:900;cursor:pointer;font-family:var(--ff);letter-spacing:.5px;text-transform:uppercase;transition:all .15s;box-shadow:3px 3px 0 #000;';
     bkBtn.textContent='🪑 Book a Table';
@@ -2616,7 +2829,7 @@ function buildEvCard(ev,idx){
     bkBtn.onmouseleave=function(){this.style.background='#FF90E8';this.style.color='#000';this.style.transform='translate(0,0)';this.style.boxShadow='3px 3px 0 #000';};
     bkBtn.onclick=function(e){
       e.stopPropagation();
-      set({modal:null,_homeTab:'tables'});
+      S._tableSelEv=ev;set({modal:null,_homeTab:'tables',_tableSelEv:ev});
     };
     ctaRow.appendChild(glBtn);ctaRow.appendChild(bkBtn);
     footer.appendChild(ctaRow);
@@ -2634,6 +2847,46 @@ function buildEvCard(ev,idx){
   card.addEventListener('mouseleave',function(){card.style.transform='';});
 
   return card;
+}
+
+// 🆕 2026-06-27 — multi-poster carousel. Prefers ev.images[] (uploaded via POS),
+// falls back to the legacy single ev.image, then to the generated visual.
+// All posters live in Firebase Storage (CDN, lazy-loaded) so there is ZERO extra
+// Firestore read cost. Returns a DOM node ready to drop into a 1:1 banner.
+function buildPosterCarousel(ev){
+  function ok(s){return s&&(String(s).indexOf('data:')===0||String(s).indexOf('http')===0);}
+  var imgs=[];
+  if(ev&&Array.isArray(ev.images)) imgs=ev.images.filter(ok);
+  if(!imgs.length&&ev&&ok(ev.image)) imgs=[ev.image];
+  if(!imgs.length) return buildBannerVis(ev);
+  if(imgs.length===1){
+    var single=document.createElement('img');single.loading='lazy';single.decoding='async';single.src=imgs[0];single.alt=ev.title||'';return single;
+  }
+  var wrap=el('div','poster-carousel');
+  var track=el('div','pc-track');
+  imgs.forEach(function(src,i){
+    var slide=el('div','pc-slide');
+    var im=document.createElement('img');im.loading=(i===0?'eager':'lazy');im.decoding='async';im.src=src;im.alt=(ev.title||'')+' '+(i+1);
+    slide.appendChild(im);track.appendChild(slide);
+  });
+  wrap.appendChild(track);
+  var dots=el('div','pc-dots');
+  imgs.forEach(function(_,i){var d=el('span','pc-dot'+(i===0?' on':''));d.addEventListener('click',function(e){e.stopPropagation();try{track.scrollTo({left:i*track.clientWidth,behavior:'smooth'});}catch(_){track.scrollLeft=i*track.clientWidth;}});dots.appendChild(d);});
+  wrap.appendChild(dots);
+  // ‹ › arrows (always visible — handy on the small event card + on the modal).
+  function go(dir){
+    var idx=Math.round(track.scrollLeft/Math.max(track.clientWidth,1));
+    var n=Math.max(0,Math.min(imgs.length-1,idx+dir));
+    try{track.scrollTo({left:n*track.clientWidth,behavior:'smooth'});}catch(_){track.scrollLeft=n*track.clientWidth;}
+  }
+  var prev=el('div','pc-arrow pc-prev');prev.textContent='‹';prev.addEventListener('click',function(e){e.stopPropagation();go(-1);});
+  var next=el('div','pc-arrow pc-next');next.textContent='›';next.addEventListener('click',function(e){e.stopPropagation();go(1);});
+  wrap.appendChild(prev);wrap.appendChild(next);
+  track.addEventListener('scroll',function(){
+    var idx=Math.round(track.scrollLeft/Math.max(track.clientWidth,1));
+    var kids=dots.children;for(var j=0;j<kids.length;j++){kids[j].className='pc-dot'+(j===idx?' on':'');}
+  },{passive:true});
+  return wrap;
 }
 
 function buildBannerVis(ev){
@@ -2777,10 +3030,10 @@ function renderModal(){
   modal.id='booking-modal';
   // ← BACK button (top left)
   var backBtn=document.createElement('button');
-  backBtn.style.cssText='position:absolute;top:14px;left:14px;z-index:10;display:flex;align-items:center;gap:5px;padding:7px 13px;border-radius:8px;background:rgba(0,0,0,.5);border:1px solid rgba(0,0,0,.15);color:rgba(0,0,0,.8);cursor:pointer;font-size:12px;font-weight:600;font-family:var(--ff);backdrop-filter:blur(8px);transition:all .2s;';
+  backBtn.style.cssText='position:absolute;top:14px;left:14px;z-index:10;display:flex;align-items:center;gap:5px;padding:7px 13px;border-radius:8px;background:rgba(0,0,0,.62);border:1px solid rgba(255,255,255,.35);color:#fff;cursor:pointer;font-size:12px;font-weight:700;font-family:var(--ff);backdrop-filter:blur(8px);transition:all .2s;';
   backBtn.innerHTML='← Back';
-  backBtn.onmouseenter=function(){this.style.background='rgba(0,0,0,.75)';this.style.color='#fff';};
-  backBtn.onmouseleave=function(){this.style.background='rgba(0,0,0,.5)';this.style.color='rgba(0,0,0,.8)';};
+  backBtn.onmouseenter=function(){this.style.background='rgba(0,0,0,.85)';this.style.color='#fff';};
+  backBtn.onmouseleave=function(){this.style.background='rgba(0,0,0,.62)';this.style.color='#fff';};
   backBtn.onclick=function(){
     if(S._glUnsubscribe){try{S._glUnsubscribe();}catch(e){}S._glUnsubscribe=null;}
     set({modal:null});
@@ -2796,24 +3049,8 @@ function renderModal(){
 
   if(S.step===3){modal.appendChild(renderSuccess(ev));bg.appendChild(modal);return bg;}
 
-  var banner=el('div','m-banner');
-  if(ev.image&&(ev.image.startsWith('data:')||ev.image.startsWith('http'))){var img=document.createElement('img');img.src=ev.image;img.alt=ev.title;banner.appendChild(img);}
-  else{var vis=buildBannerVis(ev);vis.style.height='100%';banner.appendChild(vis);}
-  modal.appendChild(banner);
-
   var body=el('div','m-body');
-  var mTitle=el('h2','m-title');mTitle.textContent=sanitize(ev.title);body.appendChild(mTitle);
-  var mMeta=el('div','m-meta');
-  [['🎧',sanitize(ev.dj),''],['📅',fmtDate(ev.date),'cal'],['⏰',(ev.time||'')+(ev.endTime?' – '+ev.endTime:''),''],['📍',sanitize(ev.venue),'map'],['🎵',sanitize(ev.genre||''),'']].forEach(function(r){
-    var clickable=(r[2]==='map'||r[2]==='cal');
-    var row=el('div','meta-r'+(clickable?' tap':''));
-    row.innerHTML='<span class="ic">'+r[0]+'</span><span>'+r[1]+'</span>';
-    if(r[2]==='map'){row.title='Tap to open in Google Maps';row.onclick=function(e){e.stopPropagation();window.open(getMapsUrl(),'_blank','noopener');};}
-    else if(r[2]==='cal'){row.title='Tap to add to your calendar';row.onclick=function(e){e.stopPropagation();window.open(getCalUrl(ev),'_blank','noopener');};}
-    mMeta.appendChild(row);
-  });
-  body.appendChild(mMeta);
-  var desc=el('p','m-desc');desc.textContent=sanitize(ev.description||'');body.appendChild(desc);
+  body.style.paddingTop='58px';
   // 🔴 2026-05-26 (Khushi) — same T&C dropdown inside the booking modal so
   // a customer who skips the card and taps "BOOK NOW" still sees the rules.
   // 🆕 2026-05-27 v3.56 (Khushi 3:49am paint arrow) — moved DOWN from here
@@ -2860,7 +3097,8 @@ function renderModal(){
       }
     }
   };
-  body.appendChild(shareBtn);
+  // Poster, description, metadata and share stay on the event-list card.
+  // The four booking choices are the first visible content in event detail.
 
   // ── GUEST LIST SECTION
 
@@ -3087,7 +3325,7 @@ function renderStep1(ev){
       btn.onmouseout=function(){btn.style.background='#FFFFFF';btn.style.boxShadow='none';};
     }
     btn.onclick=function(){
-      if(t.id==='booktable'){ set({modal:null,_homeTab:'tables'}); return; }
+      if(t.id==='booktable'){ S._tableSelEv=ev;set({modal:null,_homeTab:'tables',_tableSelEv:ev}); return; }
       if(isDisabled){
         showToast('⏰ Guest list closes at '+_glCutoffLabel+'. Pick a cover instead.','err',3500);
         return;
@@ -3255,7 +3493,7 @@ function renderStep1(ev){
   });
   wrap.appendChild(addonsWrap);
 
-  // ── GUESTLIST tab → skip qty + total entirely. Form + CTA only.
+  // Guest-list registrations can include 1–10 people.
   var _isGuestlist=(S.bdata.bookMode==='guestlist');
 
   /* 🆕 2026-05-27 v3.54 (Khushi 3:10am) — moved NUMBER OF TICKETS up to
@@ -3272,10 +3510,10 @@ function renderStep1(ev){
       wrap.appendChild(_buildHodTcBlock(_tcUid));
     }
   }catch(_){}
-  if(!_isGuestlist) wrap.appendChild(el('div','f-title',['NUMBER OF TICKETS']));
+  wrap.appendChild(el('div','f-title',[_isGuestlist?'NUMBER OF PEOPLE':'NUMBER OF TICKETS']));
 
   // ── FIX 1: QTY — Pure DOM manipulation, zero re-render, zero scroll jump
-  var maxQty=Math.min(10,spotsLeft(ev));
+  var maxQty=_isGuestlist?10:Math.min(10,spotsLeft(ev));
   var qtyFld=el('div','fld');
   var qtyWrap=el('div','qty-wrap');
   var minusBtn=el('button','qty-b');minusBtn.textContent='−';minusBtn.type='button';
@@ -3301,12 +3539,12 @@ function renderStep1(ev){
 
   qtyWrap.appendChild(minusBtn);qtyWrap.appendChild(qtyNum);qtyWrap.appendChild(plusBtn);
   qtyFld.appendChild(qtyWrap);
-  if(!_isGuestlist) wrap.appendChild(qtyFld);
+  wrap.appendChild(qtyFld);
 
   wrap.appendChild(el('div','f-title',['ENTER YOUR DETAILS']));
 
-  // Fields
-  var fields=[{k:'name',l:'Full Name',t:'text',ph:'Your full name'},{k:'email',l:'Email Address',t:'email',ph:'your@email.com'},{k:'phone',l:'Phone Number',t:'tel',ph:'+91 XXXXX XXXXX'}];
+  // Fields — name + email via the loop; PHONE gets a country-code dropdown below.
+  var fields=[{k:'name',l:'Full Name',t:'text',ph:'Your full name'},{k:'email',l:'Email Address',t:'email',ph:'your@email.com'}];
   fields.forEach(function(f){
     var fld=el('div','fld');
     var lbl=document.createElement('label');lbl.textContent=f.l;
@@ -3314,6 +3552,41 @@ function renderStep1(ev){
     inp.oninput=function(e){S.bdata[f.k]=e.target.value;}; // direct state update, NO re-render
     fld.appendChild(lbl);fld.appendChild(inp);wrap.appendChild(fld);
   });
+
+  // 🆕 2026-06-18 v3.313 — PHONE NUMBER now has a COUNTRY-CODE dropdown (+91
+  // default), mirroring the BOOK A TABLE form's _hodDD selector. The phone STATE
+  // (S.bdata.phone) stays BARE DIGITS — that is the canonical identity used by the
+  // EXACT-MATCH Firestore dedup query (where('phone','==',phoneDigits)), the My
+  // Bookings phone lookup, the WhatsApp send and the covers doc — so the dedup
+  // index keeps working unchanged. The selected country code is carried SEPARATELY
+  // in S.bdata.phoneCC (persisted to the booking as phoneCC + phoneDisplay for
+  // records). Seeds from any existing draft values so a re-render never wipes the
+  // in-progress number.
+  (function(){
+    var _glCC=[['+91','IN'],['+1','US/CA'],['+44','UK'],['+971','UAE'],['+65','SG'],['+61','AU'],['+49','DE'],['+33','FR'],['+81','JP'],['+86','CN'],['+966','SA'],['+974','QA'],['+968','OM'],['+973','BH'],['+965','KW'],['+852','HK'],['+60','MY'],['+66','TH'],['+62','ID'],['+63','PH'],['+27','ZA'],['+234','NG'],['+254','KE'],['+64','NZ'],['+41','CH'],['+31','NL'],['+39','IT'],['+34','ES'],['+7','RU'],['+55','BR'],['+94','LK'],['+977','NP'],['+880','BD'],['+92','PK'],['+960','MV']];
+    var seedCC=S.bdata.phoneCC||'+91';
+    var seedDigits=(typeof S.bdata.phoneDigits==='string')?S.bdata.phoneDigits:((bd.phone||'').replace(/\D/g,'').slice(-15));
+    var fld=el('div','fld');
+    var lbl=document.createElement('label');lbl.textContent='Phone Number';fld.appendChild(lbl);
+    var row=document.createElement('div');row.style.cssText='display:flex;gap:8px;';
+    var ccDD=_hodDD({
+      options:_glCC.map(function(c){return {value:c[0],label:c[0]+' '+c[1]};}),
+      value:seedCC,
+      wrapCss:'flex:0 0 108px;',
+      btnCss:'padding:11px 9px;font-size:13px;border-radius:6px;',
+      listMinWidth:150,
+      onChange:function(){S.bdata.phoneCC=ccDD.value||'+91';}
+    });
+    var pInp=document.createElement('input');pInp.type='tel';pInp.inputMode='numeric';pInp.placeholder='Phone Number';
+    pInp.value=seedDigits;pInp.style.cssText='flex:1;min-width:0;';
+    // phone STATE stays BARE DIGITS (canonical identity for dedup/lookup/WhatsApp/
+    // covers); the country code lives only in S.bdata.phoneCC. validateAndProceed
+    // re-normalizes S.bdata.phone before the booking is saved.
+    pInp.oninput=function(e){var dg=e.target.value.replace(/\D/g,'').slice(0,15);e.target.value=dg;S.bdata.phoneDigits=dg;S.bdata.phoneCC=ccDD.value||'+91';S.bdata.phone=dg;};
+    // seed state so a pre-filled draft validates without re-typing
+    S.bdata.phoneCC=seedCC;S.bdata.phoneDigits=seedDigits;S.bdata.phone=seedDigits;
+    row.appendChild(ccDD);row.appendChild(pInp);fld.appendChild(row);wrap.appendChild(fld);
+  })();
 
   // Total box — uses IDs so updateQtyDOM can update them without re-render
   var totalBox=el('div','total-box');
@@ -3351,9 +3624,19 @@ function renderStep1(ev){
     if(!d.selectedOption&&!d.entryType){S.alert='Please select an entry type or table.';render();return;}
     if(!d.name||d.name.trim().length<2){S.alert='Please enter your full name.';render();return;}
     if(!d.email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)){S.alert='Please enter a valid email address.';render();return;}
-    var phoneDigits=(d.phone||'').replace(/\D/g,'');
-    if(phoneDigits.length===11&&phoneDigits[0]==='9')phoneDigits=phoneDigits.slice(1);
-    if(phoneDigits.length!==10){S.alert='Please enter a valid 10-digit Indian mobile number.';render();return;}
+    // 🆕 v3.313 — phone is now {country code + digits}; validate per the selected
+    // code. India (+91) still requires exactly 10 digits; other codes accept ≥7.
+    var _phCC=(d.phoneCC||'+91').trim();
+    var phoneDigits=((typeof d.phoneDigits==='string'&&d.phoneDigits)?d.phoneDigits:(d.phone||'')).replace(/\D/g,'');
+    if(_phCC==='+91'){
+      if(phoneDigits.length===11&&phoneDigits[0]==='9')phoneDigits=phoneDigits.slice(1);
+      if(phoneDigits.length!==10){S.alert='Please enter a valid 10-digit Indian mobile number.';render();return;}
+    } else if(phoneDigits.length<7){
+      S.alert='Please enter a valid phone number for the selected country code.';render();return;
+    }
+    // canonicalize the stored identity to BARE DIGITS so the exact-match Firestore
+    // dedup query (where('phone','==',phoneDigits)) and the booking write agree.
+    d.phone=phoneDigits;
 
     function showDupWarning(existingRef, existingType){
       // Soft warning — show existing booking, let them decide
@@ -3392,10 +3675,18 @@ function renderStep1(ev){
       // shows immediately. Fallback: if no ref (shouldn't happen), open the
       // bookings page so they at least see something.
       viewBtn.onclick=function(){
-        dupOverlay.remove();
+        // 🆕 2026-06-27 (Khushi) — show the existing ticket as an IN-APP OVERLAY on
+        // top of the booking form (see _openExistingTicketOverlay). Previously this
+        // opened a NEW TAB, but incognito blocks new tabs → the fallback redirected
+        // the SAME tab and wiped the half-filled form, so pressing Back landed the
+        // guest on the events page. The overlay keeps the form mounted behind it, and
+        // its ← Back returns the guest to exactly the form they were filling. ONLY this
+        // path changes — "Book an Additional Ticket" and "Cancel" are untouched.
         if(existingRef && existingRef!=='—'){
-          window.location.href='/?wallet='+encodeURIComponent(existingRef);
+          dupOverlay.remove();
+          _openExistingTicketOverlay(existingRef);
         } else {
+          dupOverlay.remove();
           set({view:'myBookings'});
         }
       };
@@ -3408,28 +3699,13 @@ function renderStep1(ev){
       dupOverlay.appendChild(dupModal);document.body.appendChild(dupOverlay);
     }
 
-    if(firestore){
-      firestore.collection('bookings')
-        .where('eventId','==',ev.id).where('phone','==',phoneDigits).where('status','==','confirmed').get()
-        .then(function(snap){
-          if(snap&&!snap.empty){
-            var existing=snap.docs[0].data();
-            showDupWarning(existing.ref||'—', existing.entryType||existing.tableType||'stag');
-            return;
-          }
-          onSuccess(phoneDigits);
-        }).catch(function(){
-          var db2=getDB();
-          var already=db2.bookings.find(function(b){return b.eventId===ev.id&&(b.phone||'').replace(/\D/g,'').slice(-10)===phoneDigits.slice(-10)&&b.status==='confirmed';});
-          if(already){showDupWarning(already.ref||'—', already.entryType||already.tableType||'stag');return;}
-          onSuccess(phoneDigits);
-        });
-    } else {
-      var db3=getDB();
-      var already3=db3.bookings.find(function(b){return b.eventId===ev.id&&(b.phone||'').replace(/\D/g,'').slice(-10)===phoneDigits.slice(-10)&&b.status==='confirmed';});
-      if(already3){showDupWarning(already3.ref||'—', already3.entryType||already3.tableType||'stag');return;}
-      onSuccess(phoneDigits);
-    }
+    // Cross-customer booking records are never queried from the browser.
+    // Keep the same-device convenience warning; server idempotency protects
+    // retries without disclosing another booking reference.
+    var db3=getDB();
+    var already3=db3.bookings.find(function(b){return b.eventId===ev.id&&(b.phone||'').replace(/\D/g,'').slice(-10)===phoneDigits.slice(-10)&&b.status==='confirmed';});
+    if(already3){showDupWarning(already3.ref||'—', already3.entryType||already3.tableType||'stag');return;}
+    onSuccess(phoneDigits);
   }
 
   var btnRow=document.createElement('div');
@@ -3446,8 +3722,7 @@ function renderStep1(ev){
         directPayBtn.innerHTML='<span style="border:2px solid rgba(0,0,0,.2);border-top-color:#000;border-radius:50%;width:16px;height:16px;animation:spin .6s linear infinite;display:inline-block;vertical-align:middle"></span>';
         setTimeout(function(){
           var ref=saveBooking('free_'+Date.now().toString(36));
-          var m=qs('booking-modal');if(m)m.scrollTop=0;
-          set({step:3,bref:ref});
+          hodShowBookingAfterServer(ref);
         },900);
       });
     };
@@ -3480,8 +3755,7 @@ function renderStep1(ev){
           directPayBtn.innerHTML='<span style="border:2px solid rgba(0,0,0,.2);border-top-color:#000;border-radius:50%;width:16px;height:16px;animation:spin .6s linear infinite;display:inline-block;vertical-align:middle"></span> Confirming…';
           setTimeout(function(){
             var ref=saveBooking('free_'+Date.now().toString(36));
-            var m=qs('booking-modal');if(m)m.scrollTop=0;
-            set({step:3,bref:ref});
+            hodShowBookingAfterServer(ref);
           },900);
           return;
         }
@@ -3511,8 +3785,7 @@ function renderStep1(ev){
             },
             handler:function(response){
               var ref=saveBooking(response.razorpay_payment_id);
-              var m=qs('booking-modal');if(m)m.scrollTop=0;
-              set({step:3,bref:ref});
+               hodShowBookingAfterServer(ref);
             },
             prefill:{name:d.name,email:d.email,contact:d.phone},
             theme:{color:'#FF90E8'},
@@ -3547,8 +3820,7 @@ function renderStep1(ev){
           directPayBtn.innerHTML='<span style="border:2px solid rgba(0,0,0,.2);border-top-color:#000;border-radius:50%;width:16px;height:16px;animation:spin .6s linear infinite;display:inline-block;vertical-align:middle"></span>';
           setTimeout(function(){
             var ref=saveBooking('demo_'+Date.now().toString(36));
-            var m=qs('booking-modal');if(m)m.scrollTop=0;
-            set({step:3,bref:ref});
+             hodShowBookingAfterServer(ref);
           },1500);
         }
       });
@@ -3570,9 +3842,8 @@ function renderStep1(ev){
         d.finalTotal=rawTotal; // full amount due at door
         setTimeout(function(){
           var ref=saveBooking('cash_pending_'+Date.now().toString(36));
-          var m=qs('booking-modal');if(m)m.scrollTop=0;
           S._isCashBooking=true;
-          set({step:3,bref:ref});
+           hodShowBookingAfterServer(ref);
         },900);
       });
     };
@@ -3630,8 +3901,7 @@ function renderStep2(ev){
       payBtn.innerHTML='<span style="border:2px solid rgba(0,0,0,.2);border-top-color:#000;border-radius:50%;width:17px;height:17px;animation:spin .6s linear infinite;display:inline-block"></span> Confirming…';
       setTimeout(function(){
         var ref=saveBooking('free_entry_'+Date.now().toString(36));
-        var m=qs('booking-modal');if(m)m.scrollTop=0;
-        set({step:3,bref:ref});
+        hodShowBookingAfterServer(ref);
       },1000);
       return;
     }
@@ -3657,8 +3927,7 @@ function renderStep2(ev){
         },
         handler: function(response){
           var ref=saveBooking(response.razorpay_payment_id);
-          var m=qs('booking-modal');if(m)m.scrollTop=0;
-          set({step:3,bref:ref});
+          hodShowBookingAfterServer(ref);
         },
         prefill:{name:bd.name, email:bd.email, contact:bd.phone},
         theme:{color:'#FF90E8'},
@@ -3691,8 +3960,7 @@ function renderStep2(ev){
       payBtn.innerHTML='<span style="border:2px solid rgba(0,0,0,.2);border-top-color:#000;border-radius:50%;width:17px;height:17px;animation:spin .6s linear infinite;display:inline-block"></span> Processing demo…';
       setTimeout(function(){
         var ref=saveBooking('demo_'+Date.now().toString(36));
-        var m=qs('booking-modal');if(m)m.scrollTop=0;
-        set({step:3,bref:ref});
+        hodShowBookingAfterServer(ref);
       },1800);
     }
   };
@@ -3708,13 +3976,13 @@ function renderStep2(ev){
 
 
 // ── Firebase: Guest List
-function joinGuestList(evId, name, phone, type, callback, email){
+function joinGuestList(evId, name, phone, type, callback, email, qty){
   var cleanPhone=(phone||'').replace(/\D/g,'').slice(-10);
   var glRef=(typeof mintHodRef==='function')?mintHodRef('guestlist'):('GL-'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).substring(2,5).toUpperCase());
   var entry={
     eventId:evId, name:sanitize(name), phone:cleanPhone,
     email:sanitize(email||''),
-    type:type, joinedAt:new Date().toISOString(),
+    type:type, qty:Math.max(1,Math.min(10,Number(qty||1))), joinedAt:new Date().toISOString(),
     checkedIn:false,
     ref:glRef,
     id:glRef
@@ -3727,60 +3995,24 @@ function joinGuestList(evId, name, phone, type, callback, email){
     // localStorage dedup
     var localDup=d.guestlist.find(function(g){return g.eventId===evId&&(g.phone||'').slice(-10)===cleanPhone;});
     if(localDup){if(callback)callback(false,'already');return;}
-    d.guestlist.push(entry);saveDB(d);
-    if(callback)callback(true, glRef);
-    if(firestore){
-      // Use ref as doc ID so scanner can find it
-      firestore.collection('guestlist').doc(glRef).set(entry)
-        .then(function(){
+    hodPublicEndpoint(CREATE_GUESTLIST_URL,entry)
+        .then(function(result){
+          d.guestlist.push(entry);saveDB(d);
+          if(callback)callback(true,result.ref);
           // Send confirmation email with QR
           if(email){
-            var ev3=(S._cachedEvents||[]).find(function(e){return e.id===evId;})||(getDB().events||[]).find(function(e){return e.id===evId;});
-            _HOD_sendMail({
-              to_email:email,to_name:name,
-              ref:glRef,
-              event_title:ev3?ev3.title:'HOD Event',
-              event_date:ev3?(typeof fmtDate==='function'?fmtDate(ev3.date):ev3.date):'',
-              event_time:ev3?(ev3.time+(ev3.endTime?' – '+ev3.endTime:'')):'8:00 PM',
-              event_venue:ev3?ev3.venue:'HOD Ground Floor — Koramangala, 7th Block',
-              entry_type:'Guest List — '+(type==='couple'?'Couple':type==='ladies'?'Ladies':'Stag'),
-              qty:'1',
-              total:'FREE entry before 9 PM',
-              phone:cleanPhone,
-              club_name:'HOD — House of Dopamine',
-              club_phone:'+91 96864 44906',
-              club_address:'Koramangala 7th Block, Bengaluru',
-              wallet_link:'https://hodclub.in/?wallet='+glRef,
-              qr_url:'https://hodclub.in/?verify='+glRef
-            });
+            _HOD_sendMail({bookingRef:result.ref,walletSecret:result.walletSecret});
           }
-          // 🔴 2026-05-21 (Khushi) — switched to new approved `guestlist_entry_confirmed`
-          // template. Params: [name, eventTitle, dateNice, tierLabel, link]
-          _HOD_sendWhatsAppTemplate(cleanPhone, 'guestlist_entry_confirmed', [
-            sanitize(name||'Guest'),
-            ev3?ev3.title:'Tonight at H.O.D',
-            ev3?(typeof fmtDate==='function'?fmtDate(ev3.date):ev3.date):'Tonight',
-            (type==='couple'?'COUPLE':type==='ladies'?'LADIES':'STAG'),
-            'https://hodclub.in/?wallet='+glRef
-          ]);
+          // 🚫 2026-07-06 (Khushi) — NO WhatsApp for guest-list signups
+          // (entry-log-only policy; she tested a live GL booking and still
+          // got the message). The `guestlist_entry_confirmed` template send
+          // that lived here is REMOVED — email (QR-free, no_wallet:true)
+          // is the only confirmation. Paid/table/entry WhatsApp unchanged.
         })
-        .catch(function(e){console.warn('GL Firebase sync failed:',e);});
-    }
+        .catch(function(e){if(callback)callback(false,e&&e.status===409?'already':'failed');});
   }
 
-  if(firestore){
-    firestore.collection('guestlist')
-      .where('eventId','==',evId)
-      .where('phone','==',cleanPhone)
-      .get()
-      .then(function(snap){
-        if(snap&&!snap.empty){if(callback)callback(false,'already');return;}
-        doSaveGL();
-      })
-      .catch(function(){doSaveGL();});
-  } else {
-    doSaveGL();
-  }
+  doSaveGL();
 }
 
 function loadGuestList(evId, callback){
@@ -3789,25 +4021,7 @@ function loadGuestList(evId, callback){
   var local=(d.guestlist||[]).filter(function(g){return g.eventId===evId;});
   callback(local);
 
-  // Then try Firebase for any entries from other devices
-  if(firestore){
-    firestore.collection('guestlist').where('eventId','==',evId).get()
-      .then(function(snap){
-        var fbList=[];snap.forEach(function(doc){fbList.push(Object.assign({id:doc.id},doc.data()));});
-        // Merge: Firebase is source of truth, then add any local-only entries
-        var merged=fbList.slice();
-        local.forEach(function(l){
-          var exists=merged.some(function(f){return f.id===l.id||f.phone===l.phone;});
-          if(!exists)merged.push(l);
-        });
-        // Always update localStorage and re-render with Firebase data
-        var d2=getDB();
-        var otherEvents=(d2.guestlist||[]).filter(function(g){return g.eventId!==evId;});
-        d2.guestlist=otherEvents.concat(merged);saveDB(d2);
-        callback(merged);
-      })
-      .catch(function(){/* Firebase failed, localStorage already returned */});
-  }
+  // Cross-device guest-list inventory is staff-only in the POS.
 }
 
 // 🔴 2026-05-21 (Khushi) — easy-to-read category-prefixed refs. 6 digits so
@@ -3840,6 +4054,10 @@ function saveBooking(paymentId){
   if(!ev&&S._cachedEvents){ev=S._cachedEvents.find(function(e){return e.id===S.modal;});}
   if(!ev)return'ERROR';
   var ref=mintHodRef(_hodCatFromBdata(bd));
+  // 🔒 2026-07-09 — generate walletSecret at booking time so the confirmation
+  // WhatsApp link stays valid after door activation (door activation copies
+  // this secret from the booking doc instead of generating a fresh one).
+  var walletSecret=(function(){try{var a=new Uint8Array(16);crypto.getRandomValues(a);return Array.from(a,function(b){return b.toString(16).padStart(2,'0');}).join('');}catch(e){return Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);}})();
 
   var entryTotal=0;
   var tableTotal=bd.tablePrice||0;
@@ -3889,6 +4107,7 @@ function saveBooking(paymentId){
   var booking={
     id:(paymentId&&paymentId.indexOf('pay_')===0)?paymentId:uid(),ref:ref,eventId:ev.id,eventTitle:ev.title,
     name:sanitize(bd.name),email:sanitize(bd.email),phone:sanitize(bd.phone),
+    phoneCC:sanitize(bd.phoneCC||'+91'),phoneDisplay:sanitize(((bd.phoneCC||'+91')+' '+(bd.phone||'')).trim()),
     qty:bd.qty,entryType:bd.entryType||'',tableType:bd.tableType||'',
     pricePerTicket:bd.entryPrice||0,tablePrice:tableTotal,
     addons:addonsList,addonsAmount:addonsAmt,
@@ -3901,9 +4120,10 @@ function saveBooking(paymentId){
     paymentId:paymentId,
     paymentVerified:paymentId&&paymentId.startsWith('pay_'),
     suspicious:isSuspicious===true?true:false,
-    suspiciousReason:isSuspicious===true?suspiciousReason:''
+    suspiciousReason:isSuspicious===true?suspiciousReason:'',
+    walletSecret:walletSecret
   };
-  saveBookingToFirebase(booking, null);
+  S._bookingCreatePromise=saveBookingToFirebase(booking, null);
   // 🆕 2026-05-27 v3.42 (Khushi) — TABLE BOOKING auto-create + pre-credit wallet.
   // Before: customer paid ₹5,000 / ₹15,000 for a table on the booking widget,
   // but the covers doc was never created — so when they opened the wallet QR,
@@ -3929,22 +4149,33 @@ function saveBooking(paymentId){
   // visible in DoorMode → TABLES tab — just without a pre-loaded wallet.
   var _tablePaid = !!(paymentId && String(paymentId).indexOf('pay_') === 0);
   if(firestore && _tablePaid && booking.tableType && (booking.tableType==='table4' || booking.tableType==='vip')){
-    try{
-      firestore.collection('covers').doc(ref).set({
-        ref:ref, bookingId:ref,
-        name:booking.name, phone:booking.phone, email:booking.email||'',
-        coverBalance: tableTotal, coverActivated: tableTotal, coverUsed:0,
-        transactions: [{ type:'table_prepay', amount: tableTotal, paymentId: paymentId||'', at: new Date().toISOString() }],
-        eventTitle: ev.title||'', eventId: ev.id||'',
-        partySize: (booking.tableType==='vip' ? 6 : 4),
-        date: ev.date||'', arrivalTime: (ev.time||''),
-        floorLabel: 'GROUND FLOOR',
-        tableTier: booking.tableType,
-        isTableBooking:true, tablePrePaid:true,
-        paymentStatus:'paid',
-        createdAt: new Date().toISOString()
-      },{merge:true}).catch(function(err){ try{ console.warn('[v3.42] table covers pre-credit failed', err && err.message); }catch(_){} });
-    }catch(_e){ try{ console.warn('[v3.42] table covers write threw', _e); }catch(_){} }
+    var _hodCoverDoc = {
+      ref:ref, bookingId:ref,
+      name:booking.name, phone:booking.phone, email:booking.email||'',
+      coverBalance: tableTotal, coverActivated: tableTotal, coverUsed:0,
+      transactions: [{ type:'table_prepay', amount: tableTotal, paymentId: paymentId||'', at: new Date().toISOString() }],
+      eventTitle: ev.title||'', eventId: ev.id||'',
+      partySize: (booking.tableType==='vip' ? 6 : 4),
+      date: ev.date||'', arrivalTime: (ev.time||''),
+      floorLabel: 'GROUND FLOOR',
+      tableTier: booking.tableType,
+      isTableBooking:true, tablePrePaid:true,
+      paymentStatus:'paid',
+      createdAt: new Date().toISOString()
+    };
+    // 🆕 v3.297 (Phase 4) — move the coverBalance write SERVER-SIDE. The server
+    // fetches the Razorpay charge and clamps the wallet to the REAL captured
+    // amount (the redeemable balance is the TABLE price only — coverAmount).
+    // Fail closed: a verification outage never falls back to a browser balance write.
+    hodVerifyBookingCover({
+      paymentId: paymentId, coverRef: ref, coverAmount: tableTotal, kind:'table_prepay',
+      name:booking.name, phone:booking.phone, email:booking.email||'',
+      eventTitle: ev.title||'', eventId: ev.id||'',
+      partySize: (booking.tableType==='vip' ? 6 : 4),
+      date: ev.date||'', arrivalTime: (ev.time||''),
+      floorLabel: 'GROUND FLOOR', tableTier: booking.tableType
+    }).then(function(){ /* wallet created + verified server-side */ })
+      .catch(function(){ showToast('Payment received. Wallet activation is pending verification; show your payment reference at the entrance.','err',8000); });
   }
   // 🆕 2026-05-27 v3.44 (Khushi LIVE-NIGHT) — TABLE BOOKING also writes a
   // tableReservations doc so it appears in DoorMode → TABLES tab. Before
@@ -3958,26 +4189,8 @@ function saveBooking(paymentId){
   // exists (bookings + covers) and is findable via the global search; door
   // staff can manually-create a tableReservations doc via the existing
   // walk-in flow. Zero regression for non-table bookings.
-  if(firestore && booking.tableType && (booking.tableType==='table4' || booking.tableType==='vip')){
-    try{
-      firestore.collection('tableReservations').doc(ref).set({
-        tableId:'', floor:'ground', floorLabel:'GROUND FLOOR',
-        date: ev.date||'',
-        customerName: booking.name, phone: (booking.phone||'').toString().replace(/\D/g,'').slice(-10),
-        email: booking.email||'',
-        partySize: (booking.tableType==='vip' ? 6 : 4),
-        arrivalTime: (ev.time||''),
-        status:'confirmed', bookedAt: new Date().toISOString(),
-        bookingRef: ref, isVip: (booking.tableType==='vip'),
-        eventId: ev.id||'', eventTitle: ev.title||'',
-        source:'inhouse', tableTier: booking.tableType,
-        hasLinkedCover: _tablePaid, linkedCoverRef: _tablePaid ? ref : '',
-        paymentStatus: _tablePaid ? 'paid' : 'pending',
-        amountDue: _tablePaid ? 0 : tableTotal,
-        tabRounds:[], tabTotal:0
-      },{merge:true}).catch(function(err){ try{ console.warn('[v3.44] tableReservations write failed', err && err.message); }catch(_){} });
-    }catch(_e){ try{ console.warn('[v3.44] tableReservations write threw', _e); }catch(_){} }
-  }
+  // The createPublicBooking transaction creates the linked unassigned
+  // tableReservations row for HODTAB bookings. No browser fallback is allowed.
   // 🔴 2026-05-21 (Khushi LIVE-BUG REVERT) — entry-only passes must NOT auto-
   // unlock the menu/wallet UI when the customer opens the wallet link before
   // door check-in. Removed the previous 2026-05-16 block that pre-minted a ₹0
@@ -4026,7 +4239,7 @@ function saveBooking(paymentId){
     var _name = sanitize(bd.name||'Guest');
     var _evt = ev.title;
     var _date = fmtDate(ev.date);
-    var _link = 'https://hodclub.in/?wallet='+ref;
+    var _link = 'https://hodclub.in/?wallet='+ref+'&s='+encodeURIComponent(walletSecret);
     var _qty = String(bd.qty||1);
     var _psmFB = {stag:ev.stagPrice||999,couple:ev.couplePrice||1499,female:0,group:ev.groupPerHeadPrice||500,entryonly:ev.entryOnlyPrice||599};
     var _rawT = (bd.qty||1)*(_psmFB[_cat]||0) + (bd.tablePrice||0);
@@ -4053,13 +4266,11 @@ function saveBooking(paymentId){
       _tplName = 'table_confirmed';
       _tplParams = [_name, _date, _tblArrival, _tblLabel, _tblFloor, _tblPax, _link];
     } else if (_isGuestlist) {
-      // Guestlist is ALWAYS free → single `guestlist_entry_confirmed` template, no paid/unpaid split.
-      // Params: [name, eventTitle, dateNice, tierLabel, link]
-      var _glTier = _cat==='guestlist_couple' ? 'COUPLE'
-                   : (_cat==='guestlist_female'||_cat==='guestlist_ladies') ? 'LADIES'
-                   : 'STAG';
-      _tplName = 'guestlist_entry_confirmed';
-      _tplParams = [_name, _evt, _date, _glTier, _link];
+      // 🚫 2026-07-06 (Khushi) — NO WhatsApp for guest-list bookings
+      // (entry-log-only policy). The `guestlist_entry_confirmed` send is
+      // REMOVED — _tplName stays null so the guarded send below is skipped.
+      // Email (QR-free) remains the only confirmation.
+      _tplName = null;
     } else if (_cat === 'group') {
       _tplName = 'group_confirmed' + _suffix;
       _tplParams = [_name, _evt, _date, _qty, _amt, _link];
@@ -4072,8 +4283,8 @@ function saveBooking(paymentId){
       _tplName = 'ticket_confirmed' + _suffix;
       _tplParams = [_name, _evt, _date, _tierLabel + ' × ' + _qty, _amt, _link];
     }
-    _HOD_sendWhatsAppTemplate(bd.phone, _tplName, _tplParams);
-  } catch (_waErr) { console.warn('[HOD] WA template send failed', _waErr); }
+    if (_tplName) _HOD_sendWhatsAppTemplate(ref, walletSecret);
+  } catch (_waErr) { console.warn('Booking WhatsApp not sent'); }
   // ── Fire social proof toast to all connected users
   showSocialProofToast(booking, ev.title);
   return ref;
@@ -4093,33 +4304,51 @@ function renderSuccess(ev){
   var icon=el('div','suc-icon');icon.textContent='🎉';
   var title=el('h2','suc-title');title.textContent='Booking Confirmed!';
   var sub=el('p','suc-sub');
-  var etSuc=({'stag':'Stag Entry','couple':'Couple Entry','female':'Ladies Entry (FREE)','group':'Group Entry ('+(bd.qty||1)+' People)','entryonly':'Door Entry (NOT redeemable)','guestlist_couple':'Guest List · Couple (FREE)','table4':'Table for 4','vip':'VVIP Table for 6'}[bd.entryType||bd.tableType||'stag'])||'Booking';
+  var etSuc=({'stag':'Stag Entry','couple':'Couple Entry','female':'Ladies Entry (FREE)','group':'Group Entry ('+(bd.qty||1)+' People)','entryonly':'Door Entry (NOT redeemable)','guestlist_couple':'Guest List (FREE)','table4':'Table for 4','vip':'VVIP Table for 6'}[bd.entryType||bd.tableType||'stag'])||'Booking';
   // Check if pay-at-venue (flag set during cash booking flow)
   var _isCashPending=S._isCashBooking===true;
   S._isCashBooking=false; // reset flag
-  sub.textContent=_isCashPending
+  // 🆕 2026-07-05 (Khushi) — GUESTLIST = confirmation WITHOUT a scanner QR.
+  // Guest-list entries are just logged at the door (no wallet, no scan) —
+  // the guest gives their name & number at the entrance instead.
+  var _isGLSuc=(bd.bookMode==='guestlist')||((bd.entryType||'').indexOf('guestlist')===0);
+  sub.textContent=_isGLSuc
+    ?'You\'re on the guest list! Just give your name & number at the door — no QR needed.'
+    :_isCashPending
     ?'Your spot is reserved! Please pay ₹'+total.toLocaleString('en-IN')+' at the venue. Show your reference at the entrance.'
     :'You\'re in! Check your email for confirmation. Show your reference at the entrance.';
   var tkt=el('div','tkt-card');
   var _payLabel=total===0?'FREE ✓':_isCashPending?'💵 Pay at Venue — ₹'+total.toLocaleString('en-IN'):'₹'+total.toLocaleString('en-IN');
   var _payColor=_isCashPending?'#F59E0B':'#FF90E8';
-  [[' Reference','#'+ref,'#FF90E8'],[' Event',sanitize(ev.title)],[' Guest',sanitize(bd.name)],[' Entry',etSuc||'Entry'],[' Date',fmtDate(ev.date)],[' Time',ev.time],[' Venue',sanitize(ev.venue)],[' Tickets',bd.qty+' person(s)'],[_isCashPending?' Amount Due':' Paid',_payLabel,_payColor]].forEach(function(r){
+   [[' Reference','#'+ref,'#FF90E8'],[' Event',sanitize(ev.title)],[' Guest',sanitize(bd.name)],[' Entry',etSuc||'Entry'],[' Date',fmtDate(ev.date)],[' Time',ev.time],[' Venue',sanitize(ev.venue)],[_isGLSuc?' People':' Tickets',bd.qty+' person(s)'],[_isCashPending?' Amount Due':' Paid',_payLabel,_payColor]].forEach(function(r){
     var row=el('div','tkt-row');
     row.innerHTML='<span class="tkt-k">'+r[0]+'</span><span class="tkt-v"'+(r[2]?' style="color:'+r[2]+'"':'')+'>'+(r[1]||'')+'</span>';
     tkt.appendChild(row);
   });
-  // ── LOCAL QR CODE (no external API)
+  // ── LOCAL QR CODE (no external API). 🆕 2026-07-05 — GUESTLIST gets NO QR:
+  // just the reference + "give your name" note (entry is logged by name at the
+  // door; there is nothing to scan).
   var qrWrap2=document.createElement('div');
   qrWrap2.style.cssText='text-align:center;margin:16px 0;padding:16px;background:#fff;border:2px solid #000;border-radius:8px;';
-  qrWrap2.innerHTML='<div style="font-size:10px;font-weight:700;letter-spacing:1.5px;color:#3D3D3D;text-transform:uppercase;margin-bottom:12px;">SHOW THIS AT THE DOOR</div>';
-  var qrDiv=document.createElement('div');qrDiv.id='success-qr';qrDiv.style.cssText='display:inline-block;padding:10px;background:#fff;border-radius:8px;margin-bottom:10px;';
-  qrWrap2.appendChild(qrDiv);
-  var refLabel=document.createElement('div');refLabel.innerHTML='<div style="font-family:monospace;font-size:18px;font-weight:900;color:#000;letter-spacing:3px;margin-bottom:4px;">#'+ref+'</div><div style="font-size:10px;color:#3D3D3D;">Scan QR or show booking reference at entrance</div>';
+  qrWrap2.innerHTML='<div style="font-size:10px;font-weight:700;letter-spacing:1.5px;color:#3D3D3D;text-transform:uppercase;margin-bottom:12px;">'+(_isGLSuc?'📋 YOU\'RE ON THE GUEST LIST':'SHOW THIS AT THE DOOR')+'</div>';
+  if(!_isGLSuc){
+    var qrDiv=document.createElement('div');qrDiv.id='success-qr';qrDiv.style.cssText='display:inline-block;padding:10px;background:#fff;border-radius:8px;margin-bottom:10px;';
+    qrWrap2.appendChild(qrDiv);
+  }
+  var refLabel=document.createElement('div');refLabel.innerHTML='<div style="font-family:monospace;font-size:18px;font-weight:900;color:#000;letter-spacing:3px;margin-bottom:4px;">#'+ref+'</div><div style="font-size:10px;color:#3D3D3D;">'+(_isGLSuc?'No QR needed — give your name & number at the entrance':'Scan QR or show booking reference at entrance')+'</div>';
   qrWrap2.appendChild(refLabel);
   // ── Generate QR after DOM insertion
   setTimeout(function(){
+    if(_isGLSuc)return; // guestlist: no QR rendered
     var qrEl=document.getElementById('success-qr');
-    if(qrEl&&typeof QRCode!=='undefined'){
+    // 🆕 2026-06-28 (Khushi) — guard against a DOUBLED QR. The home view can
+    // re-render this success card more than once (manual get() + live listener
+    // race), and this block had no guard, so a second pass stacked a 2nd QR on
+    // top of the first ("looks like 2 scanners merged"). data-qr + innerHTML
+    // reset make the render idempotent (mirrors generateLocalQR's own guard).
+    if(qrEl&&typeof QRCode!=='undefined'&&!qrEl.hasAttribute('data-qr')){
+      qrEl.setAttribute('data-qr','1');
+      qrEl.innerHTML='';
       new QRCode(qrEl,{text:'https://hodclub.in?verify='+ref,width:150,height:150,colorDark:'#000',colorLight:'#fff',correctLevel:QRCode.CorrectLevel.H});
     }
   },200);
@@ -4293,6 +4522,15 @@ function renderMyBookings(){
   var wrap=document.createElement('div');
   wrap.style.cssText='padding:0;';
 
+  // 🆕 2026-06-13 v3.283 — explicit back button on My Bookings (Khushi). The tab bar
+  // sits at the top of the page, so once a guest scrolls down into their results there
+  // is no obvious way back to events. This ← Back returns to the Upcoming Events tab.
+  var backBtn=el('button','btn-ghost');
+  backBtn.textContent='← Back';
+  backBtn.style.marginBottom='18px';
+  backBtn.onclick=function(){try{window._hodLastBkPhone=null;}catch(_e){}set({view:'home',_homeTab:'events'});return false;};
+  wrap.appendChild(backBtn);
+
   var body2=document.createElement('div');
   body2.style.cssText='padding:4px 0;max-width:480px;margin:0 auto;';
 
@@ -4302,152 +4540,494 @@ function renderMyBookings(){
   var inputLabel=document.createElement('div');
   inputLabel.style.cssText='font-size:11px;font-weight:700;letter-spacing:1.5px;color:#3D3D3D;text-transform:uppercase;margin-bottom:8px;';
   inputLabel.textContent='Enter your phone number to see your bookings';
+  // 🆕 2026-06-27 v3.393 — custom (Gumroad) country-code dropdown, NOT a native
+  // <select>. The lookup itself only ever uses the LAST 10 digits typed, so the
+  // code is for guest comfort/clarity; +91 is the default. Built as a button +
+  // absolutely-positioned popover so it matches the brand (black border, pink
+  // highlight) instead of the OS picker.
+  var CC_LIST=[['🇮🇳','+91'],['🇺🇸','+1'],['🇬🇧','+44'],['🇦🇪','+971'],['🇸🇬','+65'],['🇦🇺','+61'],['🇩🇪','+49'],['🇫🇷','+33']];
+  var ccCode='+91';
+  var inputRow=document.createElement('div');
+  inputRow.style.cssText='display:flex;gap:8px;align-items:stretch;';
+  var ccWrap=document.createElement('div');ccWrap.style.cssText='position:relative;flex-shrink:0;';
+  var ccBtn=document.createElement('button');ccBtn.type='button';
+  ccBtn.style.cssText='height:100%;min-height:50px;padding:0 12px;background:#fff;border:2px solid #000;border-radius:8px;color:#000;font-family:var(--ff);font-size:15px;font-weight:800;cursor:pointer;display:flex;align-items:center;gap:6px;white-space:nowrap;';
+  function _ccLabel(){var f='🇮🇳';for(var i=0;i<CC_LIST.length;i++){if(CC_LIST[i][1]===ccCode){f=CC_LIST[i][0];break;}}return f+' '+ccCode+' ▾';}
+  ccBtn.textContent=_ccLabel();
+  var ccMenu=document.createElement('div');
+  ccMenu.style.cssText='display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:50;background:#fff;border:2px solid #000;border-radius:8px;box-shadow:4px 4px 0 rgba(0,0,0,.85);overflow:hidden;min-width:128px;max-height:240px;overflow-y:auto;';
+  CC_LIST.forEach(function(cc){
+    var row=document.createElement('div');
+    row.style.cssText='padding:11px 14px;font-family:var(--ff);font-size:14px;font-weight:700;color:#000;cursor:pointer;display:flex;gap:8px;align-items:center;border-bottom:1px solid rgba(0,0,0,.08);';
+    row.textContent=cc[0]+'  '+cc[1];
+    row.onmouseenter=function(){row.style.background='#FF90E8';};
+    row.onmouseleave=function(){row.style.background='#fff';};
+    row.onclick=function(e){e.stopPropagation();ccCode=cc[1];ccBtn.textContent=_ccLabel();ccMenu.style.display='none';};
+    ccMenu.appendChild(row);
+  });
+  // Outside-click close — attached ONLY while the menu is open and removed on
+  // close, so repeated renderMyBookings re-renders (e.g. wallet.js lazy-load
+  // firing render()) never accumulate stale document listeners.
+  function _ccOutside(ev){try{if(!ccWrap.contains(ev.target)){ccMenu.style.display='none';document.removeEventListener('click',_ccOutside);}}catch(_e){}}
+  ccBtn.onclick=function(e){
+    e.stopPropagation();
+    var open=ccMenu.style.display!=='none';
+    if(open){ccMenu.style.display='none';document.removeEventListener('click',_ccOutside);}
+    else{ccMenu.style.display='block';setTimeout(function(){document.addEventListener('click',_ccOutside);},0);}
+  };
+  ccWrap.appendChild(ccBtn);ccWrap.appendChild(ccMenu);
   var phoneInp=document.createElement('input');
-  phoneInp.type='tel';phoneInp.placeholder='+91 XXXXX XXXXX';
-  phoneInp.style.cssText='width:100%;padding:14px;background:#fff;border:2px solid #000;border-radius:8px;color:#000;font-family:var(--ff);font-size:15px;outline:none;';
+  phoneInp.type='tel';phoneInp.inputMode='numeric';phoneInp.placeholder='XXXXX XXXXX';
+  phoneInp.style.cssText='flex:1;min-width:0;padding:14px;background:#fff;border:2px solid #000;border-radius:8px;color:#000;font-family:var(--ff);font-size:15px;outline:none;';
+  inputRow.appendChild(ccWrap);inputRow.appendChild(phoneInp);
   var lookupBtn=document.createElement('button');
   lookupBtn.style.cssText='width:100%;margin-top:10px;padding:13px;border-radius:8px;background:#FF90E8;border:2px solid #000;color:#000;font-size:14px;font-weight:800;cursor:pointer;font-family:var(--ff);';
   lookupBtn.textContent='Find My Bookings →';
   var resultsDiv=document.createElement('div');resultsDiv.id='my-bk-results';resultsDiv.style.marginTop='20px';
+  // 🔒 2026-07-13 (VAPT #2 full close) — WhatsApp OTP panel. Shown when a lookup
+  // is attempted without a warm cache or a live verified code. The code itself is
+  // verified SERVER-side; this panel only collects it. window._hodBkOtp holds the
+  // last verified {phone10, code, ts} so re-renders / cache-expiry re-lookups
+  // within the code's 10-min life don't re-challenge the guest.
+  var otpWrap=document.createElement('div');
+  otpWrap.style.cssText='display:none;margin-top:14px;padding:16px;background:#fff;border:2px solid #000;border-radius:8px;box-shadow:4px 4px 0 rgba(0,0,0,.85);';
+  var otpTitle=document.createElement('div');
+  otpTitle.style.cssText='font-size:13px;font-weight:800;color:#000;margin-bottom:4px;';
+  otpTitle.textContent='🔒 Verify it\u2019s you';
+  var otpSub=document.createElement('div');
+  otpSub.style.cssText='font-size:12px;color:#3D3D3D;margin-bottom:10px;';
+  var otpInp=document.createElement('input');
+  otpInp.type='tel';otpInp.inputMode='numeric';otpInp.maxLength=6;otpInp.placeholder='······';
+  otpInp.style.cssText='width:100%;box-sizing:border-box;padding:13px;background:#fff;border:2px solid #000;border-radius:8px;color:#000;font-family:var(--ff);font-size:18px;font-weight:800;letter-spacing:6px;text-align:center;outline:none;';
+  var otpErr=document.createElement('div');
+  otpErr.style.cssText='display:none;font-size:12px;font-weight:700;color:#C00;margin-top:8px;';
+  var otpBtn=document.createElement('button');
+  otpBtn.style.cssText='width:100%;margin-top:10px;padding:13px;border-radius:8px;background:#FF90E8;border:2px solid #000;color:#000;font-size:14px;font-weight:800;cursor:pointer;font-family:var(--ff);';
+  otpBtn.textContent='Verify & Show Bookings \u2192';
+  var otpResend=document.createElement('button');
+  otpResend.type='button';
+  otpResend.style.cssText='display:block;margin:10px auto 0;background:none;border:none;color:#3D3D3D;font-size:12px;font-weight:700;text-decoration:underline;cursor:pointer;font-family:var(--ff);';
+  otpResend.textContent='Resend code';
+  otpWrap.appendChild(otpTitle);otpWrap.appendChild(otpSub);otpWrap.appendChild(otpInp);otpWrap.appendChild(otpErr);otpWrap.appendChild(otpBtn);otpWrap.appendChild(otpResend);
+  var _otpPhone10='';
+  function _otpShowErr(m){if(m){otpErr.textContent=m;otpErr.style.display='block';}else{otpErr.style.display='none';}}
+  function _otpMask(p){return '+91 '+p.slice(0,5)+' '+p.slice(5);}
+  function _requestBkOtp(phone10,reshowMsg){
+    _otpPhone10=phone10;
+    lookupBtn.textContent='Find My Bookings \u2192';lookupBtn.disabled=false;
+    resultsDiv.innerHTML='';
+    otpWrap.style.display='block';
+    otpInp.value='';
+    if(reshowMsg){
+      // wrong/expired code — reopen the panel WITHOUT sending a fresh WhatsApp
+      otpSub.textContent='Enter the latest code we sent to '+_otpMask(phone10)+', or tap Resend.';
+      _otpShowErr(reshowMsg);
+      try{otpInp.focus();}catch(_e){}
+      return;
+    }
+    _otpShowErr('');
+    otpSub.textContent='Sending your code on WhatsApp\u2026';
+    fetch(MYBOOKINGS_OTP_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:phone10})})
+      .then(function(r){return r.json().then(function(j){return {s:r.status,j:j};}).catch(function(){return {s:r.status,j:null};});})
+      .then(function(x){
+        if(x.j&&x.j.ok){
+          otpSub.textContent='We\u2019ve WhatsApped a 6-digit code to '+_otpMask(phone10)+'. It\u2019s valid for 10 minutes.';
+          try{otpInp.focus();}catch(_e){}
+          return;
+        }
+        if(x.s===429){otpSub.textContent='';_otpShowErr('Too many attempts from this device. Please try again in a little while.');return;}
+        otpSub.textContent='';
+        _otpShowErr('Couldn\u2019t send the code. Make sure '+_otpMask(phone10)+' is on WhatsApp \u2014 or reach us on WhatsApp/Instagram.');
+      })
+      .catch(function(){otpSub.textContent='';_otpShowErr('Couldn\u2019t send the code \u2014 check your connection and tap Resend.');});
+  }
+  otpBtn.onclick=function(){
+    var c=(otpInp.value||'').replace(/\D/g,'');
+    if(c.length!==6){_otpShowErr('Enter the 6-digit code from WhatsApp.');return;}
+    _otpShowErr('');
+    try{window._hodBkOtp={phone10:_otpPhone10,code:c,ts:Date.now()};}catch(_e){}
+    if(phoneInp.value.replace(/\D/g,'').slice(-10)!==_otpPhone10){phoneInp.value=_otpPhone10;}
+    lookupBtn.onclick();
+  };
+  otpResend.onclick=function(){if(_otpPhone10)_requestBkOtp(_otpPhone10);};
+  // 🆕 2026-06-27 v3.393 — client-side mirror of the Cloud Function's `combined`
+  // normalization, used ONLY when the deployed function doesn't return `combined`
+  // (it predates that field). Inputs are already server-filtered to this phone, so
+  // there is no privacy concern and no extra Firestore read. Event titles fall back
+  // to the doc's own title (no events batch fetch — keeps reads at zero).
+  function _buildCombined(bookings,tables,guestlist){
+    function _ms(b){var t=Date.parse(b.bookedAt||b.createdAt||b.joinedAt||'');if(isNaN(t))t=Date.parse((b.date||'').slice(0,10));return isNaN(t)?0:t;}
+    var nb=(bookings||[]).map(function(b){return{
+      ref:b.bookingRef||b.ref||b.id,name:b.name||b.customerName||'',phone:b.phone||'',email:b.email||'',
+      date:b.date||'',time:b.time||'',eventTitle:b.title||b.eventTitle||'HOD Event',entryType:b.entryType||'ticket',
+      total:b.total||b.amount||0,checkedIn:!!(b.checkedIn||b.usedAt),paymentId:b.paymentId||'',walletSecret:b.walletSecret||'',bookedAt:b.bookedAt||b.createdAt||''};});
+    var nt=(tables||[]).map(function(t){return{
+      ref:t.bookingRef||t.ref||t.id,name:t.customerName||t.name||'',phone:t.phone||t.customerPhone||'',email:t.email||'',
+      date:t.date||'',time:t.arrivalTime||'',eventTitle:'🪑 '+(t.tableId||'')+(t.floorLabel?' · '+t.floorLabel:''),entryType:'table',
+      total:0,checkedIn:!!t.actualArrivalTime,paymentId:t.paymentId||'',walletSecret:t.walletSecret||'',bookedAt:t.bookedAt||t.createdAt||''};});
+    var ng=(guestlist||[]).map(function(g){return{
+      ref:g.ref||g.id,name:g.name||'',phone:g.phone||'',email:g.email||'',
+      date:g.date||'',time:g.time||'',eventTitle:'📋 Guest List — '+(g.eventTitle||g.title||'HOD Event'),entryType:g.type||'guest',
+      total:0,checkedIn:!!g.checkedIn,paymentId:'',bookedAt:g.joinedAt||''};});
+    return nb.concat(nt).concat(ng).sort(function(a,b){return _ms(b)-_ms(a);});
+  }
   lookupBtn.onclick=function(){
     var phone=phoneInp.value.replace(/\D/g,'');
     if(phone.length<10){alert('Please enter a valid 10-digit phone number.');return;}
     var phone10=phone.slice(-10);
+    // 🆕 2026-06-12 v3.272 — remember the looked-up number so the results survive a
+    // page re-render. My Bookings cards lazy-load wallet.js (renderCustomerWallet),
+    // which fires a full render() once loaded → renderMyBookings rebuilds the page
+    // with a FRESH empty resultsDiv, wiping the just-painted results ("showed for a
+    // moment then disappeared"). renderMyBookings now auto-replays this lookup (from
+    // the 5-min cache → ZERO extra reads) so the results re-appear after any re-render.
+    try{window._hodLastBkPhone=phoneInp.value;}catch(_e){}
+    // 🔒 2026-07-13 (VAPT #2 full close) — OTP gate. Without a warm 5-min cache
+    // for this number OR a live verified code (<9 min old, matching phone), we
+    // first WhatsApp a code and collect it — the server refuses code-less lookups.
+    var _cachedPre=window['_hodLookup_'+phone10];
+    var _cacheWarm=!!(_cachedPre&&(Date.now()-_cachedPre.ts)<300000);
+    var _otp=window._hodBkOtp;
+    var _otpLive=!!(_otp&&_otp.phone10===phone10&&(Date.now()-_otp.ts)<9*60000);
+    if(!_cacheWarm&&!_otpLive){_requestBkOtp(phone10);return;}
     lookupBtn.textContent='Searching...';lookupBtn.disabled=true;
     // Search bookings, table reservations, AND guest list
     // 🔴 2026-05-24 COST FIX: tableReservations + guestlist were unbounded.
     // tableReservations has 'date' (YYYY-MM-DD) → filter last 90d + upcoming.
     // guestlist has no date field → use orderBy joinedAt desc + limit 300.
-    var _cutoff90 = (function(){ var d=new Date(); d.setDate(d.getDate()-90); return d.toISOString().slice(0,10); })();
-    var pBks=new Promise(function(res){loadBookingsFromFirebase(function(bks){res(bks||[]);});});
-    var pTbl=firestore?firestore.collection('tableReservations').where('date','>=',_cutoff90).get().then(function(snap){var arr=[];snap.forEach(function(d){arr.push(Object.assign({id:d.id},d.data()));});return arr;}).catch(function(){return [];}):Promise.resolve([]);
-    var pGL=firestore?firestore.collection('guestlist').orderBy('joinedAt','desc').limit(300).get().then(function(snap){var arr=[];snap.forEach(function(d){arr.push(Object.assign({id:d.id},d.data()));});return arr;}).catch(function(){return [];}):Promise.resolve([]);
-    Promise.all([pBks,pTbl,pGL]).then(function(results){
-      lookupBtn.textContent='Find My Bookings →';lookupBtn.disabled=false;
-      var myBks=(results[0]||[]).filter(function(b){return (b.phone||'').replace(/\D/g,'').endsWith(phone10);});
-      var myTbls=(results[1]||[]).filter(function(t){return (t.phone||'').replace(/\D/g,'').endsWith(phone10);}).map(function(t){
-        return {ref:t.bookingRef||t.id,name:t.customerName||'',phone:t.phone||'',email:t.email||'',date:t.date||'',time:t.arrivalTime||'',
-          eventTitle:'🪑 '+(t.tableId||'')+' · '+(t.floorLabel||''),entryType:'table',total:0,checkedIn:!!t.actualArrivalTime,
-          paymentId:t.paymentId||'',bookedAt:t.bookedAt||t.createdAt||''};
-      });
-      var myGL=(results[2]||[]).filter(function(g){return (g.phone||'').replace(/\D/g,'').endsWith(phone10);}).map(function(g){
-        var ev4=(S._cachedEvents||[]).find(function(e){return e.id===g.eventId;});
-        return {ref:g.ref||g.id,name:g.name||'',phone:g.phone||'',email:g.email||'',date:ev4?ev4.date:'',time:ev4?ev4.time:'',
-          eventTitle:'📋 Guest List — '+(ev4?ev4.title:'HOD Event'),entryType:g.type||'guest',total:0,checkedIn:g.checkedIn||false,
-          paymentId:'',bookedAt:g.joinedAt||''};
-      });
-      var mine=myBks.concat(myTbls).concat(myGL);
-      // 🔴 2026-05-21 (Khushi LIVE-BUG) — test phones had 360 historical bookings,
-      // recent ones drowning at the bottom. Fix:
-      //   1. Drop anything older than 60 days (Khushi's test phone + real users
-      //      both benefit — old scanned tickets are noise).
-      //   2. Normalize dates to comparable timestamps so the sort actually puts
-      //      newest first (was string-comparing mixed ISO-date + ISO-datetime).
-      var _cutoffMs=Date.now()-60*86400000;
-      function _ts(b){
-        var d=b.date||(b.bookedAt||'').split('T')[0]||'';
-        // Try date first (YYYY-MM-DD); fallback to bookedAt full timestamp.
-        var t=Date.parse(d);
-        if(isNaN(t)) t=Date.parse(b.bookedAt||'');
-        return isNaN(t)?0:t;
+    // 🆕 2026-06-12 v3.257 READ-COST: 5-min in-memory cache so repeated taps of
+    // "Find My Bookings" for the SAME phone don't refire the 3 queries each time
+    // (cleared on reload; a brand-new booking shows after 5min or a refresh).
+    // NOTE: the tableReservations scan stays 90-day-bounded but UNLIMITED on
+    // purpose — it's filtered by phone CLIENT-side, so a hard .limit() could
+    // drop a guest's own booking on a busy night (false "no bookings"). The
+    // cache, not a row cap, is the safe saving here.
+    var _ck='_hodLookup_'+phone10;
+    var _cached=window[_ck];
+    var _fetch;
+    if(_cached && (Date.now()-_cached.ts)<300000){
+      _fetch=Promise.resolve(_cached.results);
+    }else{
+      // 🆕 2026-06-15 v3.295 (Phase 2 — server lookup) — was: the browser
+      // downloaded recent bookings (≤200) + ALL tableReservations in the last 90d
+      // + recent guestlist (≤300) and filtered client-side by phone. That cost
+      // hundreds of reads per tap AND shipped OTHER guests' name/phone/email to
+      // the device (filtered out only after arriving). Now we POST just the phone
+      // to myBookingsLookup, which runs indexed phoneNorm== queries server-side and
+      // returns ONLY this phone's docs in the SAME [bookings,tables,guestlist] shape
+      // — so all the mapping/sort/render below is unchanged.
+      //
+      // ON FAILURE: show an explicit retry/error state — never fall back to broad
+      // Firestore reads that ship other guests' data to the device.
+      //
+      // 🆕 2026-06-27 v3.393 — robustness: the Cloud Function can COLD-START (first
+      // call after idle takes several seconds). Previously there was no timeout and
+      // no retry, so a slow/transient call surfaced "Couldn't load bookings." even
+      // though the data was fine. We now (1) abort each attempt after 22s and (2)
+      // retry ONCE on failure before giving up. Still fail-open: never a broad read.
+      function _lookupOnce(){
+        var ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
+        var to=ctrl?setTimeout(function(){try{ctrl.abort();}catch(_e){}},22000):null;
+        var opt={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phone:phone10,code:(_otpLive&&_otp?_otp.code:'')})};
+        if(ctrl)opt.signal=ctrl.signal;
+        return fetch(MYBOOKINGS_LOOKUP_URL,opt)
+          .then(function(resp){if(to)clearTimeout(to);if(!resp.ok)throw new Error('lookup http '+resp.status);return resp.json();})
+          .catch(function(e){if(to)clearTimeout(to);throw e;});
       }
-      var mineAll=mine.slice();
-      mine=mine.filter(function(b){var t=_ts(b);return t===0||t>=_cutoffMs;});
-      mine.sort(function(a,b){return _ts(b)-_ts(a);}); // newest first
-      var _hiddenCount=mineAll.length-mine.length;
-      resultsDiv.innerHTML='';
-      if(!mine.length){
-        resultsDiv.innerHTML='<div style="text-align:center;padding:40px 20px;color:#3D3D3D;"><div style="font-size:36px;margin-bottom:12px">🎟️</div><div>No bookings found for this number.</div>'
-          +(_hiddenCount>0?'<div style="font-size:11px;color:#3D3D3D;margin-top:8px;">('+_hiddenCount+' older bookings hidden)</div>':'')
-          +'</div>';
+      var _authFail=false,_rateFail=false;
+      _fetch=_lookupOnce()
+        .catch(function(e1){
+          // 401 (bad/expired code) and 429 (rate limit) are DEFINITIVE — retrying
+          // would just burn another code attempt / throttle slot.
+          if(/lookup http (401|429)/.test(String(e1&&e1.message)))throw e1;
+          console.warn('[My Bookings] lookup attempt 1 failed:',e1&&e1.message);return _lookupOnce();})
+        .then(function(j){
+          if(!j||j.ok!==true)throw new Error('lookup bad payload');
+          // 🆕 v3.352 — server returns a pre-normalized + sorted `combined` array.
+          // 🆕 v3.393 — the CURRENTLY-DEPLOYED function predates `combined` and only
+          // returns {bookings,tables,guestlist}; the old client HARD-REQUIRED
+          // `combined` and so always showed the error even on a successful load.
+          // The server already filters to THIS phone only (server-side phoneNorm==),
+          // so building `combined` here from those arrays is SAFE — no other guest's
+          // data is involved — and adds ZERO Firestore reads.
+          var combined=j.combined||_buildCombined(j.bookings||[],j.tables||[],j.guestlist||[]);
+          var r=[j.bookings||[],j.tables||[],j.guestlist||[],combined];
+          try{window[_ck]={ts:Date.now(),results:r};}catch(_e){}
+          return r;
+        })
+        .catch(function(_e){
+          var _m=String((_e&&_e.message)||'');
+          if(_m.indexOf('lookup http 401')>=0)_authFail=true;
+          if(_m.indexOf('lookup http 429')>=0)_rateFail=true;
+          console.warn('[My Bookings] server lookup failed:',_m);
+          return null; // signal error state to the render handler below
+        });
+    }
+    _fetch.then(function(results){
+      lookupBtn.textContent='Find My Bookings →';lookupBtn.disabled=false;
+      if(results!==null){otpWrap.style.display='none';} // verified — put the code panel away
+      if(results===null){
+        // 🔒 wrong/expired OTP — reopen the code panel (no fresh WhatsApp sent)
+        if(_authFail){
+          try{delete window._hodBkOtp;}catch(_e){}
+          _requestBkOtp(phone10,'That code didn\u2019t match or has expired \u2014 enter the latest code, or tap Resend.');
+          return;
+        }
+        if(_rateFail){
+          resultsDiv.innerHTML='<div style="text-align:center;padding:32px 16px;"><div style="font-size:28px;margin-bottom:10px">\u23F3</div><div style="font-weight:700;font-size:14px;color:#000;margin-bottom:8px;">Too many attempts \u2014 please try again in a little while.</div><div style="font-size:12px;color:#3D3D3D;">If you need help right now, reach us on WhatsApp or Instagram.</div></div>';
+          return;
+        }
+        // Server unreachable — show retry prompt. Never fall back to broad reads.
+        resultsDiv.innerHTML='<div style="text-align:center;padding:32px 16px;"><div style="font-size:28px;margin-bottom:10px">⚠️</div><div style="font-weight:700;font-size:14px;color:#000;margin-bottom:8px;">Couldn\'t load bookings. Please try again.</div><div style="font-size:12px;color:#3D3D3D;">If the problem continues, reach us on WhatsApp or Instagram.</div></div>';
+        try{delete window[_ck];}catch(_e){}
         return;
       }
-      var countDiv=document.createElement('div');
-      countDiv.style.cssText='font-size:12px;font-weight:800;color:#000;letter-spacing:1px;margin-bottom:14px;';
-      countDiv.textContent='Showing '+mine.length+' recent booking'+(mine.length>1?'s':'')
-        +(_hiddenCount>0?' · '+_hiddenCount+' older hidden':'');
-      resultsDiv.appendChild(countDiv);
-      mine.forEach(function(b){
+      // 🆕 v3.352 — shared card renderer used by both the new combined path and
+      // the legacy normalization path below. Appends to `resultsDiv` (closure).
+      function _renderCard(b){
         var card2=document.createElement('div');
         card2.style.cssText='background:#fff;border:2px solid #000;border-radius:8px;padding:20px;margin-bottom:16px;';
+        // 🆕 2026-07-05 (Khushi) — guest-list rows show NO scanner QR (entry is
+        // logged by name at the door). Detect by ref prefix OR entryType.
+        var _mbIsGL=/^(GL-|HODGL)/i.test(String(b.ref||''))||/^guestlist/i.test(String(b.entryType||''));
         var isCI=b.checkedIn===true;
-        // 🆕 2026-05-27 v3.83 (Khushi LIVE-NIGHT) — My Bookings card redesign:
-        // full guest info (name/phone/email) + bigger event title + readable
-        // ref + payment status badge + bigger fonts throughout. Scanner QR
-        // unchanged (v3.81 quiet-zone fix preserved).
-        var isPaid=!!(b.paymentId && String(b.paymentId).indexOf('pay_')===0);
-        var isCashPending=!!(b.paymentId && String(b.paymentId).indexOf('cash_')===0);
+        var isPaid=!!(b.paymentId&&String(b.paymentId).indexOf('pay_')===0);
+        var isCashPending=!!(b.paymentId&&String(b.paymentId).indexOf('cash_')===0);
         var payBadge=isPaid
-          ? '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(35,160,148,.1);border:2px solid #23A094;color:#23A094;letter-spacing:.5px;">✓ PAID</span>'
-          : isCashPending
-            ? '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(245,158,11,.12);border:2px solid #000;color:#F59E0B;letter-spacing:.5px;">⏳ PAY AT VENUE</span>'
-            : (b.total===0
-              ? '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:#FF90E8;border:2px solid #000;color:#000;letter-spacing:.5px;">FREE</span>'
-              : '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(0,0,0,.05);border:1px solid rgba(0,0,0,.15);color:rgba(255,255,255,.65);letter-spacing:.5px;">PENDING</span>');
+          ?'<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(35,160,148,.1);border:2px solid #23A094;color:#23A094;letter-spacing:.5px;">✓ PAID</span>'
+          :isCashPending
+            ?'<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(245,158,11,.12);border:2px solid #000;color:#F59E0B;letter-spacing:.5px;">⏳ PAY AT VENUE</span>'
+            :(b.total===0
+              ?'<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:#FF90E8;border:2px solid #000;color:#000;letter-spacing:.5px;">FREE</span>'
+              :'<span style="display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(0,0,0,.05);border:1px solid rgba(0,0,0,.15);color:#3D3D3D;letter-spacing:.5px;">PENDING</span>');
         var statusBadge=isCI
-          ? '<span style="font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(0,200,100,.12);border:1px solid rgba(0,200,100,.4);color:#00C864;letter-spacing:.5px;">✓ CHECKED IN</span>'
-          : '<span style="font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:#FF90E8;border:2px solid #000;color:#000;letter-spacing:.5px;">CONFIRMED</span>';
+          ?'<span style="font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:rgba(0,200,100,.12);border:1px solid rgba(0,200,100,.4);color:#00C864;letter-spacing:.5px;">✓ CHECKED IN</span>'
+          :'<span style="font-size:11px;font-weight:800;padding:4px 10px;border-radius:8px;background:#FF90E8;border:2px solid #000;color:#000;letter-spacing:.5px;">CONFIRMED</span>';
         var amtText=(b.total===0?'FREE':'₹'+((b.total||0).toLocaleString('en-IN')));
         card2.innerHTML=''
-          // Header: status + payment badges (right) — title row
           +'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px;flex-wrap:wrap;">'
           +'<div style="font-size:11px;font-weight:800;letter-spacing:1.5px;color:#3D3D3D;text-transform:uppercase;">Booking</div>'
           +'<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">'+statusBadge+payBadge+'</div>'
           +'</div>'
-          // Event title — big + bold
-          +'<div style="font-size:18px;font-weight:900;color:#000;margin-bottom:14px;line-height:1.25;">'+sanitize(b.eventTitle||'—')+'</div>'
-          // Guest info block (name/phone/email) — readable
-          +'<div style="background:rgba(0,0,0,.03);border:1px solid rgba(0,0,0,.06);border-radius:12px;padding:14px;margin-bottom:12px;">'
-          +'<div style="font-size:10px;font-weight:800;letter-spacing:1.5px;color:#3D3D3D;text-transform:uppercase;margin-bottom:8px;">Guest</div>'
-          +'<div style="font-size:15px;font-weight:700;color:#000;margin-bottom:6px;">'+sanitize(b.name||'—')+'</div>'
-          +(b.phone?'<div style="font-size:13px;color:rgba(255,255,255,.75);margin-bottom:'+(b.email?'4px':'0')+';">📱 '+sanitize(b.phone)+'</div>':'')
-          +(b.email?'<div style="font-size:13px;color:rgba(255,255,255,.75);word-break:break-all;">✉️ '+sanitize(b.email)+'</div>':'')
-          +'</div>'
-          // Booking facts grid: date, time, type, amount
+          +'<div style="font-size:18px;font-weight:900;color:#000;margin-bottom:6px;line-height:1.25;">'+sanitize(b.eventTitle||'—')+'</div>'
+          +'<div style="font-size:13px;font-weight:700;color:#000;margin-bottom:14px;">👤 '+sanitize(b.name||'—')+'</div>'
           +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px;">'
-          +'<div style="background:rgba(0,0,0,.03);border:1px solid rgba(0,0,0,.06);border-radius:8px;padding:10px 12px;">'
-          +'<div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Date</div>'
-          +'<div style="font-size:13px;font-weight:700;color:#000;">'+sanitize(b.date||'—')+'</div>'
+          +'<div style="background:rgba(0,0,0,.03);border:1px solid rgba(0,0,0,.06);border-radius:8px;padding:10px 12px;"><div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Date</div><div style="font-size:13px;font-weight:700;color:#000;">'+sanitize(b.date||'—')+'</div></div>'
+          +'<div style="background:rgba(0,0,0,.03);border:1px solid rgba(0,0,0,.06);border-radius:8px;padding:10px 12px;"><div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Time</div><div style="font-size:13px;font-weight:700;color:#000;">'+sanitize(b.time||'—')+'</div></div>'
+          +'<div style="background:rgba(0,0,0,.03);border:1px solid rgba(0,0,0,.06);border-radius:8px;padding:10px 12px;"><div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Type</div><div style="font-size:13px;font-weight:700;color:#000;">'+sanitize((b.entryType||'').toUpperCase()||'—')+'</div></div>'
+          +'<div style="background:rgba(255,144,232,.07);border:2px solid #000;border-radius:8px;padding:10px 12px;"><div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Amount</div><div style="font-size:14px;font-weight:900;color:#000;">'+amtText+'</div></div>'
           +'</div>'
-          +'<div style="background:rgba(0,0,0,.03);border:1px solid rgba(0,0,0,.06);border-radius:8px;padding:10px 12px;">'
-          +'<div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Time</div>'
-          +'<div style="font-size:13px;font-weight:700;color:#000;">'+sanitize(b.time||'—')+'</div>'
-          +'</div>'
-          +'<div style="background:rgba(0,0,0,.03);border:1px solid rgba(0,0,0,.06);border-radius:8px;padding:10px 12px;">'
-          +'<div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Type</div>'
-          +'<div style="font-size:13px;font-weight:700;color:#000;">'+sanitize((b.entryType||'').toUpperCase()||'—')+'</div>'
-          +'</div>'
-          +'<div style="background:rgba(255,144,232,.07);border:2px solid #000;border-radius:8px;padding:10px 12px;">'
-          +'<div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Amount</div>'
-          +'<div style="font-size:14px;font-weight:900;color:#000;">'+amtText+'</div>'
-          +'</div>'
-          +'</div>'
-          // Ticket reference (own row, monospace, readable)
           +'<div style="background:rgba(0,0,0,.03);border:1px solid rgba(0,0,0,.06);border-radius:8px;padding:10px 12px;margin-bottom:14px;">'
           +'<div style="font-size:10px;font-weight:800;letter-spacing:1.2px;color:#3D3D3D;text-transform:uppercase;margin-bottom:4px;">Ticket Reference</div>'
           +'<div style="font-family:monospace;font-size:14px;font-weight:800;color:#000;letter-spacing:1px;word-break:break-all;">'+sanitize(b.ref||'—')+'</div>'
           +'</div>'
-          // QR — fat white quiet zone, scannable from 30cm+ (v3.81)
-          +'<div style="text-align:center;padding-top:6px;">'
-          +'<div style="display:inline-block;padding:28px;background:#FFFFFF;border-radius:8px;margin-bottom:10px;line-height:0;">'
-          +'<div id="qr-'+sanitize(b.ref||'x')+'" style="width:200px;height:200px;"></div>'
-          +'</div>'
-          +'<div style="font-size:11px;font-weight:800;letter-spacing:1.5px;color:#3D3D3D;text-transform:uppercase;">Show at Entrance</div>'
-          +'</div>';
+          /* 🆕 2026-07-05 (Khushi) — guest-list bookings get NO scanner QR in
+             My Bookings: entry is logged by name at the door. Paid bookings
+             keep the QR unchanged. */
+          +(_mbIsGL
+            ?'<div style="text-align:center;padding:14px 12px;background:rgba(0,200,100,.06);border:2px solid #23A094;border-radius:8px;">'
+              +'<div style="font-size:13px;font-weight:800;color:#000;margin-bottom:4px;">📋 You\'re on the guest list</div>'
+              +'<div style="font-size:11px;color:#3D3D3D;">No QR needed — give your name & number at the entrance</div>'
+              +'</div>'
+            :'<div style="text-align:center;padding-top:6px;">'
+              +'<div style="display:inline-block;padding:28px;background:#FFFFFF;border-radius:8px;margin-bottom:10px;line-height:0;">'
+              +'<div id="qr-'+sanitize(b.ref||'x')+'" style="width:200px;height:200px;"></div>'
+              +'</div>'
+              +'<div style="font-size:11px;font-weight:800;letter-spacing:1.5px;color:#3D3D3D;text-transform:uppercase;">Show at Entrance</div>'
+              +'</div>');
         resultsDiv.appendChild(card2);
-        // ── LOCAL QR (no external API)
-        generateLocalQR('qr-'+sanitize(b.ref||'x'),'https://hodclub.in?verify='+b.ref);
-        // ── Cover wallet
-        var walletWrap=renderCustomerWallet(b.ref||'');
+        if(!_mbIsGL)generateLocalQR('qr-'+sanitize(b.ref||'x'),'https://hodclub.in?verify='+b.ref+(b.walletSecret?'&s='+encodeURIComponent(b.walletSecret):''));
+        var walletWrap=renderCustomerWallet(b.ref||'',b.walletSecret||'');
         card2.appendChild(walletWrap);
-      });
+      }
+
+      // Server must return `combined` (added in v3.352). If absent — either an
+      // old cached response or a partial server payload — treat as error: clear
+      // the cache and show the retry UI. This closes the path where stale broad-read
+      // cached data (from before server-side filtering was deployed) could reach
+      // the renderer and expose other guests' names/phones.
+      var _serverCombined=results[3]||null;
+      if(!_serverCombined){
+        resultsDiv.innerHTML='<div style="text-align:center;padding:32px 16px;"><div style="font-size:28px;margin-bottom:10px">⚠️</div><div style="font-weight:700;font-size:14px;color:#000;margin-bottom:8px;">Couldn\'t load bookings. Please try again.</div><div style="font-size:12px;color:#3D3D3D;">If the problem continues, reach us on WhatsApp or Instagram.</div></div>';
+        try{delete window[_ck];}catch(_e){}
+        return;
+      }
+      // Server pre-normalizes + sorts `combined`; 60-day cutoff is enforced
+      // server-side — client pass below is belt-and-braces only.
+      var _cutoffMs2=Date.now()-60*86400000;
+      function _ts2(b){var d=b.date||(b.bookedAt||'').split('T')[0]||'';var t=Date.parse(d);if(isNaN(t))t=Date.parse(b.bookedAt||'');return isNaN(t)?0:t;}
+      var mine=_serverCombined.filter(function(b){var t=_ts2(b);return t===0||t>=_cutoffMs2;});
+      function _bts2(b){var t=Date.parse(b.bookedAt||'');return isNaN(t)?_ts2(b):t;}
+      mine.sort(function(a,b){return _bts2(b)-_bts2(a);});
+      var _hiddenCount2=_serverCombined.length-mine.length;
+      resultsDiv.innerHTML='';
+      if(!mine.length){
+        resultsDiv.innerHTML='<div style="text-align:center;padding:40px 20px;color:#3D3D3D;"><div style="font-size:36px;margin-bottom:12px">🎟️</div><div>No bookings found for this number.</div>'
+          +(_hiddenCount2>0?'<div style="font-size:11px;color:#3D3D3D;margin-top:8px;">('+_hiddenCount2+' older bookings hidden)</div>':'')
+          +'</div>';
+        return;
+      }
+      // 🆕 2026-06-27 v3.393 — archive: render the most-recent cards immediately and
+      // collapse the rest behind a "Show older" button. Each card lazily draws a QR
+      // AND a full wallet sub-view, so rendering hundreds at once (a frequent guest,
+      // or a shared/test number) freezes the page. Capping the initial paint is the
+      // real safety fix; older bookings are one tap away, never lost.
+      var _RECENT_CAP=7;
+      var countDiv2=document.createElement('div');
+      countDiv2.style.cssText='font-size:12px;font-weight:800;color:#000;letter-spacing:1px;margin-bottom:14px;';
+      var _shownNow=Math.min(mine.length,_RECENT_CAP);
+      countDiv2.textContent='Showing '+_shownNow+' of '+mine.length+' booking'+(mine.length>1?'s':'')+' (newest first)'
+        +(_hiddenCount2>0?' · '+_hiddenCount2+' over 60 days hidden':'');
+      resultsDiv.appendChild(countDiv2);
+      mine.slice(0,_RECENT_CAP).forEach(_renderCard);
+      if(mine.length>_RECENT_CAP){
+        var _older=mine.slice(_RECENT_CAP);
+        var moreBtn=document.createElement('button');
+        moreBtn.style.cssText='width:100%;margin:4px 0 8px;padding:13px;border-radius:8px;background:#fff;border:2px solid #000;color:#000;font-size:13px;font-weight:800;cursor:pointer;font-family:var(--ff);box-shadow:3px 3px 0 #000;';
+        moreBtn.textContent='Show '+_older.length+' older booking'+(_older.length>1?'s':'')+' ↓';
+        moreBtn.onclick=function(){
+          moreBtn.remove();
+          countDiv2.textContent='Showing all '+mine.length+' booking'+(mine.length>1?'s':'')+' (newest first)'
+            +(_hiddenCount2>0?' · '+_hiddenCount2+' over 60 days hidden':'');
+          _older.forEach(_renderCard);
+        };
+        resultsDiv.appendChild(moreBtn);
+      }
     });
   };
-  inputWrap.appendChild(inputLabel);inputWrap.appendChild(phoneInp);inputWrap.appendChild(lookupBtn);inputWrap.appendChild(resultsDiv);
+  inputWrap.appendChild(inputLabel);inputWrap.appendChild(inputRow);inputWrap.appendChild(lookupBtn);inputWrap.appendChild(otpWrap);inputWrap.appendChild(resultsDiv);
   body2.appendChild(inputWrap);
   wrap.appendChild(body2);
+  // 🆕 2026-06-12 v3.272 — if a number was looked up moments ago, re-run the lookup
+  // automatically so results survive a page re-render (e.g. wallet.js lazy-load firing
+  // render()). Replay ONLY when the 5-min cache for that number is still warm → the
+  // replay hits the cache, stays synchronous, and adds ZERO Firestore reads. If the
+  // cache has expired we do NOT replay (and never silently re-query): the user taps
+  // again deliberately. `_hodLastBkPhone` is cleared on leaving My Bookings (see set())
+  // so this can only ever re-show results to the SAME person, never a later viewer.
+  try{
+    if(window._hodLastBkPhone){
+      var _rp=(window._hodLastBkPhone+'').replace(/\D/g,'').slice(-10);
+      var _rc=window['_hodLookup_'+_rp];
+      if(_rp.length===10 && _rc && (Date.now()-_rc.ts)<300000){
+        phoneInp.value=window._hodLastBkPhone;
+        setTimeout(function(){try{lookupBtn.onclick();}catch(_e){}},0);
+      }
+    }
+  }catch(_e){}
   return wrap;
 }
+
+// 🆕 2026-07-24 v3.424 (owner) — PUBLIC MENU SCANNER (hodclub.in/?menu).
+// Read-only menu for table-QR scans: no login, no wallet, no ordering.
+// LIVE-SYNC — this deliberately reuses the wallet menu's entire data pipeline:
+//   • item ADD/DELETE/price edits: hodGetMenuByTab() reads window.HOD_*_MENU,
+//     kept fresh by the venueMenu 30s poll — that poll's gate looks for
+//     #wallet-menu-content, which this view mounts (same id, on purpose).
+//   • OOS/discount toggles: the posMenuOverrides live listener attaches for the
+//     same reason and calls window.__rebuildWalletMenu(), which this view
+//     re-points at its own rebuild while mounted. OOS items are HIDDEN
+//     (owner decision 2026-07-24), matching the wallet's buildMenu behaviour.
+//   • item-level `oos:true` flags never even reach here — applyToWindow's
+//     visibleOnly() already strips them.
+function renderPublicMenu(){
+  var wrap=document.createElement('div');
+  wrap.style.cssText='min-height:100vh;background:#F4F4F0;max-width:680px;margin:0 auto;padding:20px 14px 70px;';
+  // ── Header
+  var hdr=document.createElement('div');
+  hdr.style.cssText='text-align:center;margin-bottom:16px;';
+  hdr.innerHTML='<div style="font-family:var(--ff);font-weight:900;font-size:26px;color:#000;letter-spacing:1px;">H.O.D</div>'
+    +'<div style="font-size:11px;letter-spacing:3px;color:#3D3D3D;font-weight:700;">HOUSE OF DOPAMINE · MENU</div>';
+  wrap.appendChild(hdr);
+  // ── Tab bar
+  if(!S._menuTab)S._menuTab='food';
+  var TABS_DEF=[['food','FOOD'],['liquor','LIQUOR'],['nab','NAB'],['smoke','SMOKE']];
+  var tabBar=document.createElement('div');
+  tabBar.style.cssText='display:flex;gap:6px;margin-bottom:14px;';
+  TABS_DEF.forEach(function(t){
+    var b=document.createElement('button');
+    var on=S._menuTab===t[0];
+    b.textContent=t[1];
+    b.style.cssText='flex:1;padding:10px 4px;font-family:var(--ff);font-weight:800;font-size:12px;letter-spacing:1px;border:2px solid #000;border-radius:8px;cursor:pointer;'
+      +(on?'background:#FF90E8;color:#000;box-shadow:2px 2px 0 #000;':'background:#fff;color:#000;');
+    b.onclick=function(){S._menuTab=t[0];render();};
+    tabBar.appendChild(b);
+  });
+  wrap.appendChild(tabBar);
+  // ── Content — id is LOAD-BEARING: it arms the venueMenu poll gate + the
+  // posMenuOverrides live listener (both look for this exact element).
+  var content=document.createElement('div');
+  content.id='wallet-menu-content';
+  wrap.appendChild(content);
+  function build(){
+    try{
+      content.innerHTML='';
+      var data=hodGetMenuByTab(S._menuTab)||[];
+      var cats=[];
+      data.forEach(function(c){
+        // hide override-OOS items (item-level oos already stripped upstream)
+        var v=(c.items||[]).filter(function(it){var ov=_ovFor(it.n);return !(ov&&ov.outOfStock);});
+        if(v.length)cats.push({cat:c.cat,items:v});
+      });
+      if(!cats.length){
+        content.innerHTML='<div style="text-align:center;padding:50px 10px;color:#3D3D3D;font-size:13px;font-family:var(--ff);">Nothing in this section right now — check another tab.</div>';
+        return;
+      }
+      cats.forEach(function(c){
+        var sec=document.createElement('div');
+        sec.style.cssText='background:#fff;border:2px solid #000;border-radius:10px;margin-bottom:12px;overflow:hidden;';
+        var h=document.createElement('div');
+        h.style.cssText='padding:9px 14px;font-family:var(--ff);font-weight:800;font-size:13px;letter-spacing:1px;background:#000;color:#fff;';
+        h.textContent=String(c.cat||'').toUpperCase();
+        sec.appendChild(h);
+        (c.items||[]).forEach(function(it,i){
+          var row=document.createElement('div');
+          row.style.cssText='display:flex;align-items:center;gap:8px;padding:10px 14px;'+(i>0?'border-top:1px solid #E5E5E0;':'');
+          var left=document.createElement('div');
+          left.style.cssText='flex:1;min-width:0;';
+          var nameLine='<span style="font-size:14px;color:#000;font-weight:600;">'
+            +sanitize(it.n)+'</span>';
+          // veg / non-veg marker — FOOD items only, and only when flag is set
+          if(it.t==='food'&&it.v===true)nameLine='<span style="color:#1E9E4A;font-size:11px;margin-right:6px;">●</span>'+nameLine;
+          else if(it.t==='food'&&it.v===false)nameLine='<span style="color:#C0392B;font-size:11px;margin-right:6px;">▲</span>'+nameLine;
+          var subLine=it.sub?'<div style="font-size:11px;color:#8A8A85;margin-top:2px;">'+sanitize(String(it.sub))+'</div>':'';
+          left.innerHTML=nameLine+subLine;
+          var priceWrap=document.createElement('div');
+          priceWrap.style.cssText='flex:none;text-align:right;font-family:var(--ff);';
+          var base=Number(it.p)||0;
+          var eff=_effPrice(it.n,base);
+          if(eff<base){
+            priceWrap.innerHTML='<div style="font-size:11px;color:#8A8A85;text-decoration:line-through;">₹'+base+'</div>'
+              +'<div style="font-size:14px;font-weight:800;color:#000;">₹'+eff+'</div>';
+          }else{
+            priceWrap.innerHTML='<div style="font-size:14px;font-weight:800;color:#000;">₹'+base+'</div>';
+          }
+          row.appendChild(left);row.appendChild(priceWrap);
+          sec.appendChild(row);
+        });
+        content.appendChild(sec);
+      });
+      // footer note
+      var ft=document.createElement('div');
+      ft.style.cssText='text-align:center;padding:18px 8px 0;font-size:10px;color:#8A8A85;letter-spacing:1px;';
+      ft.textContent='PRICES EXCLUSIVE OF TAXES · MENU UPDATES LIVE';
+      content.appendChild(ft);
+    }catch(e){
+      content.innerHTML='<div style="text-align:center;padding:40px;color:#C0392B;font-size:12px;">Menu failed to load — please rescan the QR.</div>';
+      console.warn('[public-menu] build failed',e);
+    }
+  }
+  build();
+  // Live repaints: overrides listener + venueMenu poll both call this.
+  window.__rebuildWalletMenu=build;
+  return wrap;
+}
+// venueMenu add/delete/price edits dispatch 'hod-menu-updated' (applyToWindow);
+// repaint the scanner menu when it's the active view. Registered ONCE here at
+// parse time — NOT inside renderPublicMenu — so re-renders never stack handlers.
+window.addEventListener('hod-menu-updated',function(){
+  try{ if(S.view==='menu'&&typeof window.__rebuildWalletMenu==='function')window.__rebuildWalletMenu(); }catch(e){}
+});
 
 function renderPrivacy(){
   var wrap=document.createElement('div');
@@ -4574,9 +5154,13 @@ function renderPrivacy(){
       S.view='wallet';S._walletRef=decodeURIComponent(params.get('wallet'));
     }
     else if(params.get('topup')){
-      S.view='topup';
-      S._topupBookingId=params.get('topup');
-      S._topupDiff=parseInt(params.get('diff'))||0;
+      if(params.get('s')){
+        S.view='topup';S._topupBookingId=decodeURIComponent(params.get('topup'));
+        S._topupDiff=parseInt(params.get('diff'))||0;
+      }else{
+        // No-secret top-up links can view only the bounded legacy projection.
+        S.view='wallet';S._walletRef=decodeURIComponent(params.get('topup'));
+      }
     }
     else if(params.get('verify')){
       // Customer scanned their own ticket QR — show their wallet
@@ -4584,6 +5168,13 @@ function renderPrivacy(){
     }
     else if(params.get('page')==='privacy'){
       S.view='privacy';
+    }
+    // 🆕 2026-07-24 v3.424 (owner) — PUBLIC MENU SCANNER: hodclub.in/?menu is the
+    // QR-scannable read-only menu. Reads the SAME live venueMenu + posMenuOverrides
+    // the POS Menu Editor writes, so adds/deletes/OOS toggles replicate here with
+    // zero extra plumbing. OOS items are HIDDEN (owner decision, 2026-07-24).
+    else if(params.has('menu')){
+      S.view='menu';
     }
     else if(params.get('tab')==='tables'){
       S._homeTab='tables';
@@ -4704,22 +5295,6 @@ function startSocialProofListener(){
   // attaches. If you NEED social-proof toasts again, port the logic to
   // the same poll + visibilitychange pattern as posMenuOverrides above.
   return;
-  // eslint-disable-next-line no-unreachable
-  // (original body preserved below for future port reference)
-  if(!firestore)return;
-  // Clean up existing listener to prevent duplicates
-  if(S._socialUnsub){try{S._socialUnsub();}catch(e){}}
-  var unsub=firestore.collection('bookings').orderBy('bookedAt','desc').limit(1)
-    .onSnapshot(function(snap){
-      if(!snap.docChanges)return;
-      snap.docChanges().forEach(function(ch){
-        if(ch.type==='added'){
-          var b=ch.doc.data();
-          if(Date.now()-new Date(b.bookedAt||0).getTime()<30000)showSocialProofToast(b,b.eventTitle||'HOD');
-        }
-      });
-    },function(){});
-  S._socialUnsub=unsub;
 }
 
 // ── PROMO CODE ENGINE
@@ -4732,43 +5307,17 @@ function applyPromoCode(code,eventId){
   if(c.expiresAt&&new Date(c.expiresAt)<new Date())return{valid:false,error:'Code has expired'};
   if(c.eventId&&c.eventId!==eventId)return{valid:false,error:'Code is for a different event'};
   if(c.maxUses>0&&(c.usedCount||0)>=c.maxUses)return{valid:false,error:'Code usage limit reached'};
-  var db=getDB();var idx=db.promoCodes?db.promoCodes.findIndex(function(p){return p.code===c.code;}): -1;
-  if(idx>=0){db.promoCodes[idx].usedCount=(db.promoCodes[idx].usedCount||0)+1;saveDB(db);}
-  // ── MEDIUM FIX #6: Use Firebase transaction for atomic check + increment
-  // Prevents race condition where two users apply same limited code simultaneously
-  if(firestore&&c.maxUses>0){
-    var promoRef=firestore.collection('promoCodes').doc(c.id||c.code);
-    firestore.runTransaction(function(tx){
-      return tx.get(promoRef).then(function(doc){
-        if(!doc.exists)throw new Error('Promo code not found');
-        var currentUsed=doc.data().usedCount||0;
-        var maxUses=doc.data().maxUses||0;
-        if(maxUses>0&&currentUsed>=maxUses)throw new Error('Code usage limit reached');
-        tx.update(promoRef,{usedCount:currentUsed+1});
-      });
-    }).catch(function(e){
-      // If limit reached in transaction, show error to user
-      if(e.message&&e.message.includes('limit reached')){
-        showToast('Promo code "'+code+'" usage limit has been reached','err',4000);
-      }
-    });
-  } else if(firestore){
-    // No maxUses limit — safe to just increment
-    firestore.collection('promoCodes').doc(c.id||c.code).update({
-      usedCount:firebase.firestore.FieldValue.increment(1)
-    }).catch(function(){
-      firestore.collection('promoCodes').doc(c.id||c.code).update({usedCount:(c.usedCount||0)+1}).catch(function(){});
-    });
-  }
+  // Usage is claimed atomically by createPublicBooking after payment/booking
+  // validation. Merely typing a code never consumes it from the browser.
   return{valid:true,discount:c.discount,type:c.type,label:(c.type==='pct'?c.discount+'%':'₹'+c.discount)+' off'};
 }
 function joinWaitlist(evId,name,phone,email,cb){
   var entry={id:'wl_'+Date.now().toString(36),eventId:evId,name:sanitize(name),phone:sanitize(phone),email:sanitize(email||''),joinedAt:new Date().toISOString(),notified:false};
   var db=getDB();if(!db.waitlist)db.waitlist=[];
   if(db.waitlist.find(function(w){return w.eventId===evId&&w.phone.replace(/\D/g,'').slice(-10)===phone.replace(/\D/g,'').slice(-10);})){if(cb)cb(false,'already');return;}
-  db.waitlist.push(entry);saveDB(db);
-  if(firestore)firestore.collection('waitlist').doc(entry.id).set(entry).catch(function(){});
-  if(cb)cb(true,entry);
+  hodPublicEndpoint(CREATE_WAITLIST_URL,entry).then(function(result){
+    entry.id=result.id;db.waitlist.push(entry);saveDB(db);if(cb)cb(true,entry);
+  }).catch(function(e){if(cb)cb(false,e&&e.status===409?'already':'failed');});
 }
 function renderWaitlistWidget(ev){
   var wrap=document.createElement('div');wrap.className='waitlist-wrap';
@@ -4809,10 +5358,16 @@ var _HOD_TBL_PRICING={
   groundPremium:{price:2500,startMin:1260},
   groundVvip:{price:2500,startMin:1260},
   dining:{price:2500,startMin:1260},
-  rooftop:{price:2500,startMin:1260}
+  rooftop:{price:2500,startMin:1260},
+  // Per-table PRICE overrides (price only) keyed by table id (C1–C4, VIP1, VIP2).
+  // >0 wins over the tier price; 0 or missing → use the tier price. Fail-open.
+  tableOverrides:{}
 };
+// Whitelist of tables that may carry a per-table price override (Ground floor only).
+// Dining/Rooftop stay tier-priced — any stale/garbage override key for them is ignored.
+var _HOD_OV_TABLES={C1:1,C2:1,C3:1,C4:1,VIP1:1,VIP2:1};
 function _hodApplyTier(d,key){try{var o=d&&d[key];if(o&&typeof o==='object'){if(typeof o.price==='number'&&o.price>=0)_HOD_TBL_PRICING[key].price=o.price;if(typeof o.startMin==='number'&&o.startMin>=0)_HOD_TBL_PRICING[key].startMin=o.startMin;}}catch(_){}}
-function _hodLoadTablePricing(){try{if(typeof firestore==='undefined'||!firestore)return;firestore.collection('appSettings').doc('tablePricing').get().then(function(s){try{if(s&&s.exists){var d=s.data()||{};if(typeof d.enabled==='boolean')_HOD_TBL_PRICING.enabled=d.enabled;if(typeof d.ground==='number'){_HOD_TBL_PRICING.groundPremium.price=d.ground;_HOD_TBL_PRICING.groundVvip.price=d.ground;}if(typeof d.dining==='number')_HOD_TBL_PRICING.dining.price=d.dining;if(typeof d.rooftop==='number')_HOD_TBL_PRICING.rooftop.price=d.rooftop;_hodApplyTier(d,'groundPremium');_hodApplyTier(d,'groundVvip');_hodApplyTier(d,'dining');_hodApplyTier(d,'rooftop');}}catch(_){}}).catch(function(){});}catch(_){}}
+function _hodLoadTablePricing(){try{if(typeof firestore==='undefined'||!firestore)return;firestore.collection('appSettings').doc('tablePricing').get().then(function(s){try{if(s&&s.exists){var d=s.data()||{};if(typeof d.enabled==='boolean')_HOD_TBL_PRICING.enabled=d.enabled;if(typeof d.ground==='number'){_HOD_TBL_PRICING.groundPremium.price=d.ground;_HOD_TBL_PRICING.groundVvip.price=d.ground;}if(typeof d.dining==='number')_HOD_TBL_PRICING.dining.price=d.dining;if(typeof d.rooftop==='number')_HOD_TBL_PRICING.rooftop.price=d.rooftop;_hodApplyTier(d,'groundPremium');_hodApplyTier(d,'groundVvip');_hodApplyTier(d,'dining');_hodApplyTier(d,'rooftop');if(d.tableOverrides&&typeof d.tableOverrides==='object'){var _to={};for(var _k in d.tableOverrides){if(Object.prototype.hasOwnProperty.call(d.tableOverrides,_k)&&_HOD_OV_TABLES[_k]){var _pv=d.tableOverrides[_k];if(typeof _pv==='number'&&_pv>=0)_to[_k]=_pv;}}_HOD_TBL_PRICING.tableOverrides=_to;}}}catch(_){}}).catch(function(){});}catch(_){}}
 function _hodFloorPriceKey(f){return f==='dance'?'ground':f;}
 function _hodCoverCat(_floor,_isVip){if(_floor==='dance'||_floor==='ground')return _isVip?'groundVvip':'groundPremium';if(_floor==='dining')return 'dining';if(_floor==='rooftop')return 'rooftop';return 'groundPremium';}
 function _hodIsWeekendIso(iso){try{var d=new Date(iso+'T12:00:00');var wd=d.getDay();return wd===5||wd===6||wd===0;}catch(_){return false;}}
@@ -4992,7 +5547,78 @@ var _HOD_TABLES = {
   }
 }
 
+function renderDirectTableBooking(){
+  var db=getDB();
+  var evs=(S._cachedEvents||db.events||[]).filter(function(e){return e.published&&!isEventPast(e);}).sort(function(a,b){return a.date<b.date?-1:1;});
+  var ev=S._tableSelEv||(evs.length?evs[0]:null);
+  var wrap=document.createElement('div');
+  wrap.style.cssText='max-width:560px;margin:0 auto;padding:0 20px 60px;';
+  var back=el('button','btn-ghost');back.textContent='← Back to Events';back.style.marginBottom='18px';
+  back.onclick=function(){set({_homeTab:'events'});};wrap.appendChild(back);
+  var card=document.createElement('div');
+  card.style.cssText='background:#fff;border:2px solid #000;border-radius:12px;padding:22px;box-shadow:5px 5px 0 rgba(0,0,0,.16);';
+  card.innerHTML='<div style="font-size:10px;font-weight:900;letter-spacing:2px;color:#3D3D3D;margin-bottom:6px;">BOOK A TABLE</div>'
+    +'<h2 style="font-size:26px;line-height:1.15;margin-bottom:8px;">Tell us what you need</h2>'
+    +'<p style="font-size:13px;line-height:1.55;color:#3D3D3D;margin-bottom:18px;">Choose a floor, party size and arrival time. HOD will automatically allocate the smallest available table that fits your group.</p>'
+    +(ev?'<div style="padding:11px 12px;background:#F4F4F0;border:2px solid #000;border-radius:8px;margin-bottom:16px;font-size:13px;font-weight:700;">'+sanitize(ev.title)+' · '+fmtDate(ev.date)+'</div>':'');
+  function field(label,node){
+    var f=el('div','fld');var l=document.createElement('label');l.textContent=label;f.appendChild(l);f.appendChild(node);card.appendChild(f);
+  }
+  function input(type,placeholder){var x=document.createElement('input');x.type=type;x.placeholder=placeholder;return x;}
+  function select(options){var x=document.createElement('select');options.forEach(function(o){var p=document.createElement('option');p.value=o[0];p.textContent=o[1];x.appendChild(p);});return x;}
+  var floor=select([['dining','Second Floor'],['dance','Ground Floor'],['rooftop','Rooftop']]);field('Floor',floor);
+  var party=select([]);field('Party Size',party);
+  var date=input('date','');var now=new Date();var today=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
+  date.min=today;date.max=(function(){var d=new Date();d.setDate(d.getDate()+30);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');})();
+  date.value=(ev&&ev.date>=today)?ev.date:today;field('Date',date);
+  var arrival=select([]);field('Arrival Time',arrival);
+  var name=input('text','Your full name');field('Full Name',name);
+  var phone=input('tel','+91 98765 43210');phone.inputMode='tel';field('Phone Number',phone);
+  var email=input('email','your@email.com (optional)');field('Email Address',email);
+  var err=document.createElement('div');err.style.cssText='display:none;color:#FF5733;font-size:12px;font-weight:700;line-height:1.5;margin:4px 0 12px;';card.appendChild(err);
+  var submit=el('button','btn-pay');submit.textContent='Reserve a Table';card.appendChild(submit);
+  function rebuild(){
+    var max={dance:6,dining:8,rooftop:7}[floor.value]||6;var old=Number(party.value)||2;party.innerHTML='';
+    for(var i=1;i<=max;i++){var p=document.createElement('option');p.value=String(i);p.textContent=i+' '+(i===1?'person':'people');party.appendChild(p);}
+    party.value=String(Math.min(old,max));
+    var slots=floor.value==='dance'?['8:00 PM','8:30 PM','9:00 PM','9:30 PM','10:00 PM','10:30 PM','11:00 PM','11:30 PM','12:00 AM']
+      :['12:00 PM','12:30 PM','1:00 PM','1:30 PM','2:00 PM','2:30 PM','3:00 PM','3:30 PM','4:00 PM','4:30 PM','5:00 PM','5:30 PM','6:00 PM','6:30 PM','7:00 PM','7:30 PM','8:00 PM','8:30 PM','9:00 PM','9:30 PM','10:00 PM','10:30 PM','11:00 PM','11:30 PM'];
+    var oldTime=arrival.value;arrival.innerHTML='';
+    slots.forEach(function(t){var p=document.createElement('option');p.value=t;p.textContent=t;arrival.appendChild(p);});
+    if(slots.indexOf(oldTime)>=0)arrival.value=oldTime;
+  }
+  floor.onchange=rebuild;rebuild();
+  submit.onclick=function(){
+    err.style.display='none';
+    var cleanName=name.value.trim(),cleanPhone=phone.value.replace(/\D/g,''),cleanEmail=email.value.trim();
+    if(cleanName.length<2||!/[A-Za-z]/.test(cleanName)){err.textContent='Please enter a valid full name.';err.style.display='block';return;}
+    if(cleanPhone.length<10||cleanPhone.length>15){err.textContent='Please enter a valid phone number.';err.style.display='block';return;}
+    if(cleanEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)){err.textContent='Please enter a valid email address, or leave it blank.';err.style.display='block';return;}
+    if(!date.value||date.value<today){err.textContent='Please choose today or a future date.';err.style.display='block';return;}
+    var idem=(function(){try{var a=new Uint8Array(24);crypto.getRandomValues(a);return Array.from(a,function(b){return b.toString(16).padStart(2,'0');}).join('');}catch(_){return Date.now().toString(36)+Math.random().toString(36).slice(2).repeat(3);}})();
+    submit.disabled=true;submit.textContent='Finding the best table…';
+    hodPublicEndpoint(CREATE_TABLE_RESERVATION_URL,{
+      floor:floor.value,date:date.value,arrivalTime:arrival.value,partySize:Number(party.value),
+      name:cleanName,phone:cleanPhone,email:cleanEmail,idempotencyKey:idem
+    }).then(function(result){
+      card.innerHTML='<div style="text-align:center;padding:18px 4px;"><div style="font-size:52px;margin-bottom:10px;">✅</div>'
+        +'<h2 style="font-size:25px;margin-bottom:8px;">Table Reserved!</h2>'
+        +'<p style="font-size:13px;color:#3D3D3D;line-height:1.6;margin-bottom:18px;">HOD has allocated a table for '+party.value+' '+(party.value==='1'?'person':'people')+' on the '+sanitize((floor.options[floor.selectedIndex]||{}).text||'selected floor')+'.</p>'
+        +'<div style="background:#FFD700;border:2px solid #000;border-radius:8px;padding:15px;font-family:monospace;font-size:20px;font-weight:900;letter-spacing:2px;margin-bottom:14px;">'+sanitize(result.ref)+'</div>'
+        +'<div style="font-size:12px;color:#3D3D3D;">'+sanitize(date.value)+' · '+sanitize(arrival.value)+'<br>Quote this reference at the entrance.</div></div>';
+      try{if(cleanEmail)_HOD_sendMail({bookingRef:result.ref,walletSecret:result.walletSecret});}catch(_){}
+    }).catch(function(e){
+      submit.disabled=false;submit.textContent='Reserve a Table';
+      err.textContent=(e&&e.status===409)
+        ?'No table fits those choices. Please change the floor, arrival time, or party size and try again.'
+        :'We could not reserve a table. Please check your details and try again.';
+      err.style.display='block';
+    });
+  };
+  wrap.appendChild(card);return wrap;
+}
 function renderTableFloorPlan(){
+  return renderDirectTableBooking();
   // 🆕 2026-05-26 v3.41 — Khushi customer screenshot 11:41pm "RENDER ERROR: Can't find variable: db".
   // Pre-existing scope bug (NOT introduced by v3.40). The function reads `db.events` as a fallback
   // for `S._cachedEvents`, but `db` was never declared inside this function — only inside renderHome().
@@ -5004,11 +5630,22 @@ function renderTableFloorPlan(){
   var wrap=document.createElement('div');
   wrap.style.cssText='padding:0 0 60px;';
 
+  // 🆕 2026-06-14 v3.285 — back button on the Book-A-Table view (Khushi audit). This
+  // view is reached via set({view:'tables'}) and previously had no way back to events.
+  var tblBack=el('button','btn-ghost');
+  tblBack.textContent='← Back';
+  tblBack.style.cssText+='margin:0 20px 18px;';
+  tblBack.onclick=function(){set({view:'home',_homeTab:'events'});return false;};
+  wrap.appendChild(tblBack);
+
   var evs=(S._cachedEvents||db.events||[]).filter(function(e){return e.published&&!isEventPast(e);}).sort(function(a,b){return a.date<b.date?-1:1;});
   var selEv=S._tableSelEv||(evs.length?evs[0]:null);
 
   if(!evs.length){
-    wrap.innerHTML='<div style="text-align:center;padding:80px 20px;color:#3D3D3D;"><div style="font-size:48px;margin-bottom:14px;">🎧</div><div style="font-size:14px;">No upcoming events. Tables open soon!</div></div>';
+    var _noEv=document.createElement('div');
+    _noEv.style.cssText='text-align:center;padding:80px 20px;color:#3D3D3D;';
+    _noEv.innerHTML='<div style="font-size:48px;margin-bottom:14px;">🎧</div><div style="font-size:14px;">No upcoming events. Tables open soon!</div>';
+    wrap.appendChild(_noEv);
     return wrap;
   }
 
@@ -5099,8 +5736,20 @@ function renderTableFloorPlan(){
   // ── STATS BAR
   var statBar=document.createElement('div');
   statBar.id='tbl-stat-bar';
-  statBar.style.cssText='padding:8px 20px 0;font-size:11px;color:rgba(0,0,0,.35);';
+  statBar.style.cssText='padding:8px 20px 0;font-size:14px;font-weight:700;color:rgba(0,0,0,.7);';
   wrap.appendChild(statBar);
+
+  // 🆕 2026-06-12 v3.268 (Khushi) — colour legend for the floor map, so guests
+  // instantly read what the table colours mean. Static (built once) — adds NO
+  // Firestore reads. Bigger, bolder text than the old faint stat line.
+  var legendBar=document.createElement('div');
+  legendBar.id='tbl-legend-bar';
+  legendBar.style.cssText='display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:8px 20px 2px;font-size:13px;font-weight:800;color:#000;';
+  legendBar.innerHTML=''
+    +'<span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:14px;height:14px;border-radius:4px;background:#C9F2D8;border:2px solid #00C864;display:inline-block;"></span>All slots free</span>'
+    +'<span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:14px;height:14px;border-radius:4px;background:#FF9F1C;border:2px solid #F59E0B;display:inline-block;"></span>A few slots left</span>'
+    +'<span style="display:inline-flex;align-items:center;gap:6px;"><span style="width:14px;height:14px;border-radius:4px;background:#FF9F1C;border:2px solid #FF5733;display:inline-block;"></span>Fully booked</span>';
+  wrap.appendChild(legendBar);
 
   // ── SLIDE-UP BOOKING PANEL (hidden by default)
   var bookPanel=document.createElement('div');
@@ -5375,11 +6024,12 @@ function renderTableFloorPlan(){
       // 🆕 v3.148 — popup the MOMENT a 9 PM-or-later slot is picked on a weekend (any floor).
       try{
         var _arr=arrivalI.value; if(!_arr) return;
+        var _flat=_coverFlatFor(dateI.value,_arr);
         var _ph=_coverPerHeadFor(dateI.value,_arr);
-        if(_ph<=0) return;
+        if(_flat<=0 && _ph<=0) return;
         var V=_collect(true);
-        if(V){ _rcbShowPay(_ph*V.ps,V); }
-        else { errD.style.color='#FF90E8'; errD.textContent='⚠️ Cover charges apply at venue across all floors — ₹'+_ph.toLocaleString('en-IN')+'/head for '+_arr+' (100% redeemable on F&B). Enter your details, then tap Reserve.'; errD.style.display='block'; }
+        if(V){ if(_flat>0){ _rcbShowPay(_flat,V,true); } else { _rcbShowPay(_ph*V.ps,V); } }
+        else { errD.style.color='#FF90E8'; errD.textContent=(_flat>0)?('⚠️ Cover charge applies at venue across all floors — ₹'+_flat.toLocaleString('en-IN')+' per table for '+_arr+' (100% redeemable on F&B). Enter your details, then tap Reserve.'):('⚠️ Cover charges apply at venue across all floors — ₹'+_ph.toLocaleString('en-IN')+'/head for '+_arr+' (100% redeemable on F&B). Enter your details, then tap Reserve.'); errD.style.display='block'; }
       }catch(_e){}
     }});
     function _rebuildArrival(formDate){
@@ -5406,9 +6056,9 @@ function renderTableFloorPlan(){
       var _cur=arrivalI.value;
       arrivalI._setOptions(opts);
       if(_cur!=='' && !opts.some(function(o){return o.value===_cur && !o.disabled;})) arrivalI._setValue('',true);
-      if(!firestore||!formDate)return;
-      firestore.collection('tableReservations').where('date','==',formDate).where('tableId','==',table.id).get().then(function(snap){
-        var slots=[];snap.forEach(function(d){var dat=d.data();if(dat.status!=='cancelled')slots.push(dat);});
+      if(!formDate)return;
+      hodPublicEndpoint(TABLE_AVAILABILITY_URL,{date:formDate,floor:activeFloor}).then(function(result){
+        var slots=(result.occupied||[]).filter(function(dat){return dat.tableId===table.id;});
         if(!slots.length)return;
         var opts2=opts.map(function(o){
           if(!o.value)return o;
@@ -5496,8 +6146,27 @@ function renderTableFloorPlan(){
         // (2026-06-03) — the match is over; weekends now apply cover at 9 PM+ only.
         var _sm=(typeof _c.startMin==='number')?_c.startMin:1260;
         if(typeof _t2m!=='function' || _t2m(_arr)<_sm) return 0;
+        // 🆕 2026-06-17 — Per-head TIER price ONLY. The per-table override is a FLAT
+        // table charge (handled by _coverFlatFor) and must NOT be multiplied by pax.
         var _v=_c.price;
         return (typeof _v==='number' && _v>0)?_v:0;
+      }catch(_e){ return 0; }
+    }
+    // 🆕 2026-06-17 — PER-TABLE override = a FLAT charge for the whole table (e.g.
+    // ₹5,000 whether 1/2/3/4 guests), NOT per head. Returns the flat amount when an
+    // override is set for THIS table (same enabled + weekend + start-time gates),
+    // else 0 → caller falls back to per-head × pax. Fail-open to 0.
+    function _coverFlatFor(_iso,_arr){
+      try{
+        if(!_HOD_TBL_PRICING.enabled) return 0;
+        if(!_hodIsWeekendIso(_iso)) return 0;
+        var _cat=_hodCoverCat(activeFloor,(table&&table.vip));
+        var _c=_HOD_TBL_PRICING[_cat]||{};
+        var _sm=(typeof _c.startMin==='number')?_c.startMin:1260;
+        if(typeof _t2m!=='function' || _t2m(_arr)<_sm) return 0;
+        var _tid=(table&&table.id)||'';
+        var _ov=(_HOD_OV_TABLES[_tid] && _HOD_TBL_PRICING.tableOverrides && typeof _HOD_TBL_PRICING.tableOverrides[_tid]==='number')?_HOD_TBL_PRICING.tableOverrides[_tid]:0;
+        return (typeof _ov==='number' && _ov>0)?_ov:0;
       }catch(_e){ return 0; }
     }
     function _collect(soft){
@@ -5512,8 +6181,13 @@ function renderTableFloorPlan(){
       var bookDate=dateI.value;
       function _f(msg,fix){ if(!soft){errD.style.color='#FF5733';errD.textContent=msg;errD.style.display='block';if(fix){try{fix();}catch(_x){}}} return null; }
       if(!name) return _f('Please enter your name.');
+      // 🆕 2026-06-28 (Khushi) — reject gibberish/invalid details with a CLEAR
+      // message (before, only an EMPTY name was blocked and email was never
+      // checked, so a wrong name / malformed email still booked a ticket).
+      if(name.length<2 || !/[A-Za-z]/.test(name)) return _f('Please enter a valid name.');
       if(cc==='+91' && phoneDigits.length!==10) return _f('Please enter a valid 10-digit Indian phone number.');
       if(cc!=='+91' && phoneDigits.length<7) return _f('Please enter a valid phone number for the selected country.');
+      if(email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return _f('Please enter a valid email address, or leave it blank.');
       if(!bookDate) return _f('Please select a date.');
       if(bookDate<_todayLocal) return _f('Please pick today or a future date.',function(){dateI.value=_todayLocal;_rebuildArrival(_todayLocal);});
       if(!arrival) return _f('Please select your arrival time.');
@@ -5521,6 +6195,8 @@ function renderTableFloorPlan(){
     }
     confBtn.onclick=function(){
       var V=_collect(false); if(!V) return;
+      var _flat=_coverFlatFor(V.bookDate,V.arrival);
+      if(_flat>0){ _rcbShowPay(_flat,V,true); return; }
       var _ph=_coverPerHeadFor(V.bookDate,V.arrival);
       if(_ph>0){ _rcbShowPay(_ph*V.ps,V); return; }
       _finalizeReserve(null,0,V);
@@ -5530,7 +6206,7 @@ function renderTableFloorPlan(){
     // _payId: null = free reservation; "pay_*" = Razorpay paid online (pre-
     // credits a redeemable cover); "cash_pending_*" = reserve-now-pay-at-venue
     // (₹0 cover, door collects cash on arrival, mirrors the v3.45 no-phantom
-    // rule). _coverAmt = ₹2,500 × party size when charged, else 0.
+    // rule). _coverAmt = per-head × party size, OR a flat per-table override when set, else 0.
     function _finalizeReserve(_payId,_coverAmt,V){
       var name=V.name,phone=V.phone,ps=V.ps,email=V.email,arrival=V.arrival,bookDate=V.bookDate;
       var _paidOnline=!!(_payId && String(_payId).indexOf('pay_')===0);
@@ -5538,21 +6214,15 @@ function renderTableFloorPlan(){
       confBtn.disabled=true;confBtn.textContent='Reserving…';
       if(!firestore){errD.textContent='Firebase not connected.';errD.style.display='block';confBtn.disabled=false;confBtn.textContent='Reserve '+table.id;return;}
       var today=bookDate;
-      var bRef='TBL-'+Math.random().toString(36).substr(2,5).toUpperCase();
-      // Multi-slot: pre-check cross-slot conflicts (2-hr gap), then transactionally claim the exact slot doc
-      firestore.collection('tableReservations').where('date','==',today).where('tableId','==',table.id).get().then(function(snap){
-        var conflict=null;
-        snap.forEach(function(d){var dat=d.data();if(dat.status!=='cancelled'&&_slotsConflict(dat.arrivalTime,arrival)){conflict=dat;}});
-        if(conflict)throw new Error('Conflicts with '+conflict.arrivalTime+' booking on this table (2-hour gap required). Pick another time.');
-        var slotKey=today+'_'+table.id+'_'+_t2hhmm(arrival);
-        return firestore.runTransaction(function(tx){
-          var ref=firestore.collection('tableReservations').doc(slotKey);
-          return tx.get(ref).then(function(doc){
-            if(doc.exists&&doc.data().status==='booked')throw new Error('Just got booked! Choose another time.');
-            tx.set(ref,{tableId:table.id,floor:activeFloor,floorLabel:_HOD_TABLES[activeFloor].label,seats:table.seats,date:today,customerName:name,phone:phone,email:email||'',partySize:ps,arrivalTime:arrival,status:'booked',bookedAt:new Date().toISOString(),bookingRef:bRef,isVip:!!table.vip,eventId:ev?ev.id:'',eventTitle:ev?ev.title:'',source:'inhouse',coverCharge:_coverAmt||0,paymentStatus:_paidOnline?'paid':(_isCash?'pending':'na'),paymentId:_payId||'',amountDue:_paidOnline?0:(_coverAmt||0),hasLinkedCover:_paidOnline,linkedCoverRef:_paidOnline?bRef:''});
-            return bRef;
-          });
-        });
+      var _tblWalletSecret=(function(){try{var a=new Uint8Array(16);crypto.getRandomValues(a);return Array.from(a,function(b){return b.toString(16).padStart(2,'0');}).join('');}catch(e){return Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);}})();
+      // A retry reuses this key, so a lost response cannot create a duplicate.
+      var _idem=(function(){try{var a=new Uint8Array(24);crypto.getRandomValues(a);return Array.from(a,function(b){return b.toString(16).padStart(2,'0');}).join('');}catch(e){return Date.now().toString(36)+Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2);}})();
+      hodPublicEndpoint(CREATE_TABLE_RESERVATION_URL,{
+        tableId:table.id,floor:activeFloor,date:today,name:name,phone:phone,email:email||'',
+        partySize:ps,arrivalTime:arrival,idempotencyKey:_idem
+      }).then(function(created){
+        _tblWalletSecret=created.walletSecret;
+        return created.ref;
       }).then(function(ref2){
         // Create covers doc so wallet link works
         if(firestore){
@@ -5565,20 +6235,22 @@ function renderTableFloorPlan(){
           // automatically created with 5000 rs for a normal table"). HODTAB
           // (event-prepaid Table-for-4 / VVIP-Table-for-6) flow at ~3570 is
           // a SEPARATE path and DID involve money — it keeps its pre-credit.
-          // Here we create a ₹0 cover doc only so the wallet link resolves
-          // and the door modal can pre-fill guest details; the door girl is
-          // the only one who can put money into this wallet (manual ACTIVATE
-          // COVER step). Fail-open: cover-doc write is fire-and-forget.
-          firestore.collection('covers').doc(ref2).set({
-            ref:ref2,bookingId:ref2,name:name,phone:phone,email:email,
-            coverBalance:_paidOnline?_coverAmt:0,coverActivated:_paidOnline?_coverAmt:0,coverUsed:0,
-            transactions:_paidOnline?[{type:'table_prepay',amount:_coverAmt,paymentId:_payId||'',at:new Date().toISOString()}]:[],
-            eventTitle:ev?ev.title:'',
-            tableId:table.id,floor:activeFloor,floorLabel:_HOD_TABLES[activeFloor].label,
-            date:today,arrivalTime:arrival,partySize:ps,
-            coverCharge:_coverAmt||0,paymentStatus:_paidOnline?'paid':(_isCash?'pending':'na'),paymentId:_payId||'',
-            isTableBooking:true,tablePrePaid:_paidOnline,createdAt:new Date().toISOString()
-          }).catch(function(){});
+          // createTableReservation already created the ₹0 wallet stub. Only
+          // a captured online payment may upgrade it with redeemable value.
+          // 🆕 v3.297 (Phase 4) — when PAID ONLINE this is a money-write, so move
+          // the coverBalance server-side: verifyBookingCover fetches the Razorpay
+          // charge and clamps the wallet to the REAL captured amount (no mint).
+          // FREE / cash-pending bookings keep the server-created ₹0 stub.
+          if(_paidOnline){
+            hodVerifyBookingCover({
+              paymentId:_payId, coverRef:ref2, coverAmount:_coverAmt, kind:'table_prepay',
+              name:name, phone:phone, email:email||'',
+              eventTitle:ev?ev.title:'', eventId:ev?ev.id:'',
+              tableId:table.id, floor:activeFloor, floorLabel:_HOD_TABLES[activeFloor].label,
+              date:today, arrivalTime:arrival, partySize:ps
+            }).then(function(){ /* wallet upgraded + verified server-side */ })
+              .catch(function(){ showToast('Payment received. Wallet activation is pending verification; show your payment reference at the entrance.','err',8000); });
+          }
         }
         return ref2;
       }).then(function(ref2){
@@ -5598,32 +6270,15 @@ function renderTableFloorPlan(){
         // Wrapped so a notify error can never break the confirm screen either.
         try {
           if(email){
-            _HOD_sendMail({
-              to_email:email,to_name:name,ref:ref2,
-              event_title:table.id+' · '+_HOD_TABLES[activeFloor].label,
-              event_date:bookDate,event_time:'Arrival: '+arrival,
-              event_venue:'HOD '+_HOD_TABLES[activeFloor].label+' — Koramangala, 7th Block',
-              entry_type:'Table · '+table.id+' · '+_HOD_TABLES[activeFloor].label,
-              qty:ps+' guest'+(ps>1?'s':''),
-              total:(_coverAmt>0?(_paidOnline?('Paid ₹'+_coverAmt.toLocaleString('en-IN')+' (redeemable)'):('Pay ₹'+_coverAmt.toLocaleString('en-IN')+' at venue')):'Pay at venue'),phone:phone,
-              club_name:'HOD — House of Dopamine',
-              club_phone:'+91 96864 44906',
-              club_address:'Koramangala 7th Block, Bengaluru',
-              wallet_link:'https://hodclub.in/?wallet='+ref2,
-              qr_url:'https://hodclub.in/?verify='+ref2
-            });
+            _HOD_sendMail({bookingRef:ref2,walletSecret:_tblWalletSecret});
           }
         } catch (_tblMailErr) { console.warn('[HOD] table email send failed', _tblMailErr); }
         // approved `table_confirmed` template. Params:
         // [name, dateNice, arrivalTime, tableLabel, floorLabel, partySize, link]
         try {
           var _tDateNice = (typeof fmtDate==='function') ? fmtDate(bookDate) : bookDate;
-          _HOD_sendWhatsAppTemplate(phone, 'table_confirmed', [
-            name, _tDateNice, (arrival||'FROM NOW'),
-            table.id, _HOD_TABLES[activeFloor].label,
-            String(ps), 'https://hodclub.in/?wallet='+ref2
-          ]);
-        } catch (_tblWaErr) { console.warn('[HOD] table WA send failed', _tblWaErr); }
+          _HOD_sendWhatsAppTemplate(ref2, _tblWalletSecret);
+        } catch (_tblWaErr) { console.warn('Booking WhatsApp not sent'); }
         // Show cinematic confirmation
         bookPanel.innerHTML='';
         var conf=document.createElement('div');
@@ -5658,7 +6313,7 @@ function renderTableFloorPlan(){
         conf.appendChild(qrWrapT);
         var qrLbl=document.createElement('div');qrLbl.style.cssText='font-size:10px;color:#3D3D3D;margin-bottom:16px;';qrLbl.textContent='Show QR to your waiter to order';
         conf.appendChild(qrLbl);
-        setTimeout(function(){generateLocalQR('tbl-conf-qr-'+ref2,'https://hodclub.in/?wallet='+ref2);},200);
+        setTimeout(function(){generateLocalQR('tbl-conf-qr-'+ref2,'https://hodclub.in/?wallet='+ref2+'&s='+encodeURIComponent(_tblWalletSecret));},200);
         var doneBtn=document.createElement('button');
         doneBtn.style.cssText='width:100%;padding:14px;border-radius:12px;background:#FF90E8;border:2px solid #000;color:#000;font-weight:800;font-size:14px;cursor:pointer;font-family:var(--ff);';
         // (Customer notify — email + WhatsApp — already fired at the TOP of this
@@ -5696,7 +6351,7 @@ function renderTableFloorPlan(){
     // UX (Pay Online via Razorpay + Reserve Now, Pay at Venue). On success it
     // calls _finalizeReserve with the right paymentId. Fail-open everywhere.
     // Per-head price is derived from the passed total (amount / party size).
-    function _rcbShowPay(amount,V){
+    function _rcbShowPay(amount,V,isFlat){
       var _phd=(V&&V.ps>0)?Math.round(amount/V.ps):amount;
       var ov=document.createElement('div');ov.id='rcb-pay-ov';
       ov.style.cssText='position:fixed;inset:0;z-index:300;background:rgba(0,0,0,.85);backdrop-filter:blur(8px);display:flex;align-items:flex-end;justify-content:center;';
@@ -5708,7 +6363,7 @@ function renderTableFloorPlan(){
         +'<div style="background:rgba(0,0,0,.04);border:2px solid #000;border-radius:8px;padding:14px 16px;margin-bottom:18px;">'
         +'<div style="display:flex;justify-content:space-between;border-bottom:1px solid rgba(0,0,0,.06);padding-bottom:9px;margin-bottom:9px;"><span style="color:#3D3D3D;font-size:12px;">Table</span><span style="font-weight:800;font-size:13px;color:#000;">'+sanitize(table.id)+' · '+sanitize(_HOD_TABLES[activeFloor].label)+'</span></div>'
         +'<div style="display:flex;justify-content:space-between;border-bottom:1px solid rgba(0,0,0,.06);padding-bottom:9px;margin-bottom:9px;"><span style="color:#3D3D3D;font-size:12px;">Date &amp; Arrival</span><span style="font-weight:800;font-size:13px;">'+sanitize(V.bookDate)+' · '+sanitize(V.arrival)+'</span></div>'
-        +'<div style="display:flex;justify-content:space-between;border-bottom:1px solid rgba(0,0,0,.06);padding-bottom:9px;margin-bottom:9px;"><span style="color:#3D3D3D;font-size:12px;">Cover</span><span style="font-weight:800;font-size:13px;">'+V.ps+' × ₹'+_phd.toLocaleString('en-IN')+'</span></div>'
+        +'<div style="display:flex;justify-content:space-between;border-bottom:1px solid rgba(0,0,0,.06);padding-bottom:9px;margin-bottom:9px;"><span style="color:#3D3D3D;font-size:12px;">Cover</span><span style="font-weight:800;font-size:13px;">'+(isFlat?('₹'+amount.toLocaleString('en-IN')+' · table'):(V.ps+' × ₹'+_phd.toLocaleString('en-IN')))+'</span></div>'
         +'<div style="display:flex;justify-content:space-between;"><span style="color:#000;font-size:13px;font-weight:800;">Total</span><span style="font-weight:900;font-size:16px;color:#000;">₹'+amount.toLocaleString('en-IN')+'</span></div>'
         +'<div style="font-size:10px;color:#3D3D3D;margin-top:8px;">100% redeemable on food &amp; drinks</div></div>';
       var payBtn=document.createElement('button');
@@ -5765,12 +6420,9 @@ function renderTableFloorPlan(){
   var _unsubBks=null,_pollBksTimer=null,_pollBksVis=null;
   function _readBksOnce(){
     var selDate=S._tableDate||new Date().toISOString().split('T')[0];
-    if(!firestore){bks={};S._tableBks={};renderFloor({});return;}
-    firestore.collection('tableReservations').where('date','==',selDate).where('floor','==',activeFloor)
-      .get().then(function(snap){
+    hodPublicEndpoint(TABLE_AVAILABILITY_URL,{date:selDate,floor:activeFloor}).then(function(result){
         bks={};
-        snap.forEach(function(d){
-          var dat=d.data();dat._docId=d.id;
+        (result.occupied||[]).forEach(function(dat){
           if(!bks[dat.tableId])bks[dat.tableId]=[];
           bks[dat.tableId].push(dat);
         });
@@ -5784,10 +6436,13 @@ function renderTableFloorPlan(){
     if(_pollBksVis){document.removeEventListener('visibilitychange',_pollBksVis);_pollBksVis=null;}
     // Prime once
     _readBksOnce();
-    // Poll every 20s ONLY while visible
+    // 🆕 2026-06-12 v3.257 READ-COST: poll every 45s (was 20s). The foreground
+    // visibilitychange rebind below still gives an instant refresh when a staffer
+    // flips back to the tab, so 45s background cadence costs less without making
+    // the floor map feel stale.
     _pollBksTimer=setInterval(function(){
       if(document.visibilityState==='visible')_readBksOnce();
-    },20000);
+    },45000);
     // Foreground rebind — instant refresh when customer flips back to tab
     _pollBksVis=function(){
       if(document.visibilityState==='visible')_readBksOnce();
@@ -5898,21 +6553,20 @@ function _showTableModal(table, floorKey){
       bookedAt:new Date().toISOString()
     };
 
-    if(firestore){
-      firestore.collection('tableBookings').add(bookingData)
-        .then(function(){
+    var _eventTableKey='eventtbl_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,14);
+    hodPublicEndpoint(CREATE_TABLE_RESERVATION_URL,{
+      floor:floorKey,tableId:table.id,date:selEv.date,arrivalTime:time,
+      phone:phone,name:name,email:'',partySize:parseInt(size),idempotencyKey:_eventTableKey
+    }).then(function(result){
+          bookingData.ref=result.ref;
+          bookingData.walletSecret=result.walletSecret;
           localStorage.setItem('hod_user_phone',phone);
           overlay.remove();
           _showTableConfirm(bookingData,table);
-        })
-        .catch(function(e){
+        }).catch(function(e){
           btn.textContent='CONFIRM RESERVATION';btn.disabled=false;
-          errDiv.textContent='Booking failed: '+e.message;errDiv.style.display='block';
+          errDiv.textContent=e&&e.status===409?'That time was just booked. Choose another slot.':'Booking failed. Please retry.';errDiv.style.display='block';
         });
-    } else {
-      overlay.remove();
-      _showTableConfirm(bookingData,table);
-    }
   };
 }
 
@@ -5967,7 +6621,7 @@ function _loadWalletJs(cb){
   if(window._HOD_WALLET_LOADING)return;
   window._HOD_WALLET_LOADING=true;
   var s=document.createElement('script');
-  s.src='wallet.js';
+  s.src='wallet.js?v=v3.422';
   s.onload=function(){
     window._HOD_WALLET_LOADED=true;
     window._HOD_WALLET_LOADING=false;
@@ -6006,13 +6660,80 @@ function renderTopUp(bookingId,diffAmt){
     +'<div style="font-size:12px;color:#aaa;">One moment please</div>';
   return d;
 }
-function renderCustomerWallet(bookingRef){
+// 🆕 2026-06-27 (Khushi) — "View My Existing Ticket" now opens the ticket as an
+// IN-APP OVERLAY layered ON TOP of the half-filled booking form, instead of a new
+// tab. New-tab opens are blocked in incognito → the old fallback redirected the SAME
+// tab to /?wallet=, reloading the whole site and WIPING everything the guest had
+// typed; pressing Back then dumped them on the events page. The booking modal stays
+// mounted behind this overlay (form values live in S.bdata, never re-rendered), so
+// the ← Back button here returns the guest to EXACTLY the form they were filling.
+function _openExistingTicketOverlay(ref){
+  // 🆕 2026-06-27 (Khushi LIVE-BUG round 2) — ← Back now DETERMINISTICALLY restores the
+  // exact form the guest was filling. The first fix only did ov.remove() and relied on the
+  // booking modal still being mounted behind the overlay — but the modal is state-driven
+  // (S.modal+S.step) and rendering the wallet page can re-run render()/clear S.modal, so
+  // removing the overlay revealed the EVENTS page instead of the form. We snapshot the
+  // modal state here (bdata is the SAME object ref → every typed value is preserved) and
+  // re-apply it via set() on Back. Fail-open: if set is unavailable we still remove the overlay.
+  var _bk={modal:S.modal,step:S.step,bdata:S.bdata,view:S.view};
+  var ov=document.createElement('div');
+  ov.style.cssText='position:fixed;inset:0;background:#F4F4F0;z-index:10001;overflow-y:auto;-webkit-overflow-scrolling:touch;';
+  var bar=document.createElement('div');
+  bar.style.cssText='position:sticky;top:0;z-index:5;display:flex;align-items:center;padding:12px 14px;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);border-bottom:2px solid #000;';
+  var back=document.createElement('button');
+  back.textContent='← Back to booking';
+  back.style.cssText='padding:10px 16px;border-radius:10px;background:#FF90E8;border:2px solid #000;color:#000;font-weight:900;font-size:13px;cursor:pointer;font-family:var(--ff);';
+  back.onclick=function(){
+    ov.remove();
+    try{ set({modal:_bk.modal,step:_bk.step,bdata:_bk.bdata,view:_bk.view}); }
+    catch(e){ try{ S.modal=_bk.modal;S.step=_bk.step;S.bdata=_bk.bdata;S.view=_bk.view;render(); }catch(_){} }
+  };
+  bar.appendChild(back);
+  ov.appendChild(bar);
+  var body=document.createElement('div');
+  body.innerHTML='<div style="padding:60px 20px;text-align:center;color:#888;"><div style="font-size:36px;margin-bottom:14px;">📦</div><div style="font-size:15px;font-weight:600;">Loading your ticket…</div></div>';
+  ov.appendChild(body);
+  document.body.appendChild(ov);
+  // fail-open: _loadWalletJs only fires its callback on script ONLOAD — on a network
+  // error (onerror) or a concurrent in-flight load it silently drops the callback, so
+  // the overlay would otherwise sit on "Loading your ticket…" forever. A one-shot done
+  // flag + 9s watchdog guarantees we ALWAYS reach the fallback "Open ticket page →"
+  // link if the renderer never resolves. The guest is never stranded.
+  var done=false;
+  function _fallback(){
+    if(done)return;done=true;
+    body.innerHTML='<div style="padding:50px 24px;text-align:center;color:#000;">'
+      +'<div style="font-size:14px;font-weight:700;margin-bottom:12px;">Could not load your ticket here.</div>'
+      +'<a href="/?wallet='+encodeURIComponent(ref)+'" style="display:inline-block;padding:12px 18px;border-radius:10px;background:#FF90E8;border:2px solid #000;color:#000;font-weight:900;text-decoration:none;font-family:var(--ff);">Open ticket page →</a>'
+      +'</div>';
+  }
+  var _wd=setTimeout(_fallback,9000);
+  _loadWalletJs(function(){
+    if(done)return;
+    try{
+      var content=(typeof window._renderWalletPage==='function')?window._renderWalletPage(ref):null;
+      if(!content)throw new Error('wallet renderer unavailable');
+      done=true;clearTimeout(_wd);body.innerHTML='';body.appendChild(content);
+      // Khushi 2026-06-27: this overlay already has the pink "← Back to booking"
+      // bar (which restores the half-filled form). The wallet page renders its OWN
+      // circular ← exit arrow next to the "House of Dopamine" header — redundant
+      // here AND it doesn't return to the form. Hide it ONLY inside this overlay
+      // (scoped to body) so the standalone wallet page (?wallet= deep link / My
+      // Bookings) keeps its exit arrow untouched. wallet.js is NOT modified.
+      try{ var _xb=body.querySelector('#wv-hd2-exit-btn'); if(_xb) _xb.style.display='none'; }catch(_){}
+    }catch(e){ clearTimeout(_wd);_fallback(); }
+  });
+}
+function renderCustomerWallet(bookingRef,walletSecret){
   if(typeof window._renderCustomerWallet==='function'){
-    return window._renderCustomerWallet(bookingRef);
+    return window._renderCustomerWallet(bookingRef,walletSecret);
   }
   _loadWalletJs(function(){
-    // Re-render My Bookings page so the real wallet view appears
-    if(S.view==='myBookings'){render();}
+    // Re-render My Bookings page so the real wallet view appears. My Bookings is
+    // reachable BOTH as its own view (My Tickets btn) AND as a home tab
+    // (_homeTab==='mybookings'); gate on EITHER or the home-tab path stays stuck
+    // on "Loading wallet preview..." because the re-render never fires.
+    if(S.view==='myBookings' || (S.view==='home' && S._homeTab==='mybookings')){render();}
   });
   var d=document.createElement('div');
   d.style.cssText='margin-top:16px;padding:20px;text-align:center;color:#888;border:2px dashed rgba(0,0,0,.1);border-radius:12px;';
@@ -6230,11 +6951,15 @@ function renderHodFeedbackForm(container, total){
       submitBtn.style.display='none';
     }
     try{
-      if(window.firebase && window.firebase.firestore){
-        window.firebase.firestore().collection('customerFeedback').add(payload)
-          .then(done).catch(function(){ done(); });
-      }else{ done(); }
-    }catch(e){ done(); }
+      hodPublicEndpoint(CREATE_WALLET_FEEDBACK_URL,{
+        ref:bookingRef,secret:window.__HOD_WALLET_SECRET||'',ratings:ratings,
+        comment:payload.comment,
+        idempotencyKey:'feedback_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,12)
+      }).then(done).catch(function(){
+        submitBtn.disabled=false;submitBtn.textContent='SUBMIT FEEDBACK';submitBtn.style.opacity='1';
+        if(typeof showToast==='function')showToast('Could not send feedback. Please retry.','err',3500);
+      });
+    }catch(e){submitBtn.disabled=false;submitBtn.textContent='SUBMIT FEEDBACK';submitBtn.style.opacity='1';}
   };
 }
 
@@ -6254,6 +6979,335 @@ render();
 // ⚡ 2026-06-06 — first paint is up; drop the splash now (fail-open timeout in the
 // <body> splash script is the backstop if this line is ever skipped).
 try{ window._hodHideSplash && window._hodHideSplash(); }catch(_e){}
+
+// 🆕 2026-07-23 (owner: Insta/FB ad landings) — KEYBOARD-SAFE booking modal for
+// the Meta in-app browser. Two document-level, fail-open handlers (delegated, so
+// they survive every re-render — the modal is rebuilt by render() constantly):
+//   1. visualViewport clamp: when the keyboard opens, the VISIBLE area shrinks
+//      but 100vh/100dvh may not (Meta's WebView lags dvh support). Clamp the open
+//      .modal's max-height to the LIVE visualViewport height so the Total + BOOK
+//      NOW CTA are always reachable by scrolling INSIDE the modal.
+//   2. focus scroll: after a field is tapped (keyboard settle ≈ 300ms), scroll it
+//      to the center of the modal so the typed digits are visible above the keypad.
+// Desktop is untouched (matchMedia gate). Everything is try/catch fail-open —
+// a quirk here must NEVER block a paying customer from booking.
+// 🆕 2026-07-23 v3.422 (owner) — REWRITE for Instagram's ANDROID WebView, where
+// the keyboard is an OVERLAY: it pans the VISUAL viewport down while our
+// position:fixed .mbg stays anchored to the LAYOUT viewport, so v3.421's clamp +
+// scrollIntoView computed against the wrong coordinate space and did nothing.
+// Now: (a) the .mbg overlay is translated by visualViewport.offsetTop so it always
+// sits inside the VISIBLE area; (b) the modal is clamped to the LIVE visible
+// height; (c) the focused field is force-scrolled INSIDE the modal by manual
+// scrollTop math (no scrollIntoView — it gets cancelled by the keyboard
+// animation in Meta's WebView), retried at 250/650/1100ms as the keyboard settles.
+try{(function(){
+  return; // ⛔ 2026-08-05 v4.2 — v3.42x clamp DISABLED: its 250/650/1100ms retries fought the v4 absolute-overlay fix below (visible triple flicker + phantom second scroll area). v4 owns keyboard handling now.
+  var _mob=window.matchMedia&&window.matchMedia('(max-width:480px)');
+  function _bg(){return document.querySelector('.mbg');}
+  function _openModal(){var m=document.querySelector('.mbg .modal');return m||document.querySelector('.modal');}
+  function _clamp(){
+    try{
+      if(!_mob||!_mob.matches)return;
+      var m=_openModal();if(!m)return;
+      var vv=window.visualViewport;
+      var h=vv?Math.floor(vv.height):window.innerHeight;
+      var top=vv?Math.floor(vv.offsetTop||0):0;
+      if(h>0)m.style.maxHeight=(h-16)+'px';
+      // 🆕 v3.423 — the PHONE field is the LAST field: with nothing below it the
+      // scroller hits its limit before lifting it above the keypad. While the
+      // keyboard is open, add scroll room at the bottom equal to the keyboard
+      // height so even the last field can be pulled up into the visible band.
+      var kb=Math.max(0,window.innerHeight-h-top);
+      m.style.paddingBottom=kb>40?(kb+24)+'px':'';
+      // Keep the fixed overlay pinned inside the VISIBLE viewport even when the
+      // browser pans for an overlay keyboard (offsetTop>0 = we've been panned).
+      var bg=_bg();
+      if(bg)bg.style.transform=top>0?('translateY('+top+'px)'):'';
+    }catch(_e){}
+  }
+  // Force the focused field into the visible band of the modal by direct
+  // scrollTop math — coordinate-space safe, unlike scrollIntoView here.
+  function _reveal(t){
+    try{
+      var m=_openModal();if(!m||!t||!m.contains(t))return;
+      _clamp();
+      var vv=window.visualViewport;
+      var vTop=vv?(vv.offsetTop||0):0;
+      var vH=vv?vv.height:window.innerHeight;
+      var r=t.getBoundingClientRect();
+      // target: field sits ~35% down the VISIBLE area (label above it stays readable)
+      var want=vTop+vH*0.35;
+      var delta=r.top-want;
+      if(Math.abs(delta)>8)m.scrollTop+=delta;
+    }catch(_e){}
+  }
+  if(window.visualViewport){
+    window.visualViewport.addEventListener('resize',_clamp);
+    window.visualViewport.addEventListener('scroll',_clamp);
+  }
+  window.addEventListener('resize',_clamp);
+  document.addEventListener('focusin',function(ev){
+    try{
+      if(!_mob||!_mob.matches)return;
+      var t=ev.target;
+      if(!t||!/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))return;
+      var m=_openModal();if(!m||!m.contains(t))return;
+      _clamp();
+      // keyboard open animation timing varies wildly in Meta's WebView — retry
+      // the reveal as it settles; each pass is cheap and idempotent.
+      setTimeout(function(){_reveal(t);},250);
+      setTimeout(function(){_reveal(t);},650);
+      setTimeout(function(){_reveal(t);},1100);
+    }catch(_e){}
+  });
+  // When the keyboard CLOSES (field blurred), release the clamp + overlay shift
+  // so the modal gets its full height back for browsing the rest of the form.
+  document.addEventListener('focusout',function(){
+    setTimeout(function(){
+      try{
+        var a=document.activeElement;
+        if(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))return; // moved to next field
+        var m=_openModal();if(m){m.style.maxHeight='';m.style.paddingBottom='';}
+        var bg=_bg();if(bg)bg.style.transform='';
+      }catch(_e){}
+    },250);
+  });
+})();}catch(_e){}
+</script>
+<script>
+/* 🆕 2026-08-05 v4 — IN-APP BROWSER KEYBOARD FIX (WhatsApp + Instagram ads).
+   ROOT CAUSE of "typed email is invisible until keyboard is hidden": the
+   booking overlay (.mbg) is position:FIXED. In Meta/WhatsApp WebViews the
+   keyboard is an OVERLAY — the browser pans the DOCUMENT to bring the focused
+   input into view, but a fixed overlay is glued to the layout viewport and
+   does NOT pan with the document, so the caret ends up under the keypad.
+   v3.421–v3.423 tried to counter-translate the fixed overlay using
+   visualViewport offsets; live testing (owner deployed 5×) proved several
+   WebViews report stale/zero offsets, so the clamp never moved anything.
+   v4 stops fighting: while a modal is open ON A PHONE, the overlay is
+   converted to position:ABSOLUTE at the current scroll position — it becomes
+   part of the document, so the browser's NATIVE keyboard pan works exactly
+   like a plain web page and the typed text is always visible. The modal's
+   inner scroller is disabled (page scrolls instead) so there is only ONE
+   scroll context for the browser to pan.
+   Also neutralises the old v3.423 clamp (which re-adds an inner scroller on
+   focus) by re-clearing its styles AFTER its retry timers fire.
+   Desktop untouched. Every handler is try/catch fail-open — a quirk here must
+   NEVER block a paying customer from booking. */
+/* v4.2 (2026-08-05, after live video review):
+   - the v3.42x clamp above is now fully DISABLED (it re-clamped 3× per focus →
+     visible triple flicker + a phantom inner scroll area = "scroll twice").
+   - while the modal is open on a phone, the PAGE BEHIND is collapsed
+     (display:none on the modal's siblings inside #root). The document is then
+     exactly as tall as the pop-up — no more scrolling through acres of dark
+     curtain above/below, and only ONE scroll surface exists.
+   - scroll position of the events page is saved on open and restored on close. */
+try{(function(){
+  var _mob=window.matchMedia&&window.matchMedia('(max-width:480px)');
+  function _m(){return _mob&&_mob.matches;}
+  var _savedY=null; // events-page scroll position while a modal is open
+  function _apply(bg){
+    try{
+      if(!_m()||!bg)return;
+      // collapse the page behind on EVERY render pass (render() recreates the
+      // siblings each time, so this must be idempotent, not one-shot).
+      var root=document.getElementById('root');
+      if(root){
+        for(var i=0;i<root.children.length;i++){
+          var ch=root.children[i];
+          if(ch!==bg&&ch.style.display!=='none')ch.style.display='none';
+        }
+      }
+      if(bg._hodAbs)return;
+      bg._hodAbs=true;
+      // v4.3: jump to the pop-up's top ONLY on the very first open — render()
+      // recreates .mbg on every state change, and re-jumping to 0 mid-typing
+      // yanked the focused field back under the keyboard (live video 4:42 PM).
+      var firstOpen=(_savedY===null);
+      if(firstOpen){_savedY=window.scrollY||window.pageYOffset||0;}
+      bg.style.position='absolute';
+      bg.style.top='0px';
+      bg.style.bottom='auto';
+      bg.style.height='auto';
+      bg.style.minHeight='100vh';
+      bg.style.alignItems='flex-start';
+      bg.style.paddingTop='8px';
+      bg.style.paddingBottom='24px';
+      // a large backdrop-filter blur freezes scrolling on iOS — dim only.
+      bg.style.backdropFilter='none';
+      bg.style.webkitBackdropFilter='none';
+      bg.style.animation='none';
+      var m=bg.querySelector('.modal');
+      if(m){
+        // ONE scroll surface: the page itself. No inner scroller, no traps.
+        m.style.maxHeight='none';m.style.paddingBottom='';m.style.overflowY='visible';
+        m.style.overscrollBehavior='auto';
+        m.style.webkitOverflowScrolling='auto';
+      }
+      window.scrollTo(0,0); // pop-up starts at its top
+    }catch(_e){}
+  }
+  function _restore(){
+    try{
+      if(_savedY===null)return;
+      var y=_savedY;_savedY=null;
+      // render() has already rebuilt the page fresh (no display:none on the
+      // new siblings) — just put the user back where they were.
+      window.scrollTo(0,y);
+    }catch(_e){}
+  }
+  // Watch render(): the modal is recreated on every state change.
+  try{
+    var mo=new MutationObserver(function(){
+      try{
+        var bg=document.querySelector('.mbg');
+        if(bg)_apply(bg);
+        else if(_savedY!==null)_restore();
+      }catch(_e){}
+    });
+    mo.observe(document.body,{childList:true,subtree:true});
+  }catch(_e){}
+  try{var bg0=document.querySelector('.mbg');if(bg0)_apply(bg0);}catch(_e){}
+  // v4.3 — KEYBOARD ROOM + REVEAL. With an overlay keyboard the page can only
+  // pan as far as its own spare height; a pop-up trimmed to fit the screen has
+  // NO spare height, so bottom fields (phone number) stayed buried under the
+  // keypad. While a field is focused, temporarily give the dark curtain extra
+  // bottom room, then scroll the field into the upper (visible) part of the
+  // screen. Retries at 350/800ms as the keyboard settles. Room is removed when
+  // the field loses focus, so the "endless dark scrolling" never comes back.
+  function _reveal(t){
+    try{
+      if(!t||!t.getBoundingClientRect)return;
+      var vv=window.visualViewport;
+      var vis=(vv&&vv.height)?vv.height:window.innerHeight*0.45;
+      var r=t.getBoundingClientRect();
+      var target=vis*0.3; // put the field ~30% down the VISIBLE area
+      if(Math.abs(r.top-target)>12)window.scrollBy(0,r.top-target);
+    }catch(_e){}
+  }
+  // v4.4 — SAME CURE FOR THE "BOOK A TABLE" SHEET (#tbl-book-panel), which is
+  // its own position:fixed bottom drawer (+ fixed blurred #tbl-backdrop), so it
+  // had the exact same buried-input disease as .mbg. While a field inside it is
+  // focused: un-glue the sheet into the document at the current scroll spot,
+  // swap the backdrop to a blur-free absolute dim, add keyboard room via a
+  // spacer, reveal the field. Everything is restored when typing ends.
+  function _tblEnter(panel){
+    try{
+      if(panel._hodTblAbs)return;
+      panel._hodTblAbs=true;
+      panel._hodPrevCss=panel.style.cssText;
+      var y=window.scrollY||window.pageYOffset||0;
+      panel.style.position='absolute';
+      panel.style.top=(y+8)+'px';
+      panel.style.bottom='auto';
+      panel.style.transform='none';
+      panel.style.transition='none';
+      var bd=document.getElementById('tbl-backdrop');
+      if(bd){
+        bd._hodPrevCss=bd.style.cssText;
+        var docH=Math.max(document.documentElement.scrollHeight,window.innerHeight);
+        bd.style.position='absolute';
+        bd.style.top='0px';bd.style.left='0px';bd.style.right='0px';bd.style.bottom='auto';
+        bd.style.height=Math.max(docH,y+window.innerHeight)+'px';
+        bd.style.backdropFilter='none';
+        bd.style.webkitBackdropFilter='none';
+      }
+      if(!document.getElementById('hod-kb-spacer')){
+        var sp=document.createElement('div');
+        sp.id='hod-kb-spacer';
+        sp.style.cssText='height:70vh;pointer-events:none;';
+        document.body.appendChild(sp);
+      }
+    }catch(_e){}
+  }
+  function _tblExit(){
+    try{
+      var panel=document.getElementById('tbl-book-panel');
+      if(panel&&panel._hodTblAbs){
+        panel._hodTblAbs=false;
+        if(panel._hodPrevCss!=null)panel.style.cssText=panel._hodPrevCss;
+      }
+      var bd=document.getElementById('tbl-backdrop');
+      if(bd&&bd._hodPrevCss!=null){bd.style.cssText=bd._hodPrevCss;bd._hodPrevCss=null;}
+      var sp=document.getElementById('hod-kb-spacer');
+      if(sp)sp.remove();
+    }catch(_e){}
+  }
+  var _roomTimer=null;
+  document.addEventListener('focusin',function(ev){
+    try{
+      if(!_m())return;
+      var t=ev.target;
+      if(!t||!/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))return;
+      if(_roomTimer){clearTimeout(_roomTimer);_roomTimer=null;}
+      var bg=document.querySelector('.mbg');
+      var tbl=t.closest&&t.closest('#tbl-book-panel');
+      if(tbl){_tblEnter(tbl);}
+      else if(bg){bg.style.paddingBottom='70vh';} // spare height for the keyboard pan
+      else return;
+      setTimeout(function(){_reveal(t);},350);
+      setTimeout(function(){if(document.activeElement===t)_reveal(t);},800);
+    }catch(_e){}
+  });
+  document.addEventListener('focusout',function(){
+    try{
+      if(!_m())return;
+      if(_roomTimer)clearTimeout(_roomTimer);
+      _roomTimer=setTimeout(function(){
+        try{
+          var t=document.activeElement;
+          if(t&&/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))return; // moved to next field
+          var bg=document.querySelector('.mbg');
+          if(bg)bg.style.paddingBottom='24px';
+          _tblExit();
+        }catch(_e){}
+      },400);
+    }catch(_e){}
+  });
+})();}catch(_e){}
+</script>
+<script>
+/* 🆕 2026-08-05 — "OPEN IN BROWSER" escape bar for in-app browsers.
+   Detects Instagram / Facebook / WhatsApp-style Android WebViews and shows a
+   slim dismissible bar. Android: one tap bounces to the phone's real browser
+   via an intent: URL. iPhone: Apple allows no forced hand-off, so we show the
+   built-in menu instruction + copy the link. Fail-open; desktop untouched. */
+try{(function(){
+  var ua=navigator.userAgent||'';
+  var isInApp=/Instagram|FBAN|FBAV|FB_IAB/i.test(ua)||(/Android/i.test(ua)&&/\bwv\b/.test(ua));
+  if(!isInApp)return;
+  try{if(sessionStorage.getItem('hodInappBarHidden'))return;}catch(_e){}
+  var isAndroid=/Android/i.test(ua);
+  var bar=document.createElement('div');
+  bar.id='hod-inapp-bar';
+  bar.style.cssText='position:sticky;top:0;left:0;right:0;z-index:99999;background:#000;color:#fff;display:flex;align-items:center;gap:10px;padding:8px 12px;font-family:inherit;font-size:12px;font-weight:700;';
+  var msg=document.createElement('div');
+  msg.style.cssText='flex:1;line-height:1.35;';
+  msg.textContent=isAndroid?'Booking is smoother in your browser':'Smoother in Safari: tap \u22EF above \u2192 "Open in external browser"';
+  var btn=document.createElement('button');
+  btn.textContent=isAndroid?'OPEN IN BROWSER':'COPY LINK';
+  btn.style.cssText='background:#FF90E8;color:#000;border:2px solid #fff;border-radius:6px;padding:6px 10px;font-weight:900;font-size:11px;letter-spacing:.4px;cursor:pointer;white-space:nowrap;';
+  btn.onclick=function(){
+    try{
+      var url=location.href.replace(/^https?:\/\//,'');
+      if(isAndroid){
+        location.href='intent://'+url+'#Intent;scheme=https;action=android.intent.action.VIEW;end';
+      }else{
+        var full=location.href;
+        if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(full);}
+        btn.textContent='COPIED \u2713 \u2014 paste in Safari';
+      }
+    }catch(_e){}
+  };
+  var x=document.createElement('button');
+  x.textContent='\u2715';
+  x.setAttribute('aria-label','Dismiss');
+  x.style.cssText='background:none;border:none;color:#fff;font-size:14px;font-weight:900;cursor:pointer;padding:4px;';
+  x.onclick=function(){try{bar.remove();sessionStorage.setItem('hodInappBarHidden','1');}catch(_e){}};
+  bar.appendChild(msg);bar.appendChild(btn);bar.appendChild(x);
+  function _mount(){try{document.body.insertBefore(bar,document.body.firstChild);}catch(_e){}}
+  if(document.body)_mount();else document.addEventListener('DOMContentLoaded',_mount);
+})();}catch(_e){}
 </script>
 </body>
 </html>

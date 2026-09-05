@@ -1036,7 +1036,198 @@ const migrateStaffAuthVersions = functionsV1.region("asia-south1").https.onReque
   }
 });
 
+// Boss/admin/manager-only historical bill read. Strict Firestore rules keep
+// financial collections out of the browser; this function returns only the
+// bounded fields needed to reproduce the original printed bill.
+function billString(value, max = 160) {
+  return String(value == null ? "" : value).slice(0, max);
+}
+function billNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+function billCreatedAtMs(value) {
+  if (value && typeof value.toMillis === "function") return value.toMillis();
+  const ms = new Date(value || "").getTime();
+  return Number.isFinite(ms) ? ms : null;
+}
+function safeItems(value) {
+  return (Array.isArray(value) ? value : []).slice(0, 200).map((item) => ({
+    n: billString(item && item.n, 160),
+    p: billNumber(item && item.p),
+    qty: billNumber(item && item.qty),
+    ...((item && (item.t === "food" || item.t === "drink")) ? { t: item.t } : {}),
+    ...((item && typeof item.alc === "boolean") ? { alc: item.alc } : {}),
+  }));
+}
+function safeAmounts(value) {
+  const a = value && typeof value === "object" ? value : {};
+  return {
+    subtotal: billNumber(a.subtotal), serviceCharge: billNumber(a.serviceCharge),
+    cgst: billNumber(a.cgst), sgst: billNumber(a.sgst),
+    discount: billNumber(a.discount), roundOff: billNumber(a.roundOff),
+    total: billNumber(a.total),
+    ...(Number.isFinite(Number(a.happyHourDiscount)) ? { happyHourDiscount: Number(a.happyHourDiscount) } : {}),
+    ...(Number.isFinite(Number(a.discountPct)) ? { discountPct: Number(a.discountPct) } : {}),
+  };
+}
+function printedBillDto(id, data) {
+  const d = data || {};
+  const destination = Array.isArray(d.destinations) ? String(d.destinations[0] || "") : "";
+  const tabletFloor = ["ground", "first", "rooftop"].includes(d.tabletFloor)
+    ? d.tabletFloor
+    : destination.startsWith("gf") ? "ground"
+      : destination.startsWith("rt") ? "rooftop"
+        : destination.startsWith("ff") ? "first" : null;
+  return {
+    id: billString(id, 320), billNumber: billString(d.billNumber, 80),
+    tableId: billString(d.tableId, 80), floorLabel: billString(d.floorLabel, 100),
+    customerName: billString(d.customerName, 160),
+    partySize: typeof d.partySize === "number" ? d.partySize : null,
+    staff: billString(d.staff, 120), items: safeItems(d.items),
+    amounts: safeAmounts(d.amounts), paymentMethod: billString(d.paymentMethod, 40),
+    tenders: Array.isArray(d.tenders) && d.tenders.length
+      ? d.tenders.slice(0, 20).map((t) => ({ method: billString(t && t.method, 40), amount: billNumber(t && t.amount) }))
+      : null,
+    isDuplicate: d.isDuplicate === true, roundBill: d.roundBill === true,
+    approvedBy: billString(d.approvedBy, 120), notes: billString(d.notes, 500),
+    time: billString(d.time, 80), createdAtMs: billCreatedAtMs(d.createdAt),
+    tabletFloor,
+  };
+}
+function ledgerBillDto(id, data, fallbackSerial) {
+  const d = data || {};
+  const items = safeItems(d.items);
+  const subtotal = billNumber(d.subtotal) || items.reduce((sum, item) => sum + item.p * item.qty, 0);
+  const serviceCharge = billNumber(d.serviceCharge);
+  const tax = billNumber(d.tax);
+  const total = billNumber(d.totalBill) || subtotal + serviceCharge + tax;
+  return {
+    id: `billdue:${billString(id, 300)}`,
+    billNumber: billString(d.ncInvoiceNumber || fallbackSerial, 80),
+    tableId: "NC", floorLabel: billString(`NC · ${String(d.role || d.kind || "").toUpperCase()}`, 100),
+    customerName: billString(d.customerName, 160), partySize: null,
+    staff: billString(d.staff, 120), items,
+    amounts: { subtotal, serviceCharge, cgst: tax / 2, sgst: tax / 2, discount: 0, roundOff: 0, total },
+    paymentMethod: billString(d.paymentMethod || "NC", 40).toUpperCase(),
+    tenders: null, isDuplicate: false, roundBill: false,
+    approvedBy: billString(d.approvedBy, 120), notes: "", time: "",
+    createdAtMs: billCreatedAtMs(d.createdAt), tabletFloor: null,
+  };
+}
+function billCandidates(raw) {
+  const values = new Set([raw, raw.toUpperCase()]);
+  if (/^\d{1,5}$/.test(raw)) {
+    const now = new Date();
+    const month = Number(new Intl.DateTimeFormat("en", { timeZone: "Asia/Kolkata", month: "numeric" }).format(now));
+    const year = Number(new Intl.DateTimeFormat("en", { timeZone: "Asia/Kolkata", year: "numeric" }).format(now));
+    const fyStart = month >= 4 ? year : year - 1;
+    for (const y of [fyStart, fyStart - 1]) {
+      const suffix = String((y + 1) % 100).padStart(2, "0");
+      values.add(`HOD/${y}-${suffix}/${raw.padStart(5, "0")}`);
+      const compact = String(y).slice(2) + suffix;
+      values.add(`NC${compact}${raw.padStart(3, "0")}`);
+      if (raw.length > 3) values.add(`NC${compact}${raw}`);
+    }
+  }
+  return Array.from(values).slice(0, 10);
+}
+function operationalNightBounds(night) {
+  const start = new Date(`${night}T01:30:00.000Z`);
+  return {
+    start: admin.firestore.Timestamp.fromDate(start),
+    end: admin.firestore.Timestamp.fromMillis(start.getTime() + 24 * 60 * 60 * 1000),
+  };
+}
+
+const searchPrintedBills = functionsV1.region("asia-south1").https.onRequest(async (req, res) => {
+  setCors(res);
+  if (req.method === "OPTIONS") { res.status(204).send(""); return; }
+  if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "invalid_input" }); return; }
+  try {
+    const caller = await callerClaims(req);
+    const roles = caller ? (Array.isArray(caller.roles) ? caller.roles : [caller.role]) : [];
+    if (!caller || !roles.some((role) => ["boss", "admin", "manager"].includes(String(role)))) {
+      res.status(403).json({ ok: false, reason: "forbidden" }); return;
+    }
+    const body = req.body || {};
+    const raw = String(body.query || "").trim();
+    const night = String(body.night || "").trim();
+    if (raw.length > 100 || (night && !/^\d{4}-\d{2}-\d{2}$/.test(night)) || (!raw && !night)) {
+      res.status(400).json({ ok: false, reason: "invalid_input" }); return;
+    }
+    const results = new Map();
+    if (night) {
+      const bounds = operationalNightBounds(night);
+      const [prints, ledger] = await Promise.all([
+        db.collection("posKOTs").where("createdAt", ">=", bounds.start)
+          .where("createdAt", "<", bounds.end).limit(500).get(),
+        db.collection("billDue").where("night", "==", night).limit(100).get(),
+      ]);
+      const term = raw && raw.toUpperCase() !== "NC" ? raw.toLowerCase() : "";
+      prints.docs.forEach((snap) => {
+        const data = snap.data();
+        if (data.kind !== "bill" || data.tableId !== "NC") return;
+        const bill = printedBillDto(snap.id, data);
+        const hay = `${bill.customerName} ${bill.approvedBy} ${bill.billNumber}`.toLowerCase();
+        if (!term || hay.includes(term)) results.set(bill.billNumber || bill.id, bill);
+      });
+      ledger.docs.forEach((snap) => {
+        const bill = ledgerBillDto(snap.id, snap.data());
+        if (!bill.billNumber || results.has(bill.billNumber)) return;
+        const hay = `${bill.customerName} ${bill.approvedBy} ${bill.billNumber}`.toLowerCase();
+        if (!term || hay.includes(term)) results.set(bill.billNumber, bill);
+      });
+    } else {
+      const candidates = billCandidates(raw);
+      const ncCandidates = candidates.filter((value) => /^NC\d{4,}$/i.test(value));
+      const [printSnaps, ledgerSnaps] = await Promise.all([
+        Promise.all(candidates.map((value) =>
+          db.collection("posKOTs").where("billNumber", "==", value).limit(10).get())),
+        Promise.all(ncCandidates.map((value) =>
+          db.collection("billDue").where("ncInvoiceNumber", "==", value.toUpperCase()).limit(10).get())),
+      ]);
+      printSnaps.forEach((snap) => snap.docs.forEach((doc) => {
+        if (doc.data().kind === "bill") results.set(doc.id, printedBillDto(doc.id, doc.data()));
+      }));
+      ledgerSnaps.forEach((snap, index) => snap.docs.forEach((doc) => {
+        const bill = ledgerBillDto(doc.id, doc.data(), ncCandidates[index]);
+        if (![...results.values()].some((item) => item.billNumber === bill.billNumber)) results.set(bill.id, bill);
+      }));
+      const looksLikeName = /[a-z]/i.test(raw) && !/^(HOD|NC\d)/i.test(raw);
+      const ncQuery = /^nc/i.test(raw);
+      if (results.size === 0 && (looksLikeName || ncQuery)) {
+        const recent = await db.collection("posKOTs").orderBy("createdAt", "desc").limit(500).get();
+        const digits = raw.replace(/\D/g, "");
+        recent.docs.forEach((doc) => {
+          if (doc.data().kind !== "bill" || doc.data().tableId !== "NC") return;
+          const bill = printedBillDto(doc.id, doc.data());
+          const hay = `${bill.customerName} ${bill.approvedBy} ${bill.billNumber}`.toLowerCase();
+          if (raw.toUpperCase() === "NC" || hay.includes(raw.toLowerCase())
+              || (digits.length >= 3 && bill.billNumber.replace(/\D/g, "").includes(digits))) {
+            results.set(bill.id, bill);
+          }
+        });
+        if (ncQuery && results.size === 0) {
+          recent.docs.forEach((doc) => {
+            if (doc.data().kind === "bill" && doc.data().tableId === "NC") {
+              results.set(doc.id, printedBillDto(doc.id, doc.data()));
+            }
+          });
+        }
+      }
+    }
+    const bills = Array.from(results.values())
+      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+      .slice(0, night ? 100 : 40);
+    res.json({ ok: true, bills });
+  } catch (error) {
+    functionsV1.logger.error("searchPrintedBills failed", { code: "internal", error: String(error && error.message || error) });
+    res.status(500).json({ ok: false, reason: "error" });
+  }
+});
+
 module.exports = {
   bootstrapStaffAuth, staffLogin, setStaffPin, setManagerPin, redeemTableWallet, releaseUnusedAllocatedTable, manageStaffAccess, enforceStaffAuthVersion,
-  migrateStaffPins, migrateStaffAuthVersions,
+  migrateStaffPins, migrateStaffAuthVersions, searchPrintedBills,
 };
