@@ -51,6 +51,10 @@ service cloud.firestore {
         request.auth.token.boss == true || tokenHasAnyRole(['admin'])
       ));
     }
+    function canManageMenu() {
+      return isManagement()
+        || (isStaff() && request.auth.token.menuAccess == true);
+    }
     function isPrivilegedRoster(data) {
       return (data.role is string && data.role in ['admin', 'manager'])
         || (data.roles is list && data.roles.hasAny(['admin', 'manager']));
@@ -166,10 +170,11 @@ service cloud.firestore {
     match /customerFeedback/{id} { allow read, write: if isManagement(); }
     match /feedback/{id} { allow read, write: if isManagement(); }
 
-    // Public, non-sensitive catalogue data. Mutations remain management-only.
+    // Public, non-sensitive catalogue data. Explicit menu access is a
+    // server-minted capability and does not grant Boss Mode.
     match /events/{id} { allow read: if true; allow write: if isManagement(); }
-    match /menuCategories/{id} { allow read: if true; allow write: if isManagement(); }
-    match /venueMenu/{id} { allow read: if true; allow write: if isManagement(); }
+    match /menuCategories/{id} { allow read: if true; allow write: if canManageMenu(); }
+    match /venueMenu/{id} { allow read: if true; allow write: if canManageMenu(); }
     match /promo_codes/{id} { allow read: if true; allow write: if isManagement(); }
     match /music_library/{id} { allow read: if true; allow write: if isManagement(); }
     match /music_queue/{id} { allow read: if true; allow write: if isManagement(); }
@@ -217,9 +222,9 @@ service cloud.firestore {
     match /posAggregatorOrders/{id} { allow read, write: if isCaptain() || isBar(); }
     match /digitoryItemMap/{id} { allow read: if isServiceOps(); allow write: if isManagement(); }
 
-    // Operational configuration is readable by modes that render it, but only
-    // managers can alter configuration/menu policy.
-    match /posMenuOverrides/{id} { allow read: if isStaff(); allow write: if isManagement(); }
+    // Menu overrides are writable by management or staff carrying the explicit
+    // menuAccess claim. Other operational configuration remains management-only.
+    match /posMenuOverrides/{id} { allow read: if isStaff(); allow write: if canManageMenu(); }
     match /appSettings/{id} { allow read: if isStaff(); allow write: if isManagement(); }
 
     // Service requests and operational records.
