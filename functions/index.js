@@ -638,6 +638,7 @@ exports.setStaffPin = staffAuth.setStaffPin;
 exports.setManagerPin = staffAuth.setManagerPin;
 exports.redeemTableWallet = staffAuth.redeemTableWallet;
 exports.releaseUnusedAllocatedTable = staffAuth.releaseUnusedAllocatedTable;
+exports.searchPrintedBills = staffAuth.searchPrintedBills;
 exports.manageStaffAccess = staffAuth.manageStaffAccess;
 exports.mirrorPosKotToKds = require("./kdsMirror").mirrorPosKotToKds;
 exports.enforceStaffAuthVersion = staffAuth.enforceStaffAuthVersion;
