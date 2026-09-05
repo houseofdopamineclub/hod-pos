@@ -15,6 +15,7 @@ import {
   subscribeToEdcDefaultVendor, setEdcDefaultVendor, type EdcDefaultVendor,
 } from "@/lib/firestore";
 import { FEATURES } from "@/lib/feature-flags";
+import { canAccessBossMode } from "@/lib/mode-access";
 import { checkManagerPin, getManagerPinInfo, setManagerPin, type ManagerPinInfo } from "@/lib/manager-pin";
 import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp } from "@/lib/manager-otp";
 import { centeredPinPrompt, centeredTextPrompt, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
@@ -544,10 +545,10 @@ export default function AdminPage() {
     setEdcSaving(false);
   };
 
-  if (!hasRole("admin", "manager")) {
+  if (!canAccessBossMode(currentStaff)) {
     return (
       <div className="min-h-screen flex items-center justify-center" style={{ background: "#F4F4F0" }}>
-        <p style={{ fontWeight: 700, color: "#000" }}>Access denied. Manager or Admin role required.</p>
+        <p style={{ fontWeight: 700, color: "#000" }}>Access denied. Boss / Owner access required.</p>
       </div>
     );
   }

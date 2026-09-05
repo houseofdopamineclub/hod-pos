@@ -4,6 +4,11 @@ import { useStaff } from "@/lib/staff-context";
 import { STAFF_AUTH_ENABLED } from "@/lib/staff-auth";
 import { seedDefaultStaff, seedDefaultAggregatorSettings } from "@/lib/firestore";
 import { FEATURES } from "@/lib/feature-flags";
+import {
+  canAccessBossMode,
+  hasOperationalManagerAccess,
+  staffRoles,
+} from "@/lib/mode-access";
 import type { StaffRole } from "@/lib/types";
 
 // 🆕 2026-05-27 v3.107 (Khushi LIVE) — TWO-FIELD STAFF LOGIN + abstract orbs.
@@ -63,7 +68,7 @@ const TILE_MODE: Record<ModeKey, StaffRole> = {
 const TILES: PendingMode[] = [
   { key: "bar",     href: "/bar",     label: "Bar/Cashier Mode", roles: ["bartender"],      authMode: "id-pin" },
   { key: "captain", href: "/captain", label: "Captain Mode", roles: ["captain"],            authMode: "id-pin" },
-  { key: "boss",    href: "/admin",   label: "Boss Mode",    roles: ["admin", "manager"],   authMode: "pin"    },
+  { key: "boss",    href: "/admin",   label: "Boss Mode",    roles: ["admin"],              authMode: "pin"    },
   { key: "door",    href: "/door",    label: "Door Mode",    roles: ["hostess"],            authMode: "id-pin" },
   { key: "kds",     href: "/kitchen", label: "KDS",          roles: ["chef", "captain"],    authMode: "id-pin" },
   // 🆕 v3.239 — MENU mode: gated behind the Boss PIN (admin/manager), same as
@@ -315,22 +320,21 @@ export default function LoginPage() {
   };
 
   // ── 2026-07-07 (Khushi) — After login, tiles visible = role-based.
-  // admin/manager → ALL; hostess → door; bartender → bar; captain/steward →
-  // captain; chef → kds; menuAccess=true → menu. HOD App = everyone always.
+  // Managers retain broad operational mode access, but Boss Mode is separate:
+  // only the explicit Boss/Admin role may enter it.
   const visibleKeys: ModeKey[] = (() => {
     if (!currentStaff) return [];
-    const myRoles = new Set<StaffRole>(
-      currentStaff.roles && currentStaff.roles.length > 0 ? currentStaff.roles : [currentStaff.role]
-    );
-    const isAdmin = myRoles.has("admin") || myRoles.has("manager");
+    const myRoles = staffRoles(currentStaff);
+    const isBoss = canAccessBossMode(currentStaff);
+    const isManager = hasOperationalManagerAccess(currentStaff);
     const keys: ModeKey[] = [];
-    if (FEATURES.doorMode    && (isAdmin || myRoles.has("hostess")))                          keys.push("door");
-    if (FEATURES.barMode     && (isAdmin || myRoles.has("bartender") || myRoles.has("cashier"))) keys.push("bar");
-    if (FEATURES.captainMode && (isAdmin || myRoles.has("captain")   || myRoles.has("steward"))) keys.push("captain");
-    if (FEATURES.admin       && isAdmin)                                                      keys.push("boss");
-    if (FEATURES.kitchenMode && (isAdmin || myRoles.has("chef")))                            keys.push("kds");
-    if (FEATURES.admin       && (isAdmin || !!currentStaff.menuAccess))                      keys.push("menu");
-    if (FEATURES.admin       && (isAdmin || !!currentStaff.eventsAccess))                    keys.push("events");
+    if (FEATURES.doorMode    && (isManager || myRoles.has("hostess")))                          keys.push("door");
+    if (FEATURES.barMode     && (isManager || myRoles.has("bartender") || myRoles.has("cashier"))) keys.push("bar");
+    if (FEATURES.captainMode && (isManager || myRoles.has("captain")   || myRoles.has("steward"))) keys.push("captain");
+    if (FEATURES.admin       && isBoss)                                                         keys.push("boss");
+    if (FEATURES.kitchenMode && (isManager || myRoles.has("chef")))                            keys.push("kds");
+    if (FEATURES.admin       && (isManager || !!currentStaff.menuAccess))                      keys.push("menu");
+    if (FEATURES.admin       && (isManager || !!currentStaff.eventsAccess))                    keys.push("events");
     keys.push("hodApp"); // everyone after login
     return keys;
   })();

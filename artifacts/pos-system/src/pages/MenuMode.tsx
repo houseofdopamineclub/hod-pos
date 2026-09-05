@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
+import { canAccessMenu } from "@/lib/mode-access";
 import MenuEditor from "@/pages/MenuEditor";
 import MenuCRM from "@/pages/MenuCRM";
 
@@ -39,7 +40,7 @@ export default function MenuMode() {
   // now ALSO opens this gate. The toggle already showed the 📖 MENU tile on the
   // home screen, but this older role check slammed the door with "Access
   // denied" — the exact bug hit by bar/captain staff granted menu access.
-  if (!hasRole("admin", "manager") && !currentStaff?.menuAccess) {
+  if (!canAccessMenu(currentStaff)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-4" style={{ background: CREAM, color: INK, fontFamily: FONT }}>
         <p style={{ fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase" }}>Access denied. Ask the owner for Menu access (Boss → Staff).</p>
