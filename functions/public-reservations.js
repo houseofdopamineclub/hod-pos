@@ -1385,8 +1385,12 @@ function whatsappMessage(ctx) {
     + '&s=' + encodeURIComponent(String(ctx.data.walletSecret || ''));
   if (v.isTable) {
     return {
-      to: v.phone, template: 'table_confirmed',
-      params: [v.name, v.date, v.arrival, v.tableId || (v.tableType === 'vip' ? 'VVIP TABLE FOR 6' : 'TABLE FOR 4'), v.floor, String(v.qty), link],
+      to: v.phone, template: 'booking_confirmed',
+      params: [
+        v.name, v.date, v.arrival,
+        (v.tableId || (v.tableType === 'vip' ? 'VVIP TABLE FOR 6' : 'TABLE FOR 4')) + ' (' + v.floor + ')',
+        String(v.qty), link,
+      ],
     };
   }
   if (v.entryType.indexOf('guestlist') === 0) throw new Error('notification_unavailable');
@@ -1418,7 +1422,18 @@ async function sendZeptoMail(message) {
       htmlbody: message.htmlContent,
     }),
   });
-  if (!response.ok) throw new Error('provider_rejected');
+  if (!response.ok) {
+    let detail = {};
+    try { detail = await response.json(); } catch (_) { /* response was not JSON */ }
+    const providerError = detail && detail.error && typeof detail.error === 'object' ? detail.error : {};
+    console.error('Meta template rejected', {
+      status: response.status,
+      code: providerError.code || null,
+      subcode: providerError.error_subcode || null,
+      type: providerError.type || null,
+    });
+    throw new Error('provider_rejected');
+  }
 }
 
 async function sendMetaTemplate(message) {
