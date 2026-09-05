@@ -52,7 +52,7 @@ fbq('track', 'PageView');
   window.addEventListener("unhandledrejection",function(ev){try{if(_benign(ev&&ev.reason)){ev.preventDefault();if(ev.stopImmediatePropagation)ev.stopImmediatePropagation();}}catch(_e){}},true);
 }catch(_e){}})();
 </script>
-<script>window.HOD_BUILD="v3.427";try{console.log("%c[HOD] customer-site build "+window.HOD_BUILD+" (streamlined table booking + restored WhatsApp contract)","color:#23A094;font-weight:700");}catch(e){}
+<script>window.HOD_BUILD="v3.428";try{console.log("%c[HOD] customer-site build "+window.HOD_BUILD+" (ticket WhatsApp sequencing + booking UX defaults)","color:#23A094;font-weight:700");}catch(e){}
 // Tiny VISIBLE build badge so a non-technical owner can verify a deploy landed
 // at a glance (no dev-tools needed). Unobtrusive, bottom-right, low opacity.
 try{document.addEventListener("DOMContentLoaded",function(){var b=document.createElement("div");b.textContent="build "+window.HOD_BUILD;b.style.cssText="position:fixed;right:6px;bottom:6px;z-index:2147483647;font:600 9px/1 ui-monospace,monospace;color:rgba(0,0,0,.40);background:rgba(0,0,0,.08);padding:2px 5px;border-radius:5px;pointer-events:none;letter-spacing:.5px;";document.body.appendChild(b);});}catch(e){}</script>
@@ -4287,7 +4287,13 @@ function saveBooking(paymentId){
       _tplName = 'ticket_confirmed' + _suffix;
       _tplParams = [_name, _evt, _date, _tierLabel + ' × ' + _qty, _amt, _link];
     }
-    if (_tplName) _HOD_sendWhatsAppTemplate(ref, walletSecret);
+    // Wait for createPublicBooking before the secure sender validates this ref.
+    if (_tplName) {
+      S._bookingCreatePromise.then(function(result){
+        if(!result||result.ref!==ref)throw new Error('booking_reference_mismatch');
+        return _HOD_sendWhatsAppTemplate(ref,walletSecret);
+      }).catch(function(){console.warn('Booking WhatsApp not sent');});
+    }
   } catch (_waErr) { console.warn('Booking WhatsApp not sent'); }
   // ── Fire social proof toast to all connected users
   showSocialProofToast(booking, ev.title);
@@ -5577,28 +5583,35 @@ function renderDirectTableBooking(){
     return x;
   }
   var name=input('text','Your full name');field('Full Name',name);
-  var phone=input('tel','+91 98765 43210');phone.inputMode='tel';field('Phone Number with Country Code',phone);
+  var countryCode=input('tel','+91');countryCode.value='+91';countryCode.inputMode='tel';
+  countryCode.style.width='88px';countryCode.style.flex='0 0 88px';countryCode.style.textAlign='center';
+  var phone=input('tel','98765 43210');phone.inputMode='tel';phone.style.flex='1 1 auto';
+  var phoneRow=document.createElement('div');phoneRow.style.cssText='display:flex;gap:8px;width:100%;';
+  phoneRow.appendChild(countryCode);phoneRow.appendChild(phone);field('Phone Number',phoneRow);
   var email=input('email','your@email.com (optional)');field('Email Address (Optional)',email);
+  var floorManuallyChosen=false;
   var floor=_hodDD({
     options:[
       {value:'dance',label:'🎧 Ground Floor · Dance & DJ'},
       {value:'dining',label:'🍽 First Floor / Dining · Lounge & Garden'},
       {value:'rooftop',label:'🌿 Rooftop · Open Air'}
     ],
-    value:'dance',
+    value:'dining',
     btnCss:'border-radius:10px;padding:13px 14px;background:#FFD700;box-shadow:3px 3px 0 #000;font-weight:900;',
-    onChange:function(){rebuild();}
+    onChange:function(){floorManuallyChosen=true;rebuild();}
   });field('Choose Your Floor',floor);
   var party=_hodDD({
     options:[],value:'2',
-    btnCss:'border-radius:10px;padding:13px 14px;background:#fff;box-shadow:3px 3px 0 rgba(0,0,0,.14);font-weight:900;'
+    btnCss:'border-radius:10px;padding:13px 14px;background:#fff;box-shadow:3px 3px 0 rgba(0,0,0,.14);font-weight:900;',
+    onChange:function(){scheduleAutoFloor();}
   });field('Crew Size',party);
   var date=input('date','');var now=new Date();var today=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
   date.min=today;date.max=(function(){var d=new Date();d.setDate(d.getDate()+30);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');})();
-  date.value=(ev&&ev.date>=today)?ev.date:today;field('Date',date);
+  date.value=(ev&&ev.date>=today)?ev.date:today;date.onchange=function(){scheduleAutoFloor();};field('Date',date);
   var arrival=_hodDD({
     options:[],value:'',placeholder:'Choose your arrival time',
-    btnCss:'border-radius:10px;padding:13px 14px;background:#fff;box-shadow:3px 3px 0 rgba(0,0,0,.14);font-weight:900;'
+    btnCss:'border-radius:10px;padding:13px 14px;background:#fff;box-shadow:3px 3px 0 rgba(0,0,0,.14);font-weight:900;',
+    onChange:function(){scheduleAutoFloor();}
   });field('Arrival Time',arrival);
   var err=document.createElement('div');err.style.cssText='display:none;color:#FF5733;font-size:12px;font-weight:900;line-height:1.5;margin:4px 0 12px;padding:10px;background:#FFF2D8;border:2px solid #000;border-radius:8px;';card.appendChild(err);
   var submit=el('button','btn-pay');submit.textContent='Book My Table →';
@@ -5615,13 +5628,34 @@ function renderDirectTableBooking(){
     var oldTime=arrival.value;
     arrival._setOptions(slots.map(function(t){return {value:t,label:t+' · ARRIVAL'};}));
     arrival.value=slots.indexOf(oldTime)>=0?oldTime:slots[0];
+    scheduleAutoFloor();
+  }
+  var autoFloorTimer=null,autoFloorSeq=0;
+  function scheduleAutoFloor(){if(autoFloorTimer)clearTimeout(autoFloorTimer);autoFloorTimer=setTimeout(checkDiningDefault,120);}
+  function bookingMinutes(v){
+    var m=/^(\d{1,2}):([03]0)\s(AM|PM)$/i.exec(String(v||'').trim());if(!m)return-1;
+    var h=Number(m[1]);if(h===12)h=0;if(m[3].toUpperCase()==='PM')h+=12;var n=h*60+Number(m[2]);return n===0?1440:n;
+  }
+  function checkDiningDefault(){
+    if(floorManuallyChosen||floor.value!=='dining'||!date.value||!arrival.value)return;
+    var seq=++autoFloorSeq,ps=Number(party.value)||2,at=bookingMinutes(arrival.value);
+    hodPublicEndpoint(TABLE_AVAILABILITY_URL,{date:date.value,floor:'dining'}).then(function(result){
+      if(seq!==autoFloorSeq||floorManuallyChosen||floor.value!=='dining')return;
+      var fitting=(_HOD_TABLES.dining.tables||[]).filter(function(t){return Number(t.seats)>=ps;});
+      var occupied=(result&&result.occupied)||[];
+      var allBooked=fitting.length>0&&fitting.every(function(t){
+        return occupied.some(function(o){return o.tableId===t.id&&Math.abs(bookingMinutes(o.arrivalTime)-at)<120;});
+      });
+      if(allBooked){floor._setValue('rooftop',true);rebuild();showToast('Dining is fully booked for that time, so we selected Rooftop.','ok',5000);}
+    }).catch(function(){});
   }
   rebuild();
   submit.onclick=function(){
     err.style.display='none';
-    var cleanName=name.value.trim(),rawPhone=phone.value.trim(),cleanPhone=rawPhone.replace(/\D/g,''),cleanEmail=email.value.trim();
+    var cleanName=name.value.trim(),ccDigits=countryCode.value.replace(/\D/g,''),localDigits=phone.value.replace(/\D/g,'').replace(/^0+/,''),
+      cleanPhone=ccDigits+localDigits,cleanEmail=email.value.trim();
     if(cleanName.length<2||!/[A-Za-z]/.test(cleanName)){err.textContent='Please enter a valid full name.';err.style.display='block';return;}
-    if(rawPhone.charAt(0)!=='+'||cleanPhone.length<10||cleanPhone.length>15){err.textContent='Please include the country code, for example +91 98765 43210.';err.style.display='block';return;}
+    if(countryCode.value.trim().charAt(0)!=='+'||ccDigits.length<1||ccDigits.length>4||localDigits.length<6||cleanPhone.length<10||cleanPhone.length>15){err.textContent='Please enter a valid country code and phone number.';err.style.display='block';return;}
     if(cleanEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)){err.textContent='Please enter a valid email address, or leave it blank.';err.style.display='block';return;}
     if(!date.value||date.value<today){err.textContent='Please choose today or a future date.';err.style.display='block';return;}
     var idem=(function(){try{var a=new Uint8Array(24);crypto.getRandomValues(a);return Array.from(a,function(b){return b.toString(16).padStart(2,'0');}).join('');}catch(_){return Date.now().toString(36)+Math.random().toString(36).slice(2).repeat(3);}})();
