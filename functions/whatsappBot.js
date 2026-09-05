@@ -1979,6 +1979,7 @@ function buildSystemPrompt(kbEntries, events, publishedInstructions = "") {
 📍 VENUE:
 - Address: 36, 4th B Cross, 5th Block Koramangala, Bengaluru 560095
 - 🚨 CONTACT NUMBER IS ALWAYS *+91 96864 44906* (9686444906) for ALL queries, corporate, bookings, complaints — NEVER use any other phone number under any circumstance
+- The official Instagram handle is *@hod_club*. NEVER write or recommend *@hodclub*.
 - The club is open from *12 PM to 1 AM*.
 - Events start from *8 PM* and run until *1 AM*.
 - These venue hours override any conflicting information in the knowledge base.
@@ -2976,7 +2977,7 @@ function validateBusinessEnquiry(data) {
 }
 function businessEnquiryReply(category, formUrl) {
   const noun = category === "dj" ? "DJ request" : "collaboration request";
-  return `${ENQUIRY_CONFIRMATION}\n\nPlease complete your ${noun} form here:\n${formUrl}\n\nSubmitting an enquiry does not confirm approval, payment, free entry, or a performance date.`;
+  return `Thanks for reaching out about your ${noun}.\nPlease complete this form so our team can review it:\n${formUrl}\n\n${ENQUIRY_CONFIRMATION}\n\nSubmitting an enquiry does not confirm approval, payment, free entry, or a performance date.`;
 }
 function buildBusinessFlowMessage(to, flowId, token, category) {
   if (!flowId || !token) return null;
@@ -3804,10 +3805,16 @@ async function processMessageUnderLease(phone, message, sendFn, sourceInfo) {
   );
 }
 
+function welcomeMessage(isInstagram = false) {
+  const instagramDetails = isInstagram
+    ? `\n\n🎟️ Book tickets and tables at *hodclub.in*\n☎️ For assistance, call *+91 96864 44906*`
+    : "";
+  return `Hey! Welcome to *House of Dopamine* 🔥\n\nI'm your HOD concierge — just chat with me naturally! 💬\n\nYou can:\n🎟️ Book event tickets\n🪑 Reserve a table\n🎁 Get on the guestlist\n💡 Ask anything — menu, music, dress code, parking\n\n*Guestlist policy:* ladies are free throughout; couples are free before 9 PM; stag cover is payable at the venue throughout.\n\nWhat's the vibe tonight? 🎵${instagramDetails}`;
+}
+
 async function sendWelcomeMessage(phone, sendFn) {
   const _send = sendFn || sendWhatsApp;
-  return _send(phone,
-    `Hey! Welcome to *House of Dopamine* 🔥\n\nI'm your HOD concierge — just chat with me naturally! 💬\n\nYou can:\n🎟️ Book event tickets\n🪑 Reserve a table\n🎁 Get on the guestlist\n💡 Ask anything — menu, music, dress code, parking\n\n*Guestlist policy:* ladies are free throughout; couples are free before 9 PM; stag cover is payable at the venue throughout.\n\nWhat's the vibe tonight? 🎵`);
+  return _send(phone, welcomeMessage(String(phone).startsWith("ig_")));
 }
 
 
