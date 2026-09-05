@@ -16,6 +16,7 @@ import type {
   HodBusinessEnquiry,
   HodBusinessEnquiryCursor,
   HodBusinessEnquiryStatus,
+  StoredBillDoc,
 } from "./firestore-hod";
 
 const env = (import.meta as { env?: Record<string, string | boolean | undefined> }).env;
@@ -256,6 +257,29 @@ export async function serverReleaseUnusedAllocatedTable(
     : json?.reason === "forbidden"
       ? "Empty-table release access denied"
       : "Table release service unavailable");
+}
+
+/** Boss Mode historical bill lookup. Financial bill/NC truth is read by the
+ * Admin SDK after the signed staff session and live manager role are checked. */
+export async function serverSearchPrintedBills(
+  rawQuery: string,
+  night?: string,
+): Promise<StoredBillDoc[]> {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Manager login required");
+  const idToken = await user.getIdToken();
+  const { status, json } = await post("/searchPrintedBills", {
+    query: String(rawQuery || "").trim(),
+    ...(night ? { night } : {}),
+  }, idToken);
+  if (status >= 200 && status < 300 && json?.ok && Array.isArray(json.bills)) {
+    return json.bills as unknown as StoredBillDoc[];
+  }
+  throw new Error(status === 403
+    ? "Boss bill search access denied"
+    : typeof json?.error === "string"
+      ? json.error
+      : "Bill search service unavailable");
 }
 
 export async function serverManageStaff(
