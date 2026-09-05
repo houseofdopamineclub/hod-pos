@@ -724,6 +724,46 @@ export default function MenuEditor({ currentStaff }: Props) {
                           </button>
                         );
                       })()}
+                      {(tabId === "liquor" || tabId === "nab") && (() => {
+                        const isRtBar = !!overrides[menuOverrideKey(item.n)]?.rtBar;
+                        return (
+                          <button
+                            onClick={async () => {
+                              const goingRt = !isRtBar;
+                              if (!(await requireManagerPin(
+                                `${goingRt ? "ENABLE ROOFTOP BAR" : "REMOVE FROM ROOFTOP BAR"}: ${item.n}`
+                              ))) return;
+                              try {
+                                await setMenuOverride(item.n, {
+                                  rtBar: goingRt,
+                                  updatedBy: currentStaff?.name || "menu-editor",
+                                });
+                                if (currentStaff) {
+                                  await logAudit({
+                                    action: goingRt ? "menu_route_rooftop_bar" : "menu_route_default_bar",
+                                    staffId: currentStaff.id || "",
+                                    staffName: currentStaff.name,
+                                    staffRole: currentStaff.role,
+                                    details: { itemName: item.n, source: "menu_editor" },
+                                  });
+                                }
+                              } catch (e: any) {
+                                showNotice("err", "BAR ROUTING NOT SAVED", `${e?.message || e}\n\nTry again.`);
+                              }
+                            }}
+                            className="text-xs px-2 py-1 rounded"
+                            style={{
+                              background: isRtBar ? "#B5E5FB" : "#fff",
+                              color: INK,
+                              border: `2px solid ${INK}`,
+                              fontWeight: 900,
+                              whiteSpace: "nowrap",
+                            }}
+                            title="For rooftop tables only: route this drink to the rooftop bar instead of First Floor bar">
+                            {isRtBar ? "🍸 RT BAR" : "🍸 FF BAR"}
+                          </button>
+                        );
+                      })()}
                       <button
                         onClick={async () => {
                           // 🔴 2026-05-25 (Khushi GO-LIVE fix) — the OOS button used

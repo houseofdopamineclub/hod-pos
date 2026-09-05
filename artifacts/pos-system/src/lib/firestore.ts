@@ -630,6 +630,7 @@ export function subscribeToAggregatorOrders(
 // FAIL-OPEN: cache cold/unavailable → item routes to the MAIN kitchen exactly
 // as before this feature (paper is never lost, worst case a runner walks it up).
 const _rtKitchenSlugs = new Set<string>();
+const _rtBarSlugs = new Set<string>();
 // 🆕 2026-07-26 (owner: "rooftop KOT goes to main kitchen unless KDS is on") —
 // the fail-open above was firing in real service: any KOT punched before the
 // menu-overrides snapshot delivered (fresh app open, WiFi blip, backgrounded
@@ -640,6 +641,7 @@ const _rtKitchenSlugs = new Set<string>();
 //     tagging; if the cache has NEVER been filled it does a one-time direct
 //     fetch. Fail-open stays: fetch fails → main kitchen, paper never lost.
 const RT_SLUGS_LS_KEY = "hod_rt_kitchen_slugs_v1";
+const RT_BAR_SLUGS_LS_KEY = "hod_rt_bar_slugs_v1";
 let _rtSlugsLoaded = false; // true once snapshot OR direct fetch has filled it
 try {
   const raw = localStorage.getItem(RT_SLUGS_LS_KEY);
@@ -650,8 +652,18 @@ try {
     }
   }
 } catch { /* fail-open */ }
+try {
+  const raw = localStorage.getItem(RT_BAR_SLUGS_LS_KEY);
+  if (raw) {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const s of parsed) if (typeof s === "string" && s) _rtBarSlugs.add(s);
+    }
+  }
+} catch { /* fail-open */ }
 function _persistRtSlugs(): void {
   try { localStorage.setItem(RT_SLUGS_LS_KEY, JSON.stringify(Array.from(_rtKitchenSlugs))); } catch { /* fail-open */ }
+  try { localStorage.setItem(RT_BAR_SLUGS_LS_KEY, JSON.stringify(Array.from(_rtBarSlugs))); } catch { /* fail-open */ }
 }
 let _rtEnsureInflight: Promise<void> | null = null;
 export function ensureRtKitchenRouting(): Promise<void> {
@@ -661,9 +673,11 @@ export function ensureRtKitchenRouting(): Promise<void> {
     try {
       const snap = await getDocs(collection(db, MENU_OVERRIDES_COL));
       _rtKitchenSlugs.clear();
+      _rtBarSlugs.clear();
       snap.docs.forEach((d) => {
         const data = d.data() as MenuOverride;
         if (data.rtKitchen) _rtKitchenSlugs.add(data.menuItemId || d.id);
+        if (data.rtBar) _rtBarSlugs.add(data.menuItemId || d.id);
       });
       _rtSlugsLoaded = true;
       _persistRtSlugs();
@@ -674,6 +688,9 @@ export function ensureRtKitchenRouting(): Promise<void> {
 }
 export function isRtKitchenItem(itemName: string): boolean {
   return _rtKitchenSlugs.has(menuOverrideKey(itemName));
+}
+export function isRtBarItem(itemName: string): boolean {
+  return _rtBarSlugs.has(menuOverrideKey(itemName));
 }
 
 // 🆕 2026-08-01 (owner: "1.2M reads on Friday") — SHARED overrides listener.
@@ -722,6 +739,7 @@ function _subscribeToMenuOverridesRaw(
   return onSnapshot(collection(db, MENU_OVERRIDES_COL), (snap) => {
     const result: Record<string, MenuOverride> = {};
     const rtSlugs: string[] = [];
+    const rtBarSlugs: string[] = [];
     snap.docs.forEach((d) => {
       const data = d.data() as MenuOverride;
       // d.id IS the canonical name-slug (setMenuOverride writes the doc at that
@@ -729,12 +747,15 @@ function _subscribeToMenuOverridesRaw(
       // missing menuItemId still indexes correctly instead of under `undefined`.
       result[data.menuItemId || d.id] = { id: d.id, ...data };
       if (data.rtKitchen) rtSlugs.push(data.menuItemId || d.id);
+      if (data.rtBar) rtBarSlugs.push(data.menuItemId || d.id);
     });
     // Rebuild the rooftop-kitchen routing cache (clear+refill so un-toggling
     // an item takes effect live). On listener ERROR we deliberately KEEP the
     // last known set (fail-open; a blip shouldn't flip routing mid-service).
     _rtKitchenSlugs.clear();
     for (const s of rtSlugs) _rtKitchenSlugs.add(s);
+    _rtBarSlugs.clear();
+    for (const s of rtBarSlugs) _rtBarSlugs.add(s);
     _rtSlugsLoaded = true;
     _persistRtSlugs();
     cb(result);

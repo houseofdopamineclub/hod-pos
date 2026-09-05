@@ -21,7 +21,8 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 // 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — synchronous lookup against
 // the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
 // Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
-import { isRtKitchenItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
+import { isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
+import { drinkDestinationForFloor } from "./kot-routing";
 import { durableWritePosBill, mintPosKotDocId } from "./pos-bill-journal";
 
 // 🆕 2026-05-27 v3.94 — SHARED SUBSCRIPTION CACHE (Khushi LIVE-NIGHT: 13M
@@ -747,21 +748,15 @@ function floorTag(f: TabletFloor | null, kind: "bar" | "bill"): string {
   return `${prefix}_${kind}`;
 }
 /** Derive cloud-print destination for a KOT line item.
- *  Food → kitchen (2F handles all floors' food).
- *  Drink → floor's own bar — Darshan venue map (2026-05-08):
- *    - GROUND tablet → gf_bar (.55)  — GF has large bar
- *    - FIRST  tablet → ff_bar (.15)  — FF has bar
- *    - ROOFTOP tablet → ff_bar (.15) — RT has NO bar; FF bar (one floor down) makes it, runners carry up
- *  Override-able by `it.dest`. */
+ *  Food's rtKitchen flag is global. Drink's rtBar flag is conditional: only a
+ *  rooftop table can route selected drinks upstairs; GF/FF remain unchanged. */
 export function deriveItemDestination(it: HodOrderItem & { dest?: string }, tabletFloor: TabletFloor | null): string {
   if (it.dest) return it.dest;
   // 🆕 2026-07-02 — rooftop-kitchen items (pizza/continental, tagged in
   // Boss → Menu) route to the ROOFTOP kitchen printer; everything else food
   // → main kitchen, exactly as before.
   if (it.t === "food") return isRtKitchenItem(it.n) ? "rt_kitchen" : "kitchen";
-  // Rooftop has no bar → drinks made at FF bar
-  if (tabletFloor === "rooftop") return "ff_bar";
-  return floorTag(tabletFloor, "bar");
+  return drinkDestinationForFloor(tabletFloor, isRtBarItem(it.n));
 }
 
 const COVERS_COL = "covers";
@@ -7755,7 +7750,7 @@ export async function printKOT(data: {
     // the rooftop-kitchen routing set is loaded BEFORE tagging destinations.
     // 2.5s cap so a dead network can never delay the KOT; fail-open → main
     // kitchen exactly as before.
-    if ((data.items || []).some((it) => it.t === "food")) {
+    if ((data.items || []).length > 0) {
       try {
         await Promise.race([
           ensureRtKitchenRouting(),
@@ -9311,11 +9306,10 @@ export interface HodKDSItem {
   note?: string;
   /** 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — which station makes
    *  this row: "rt" = rooftop kitchen, "main" (or absent/legacy) = main
-   *  kitchen. 🆕 2026-07-02 (Khushi — BAR KDS): drinks get their floor's bar,
-   *  "gf_bar" (ground) or "ff_bar" (first; rooftop drinks also ff_bar — RT has
-   *  no bar). Same decision as the paper KOT so screen and paper always agree.
+   *  kitchen. Drinks get their floor's bar; selected rooftop-table drinks use
+   *  "rt_bar". Same decision as the paper KOT so screen and paper always agree.
    *  KitchenMode filters its view by this. */
-  station?: "main" | "rt" | "gf_bar" | "ff_bar";
+  station?: "main" | "rt" | "gf_bar" | "ff_bar" | "rt_bar";
   /** Status lifecycle. */
   status: HodKDSStatus;
   firedAt?: any;
@@ -9359,9 +9353,8 @@ export async function writeKDSItemsFromKOT(input: {
   roundNote?: string;
   /** 🆕 2026-07-02 (Khushi — BAR KDS) — the TABLE's floor (captain call sites
    *  pass the same value the paper KOT routes by). When present, DRINK items
-   *  are ALSO written to KDS, stationed at that floor's bar ("gf_bar"/"ff_bar"
-   *  — rooftop drinks go ff_bar, RT has no bar) so the ground/first-floor bar
-   *  screens see them. ABSENT (legacy callers / bartender's own punches at the
+   *  are ALSO written to KDS, stationed at that floor's bar; selected rooftop
+   *  drinks use "rt_bar". ABSENT (legacy callers / bartender's own punches at the
    *  bar) = food-only, exactly the old behavior — the bartender making a drink
    *  he just punched must not queue it to himself. */
   tabletFloor?: TabletFloor | null;
@@ -9400,11 +9393,11 @@ export async function writeKDSItemsFromKOT(input: {
           note: ((it.note || input.roundNote || "") as string).toString().trim().slice(0, 120),
           // 🆕 2026-07-02 — same routing decision as the paper KOT
           // (deriveItemDestination) so KDS and paper always agree:
-          // food → main/rooftop kitchen; drink → the table-floor's bar
-          // (ground → gf_bar, first → ff_bar, rooftop → ff_bar).
+           // food → main/rooftop kitchen; drink → the table-floor's bar,
+           // with selected rooftop-table drinks going to rt_bar.
           station: isFood
             ? (isRtKitchenItem(it.n) ? "rt" : "main")
-            : (input.tabletFloor === "ground" ? "gf_bar" : "ff_bar"),
+             : drinkDestinationForFloor(input.tabletFloor ?? null, isRtBarItem(it.n)),
           tableLabel: input.tableLabel || input.tableId || "—",
           floorLabel: input.floorLabel || "",
           customerName: input.customerName || "",

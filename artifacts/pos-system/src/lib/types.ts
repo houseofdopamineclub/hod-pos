@@ -423,6 +423,9 @@ export interface MenuOverride {
   // the main kitchen. Toggled in Boss → Menu. Only affects FOOD routing;
   // drinks/bills/money untouched. Absent/false = main kitchen (fail-open).
   rtKitchen?: boolean;
+  // Selected drinks can be made at the rooftop bar, but ONLY when ordered for
+  // a rooftop table. GF/FF orders always keep their floor's existing bar.
+  rtBar?: boolean;
   updatedBy?: string;
   updatedAt?: Timestamp;
 }
