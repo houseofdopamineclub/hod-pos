@@ -86,9 +86,8 @@ export default function MenuEditor({ currentStaff }: Props) {
   }, []);
 
   // 🆕 2026-07-02 (Khushi: "how do I select MULTIPLE items and push to rooftop?")
-  // — SELECT mode on the FOOD tab: tick many dishes, then one tap (+ one PIN,
-  // covered by the 5-min session) routes them ALL to ROOFTOP or back to MAIN.
-  // Writes the same posMenuOverrides.rtKitchen per item + one audit row each.
+  // — SELECT mode on FOOD/LIQUOR/NAB: tick many items, then one tap (+ one PIN,
+  // covered by the 5-min session) updates their rooftop kitchen/bar routing.
   const [selectMode, setSelectMode] = useState(false);
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
   const [bulkRtBusy, setBulkRtBusy] = useState(false);
@@ -105,25 +104,33 @@ export default function MenuEditor({ currentStaff }: Props) {
 
   const bulkSetRooftop = async (goingRt: boolean) => {
     if (bulkRtBusy) return;
+    const isDrinkRouting = tabId === "liquor" || tabId === "nab";
     const names = Array.from(selectedNames);
     if (names.length === 0) { showNotice("warn", "NOTHING SELECTED", "Select at least one item first — tap the checkboxes."); return; }
     if (!(await requireManagerPin(
-      `${goingRt ? "ROUTE TO ROOFTOP KITCHEN" : "ROUTE BACK TO MAIN KITCHEN"}: ${names.length} ITEM${names.length > 1 ? "S" : ""}`
+      `${goingRt
+        ? (isDrinkRouting ? "ENABLE ROOFTOP BAR" : "ROUTE TO ROOFTOP KITCHEN")
+        : (isDrinkRouting ? "ROUTE BACK TO FIRST FLOOR BAR" : "ROUTE BACK TO MAIN KITCHEN")
+      }: ${names.length} ITEM${names.length > 1 ? "S" : ""}`
     ))) return;
     setBulkRtBusy(true);
     let ok = 0, fail = 0, skipped = 0;
     const failedNames: string[] = [];
     for (const name of names) {
-      const already = !!overrides[menuOverrideKey(name)]?.rtKitchen;
+      const already = isDrinkRouting
+        ? !!overrides[menuOverrideKey(name)]?.rtBar
+        : !!overrides[menuOverrideKey(name)]?.rtKitchen;
       if (already === goingRt) { skipped++; continue; }
       try {
         await setMenuOverride(name, {
-          rtKitchen: goingRt,
+          ...(isDrinkRouting ? { rtBar: goingRt } : { rtKitchen: goingRt }),
           updatedBy: currentStaff?.name || "menu-editor",
         });
         if (currentStaff) {
           await logAudit({
-            action: goingRt ? "menu_route_rooftop_kitchen" : "menu_route_main_kitchen",
+            action: isDrinkRouting
+              ? (goingRt ? "menu_route_rooftop_bar" : "menu_route_default_bar")
+              : (goingRt ? "menu_route_rooftop_kitchen" : "menu_route_main_kitchen"),
             staffId: currentStaff.id || "",
             staffName: currentStaff.name,
             staffRole: currentStaff.role,
@@ -136,14 +143,14 @@ export default function MenuEditor({ currentStaff }: Props) {
       }
     }
     setBulkRtBusy(false);
-    const dest = goingRt ? "ROOFTOP" : "MAIN";
+    const dest = goingRt ? "ROOFTOP" : (isDrinkRouting ? "FIRST FLOOR" : "MAIN");
     if (fail > 0) {
       // Fail-open: keep only the failed ones selected so a retry is one tap.
       setSelectedNames(new Set(failedNames));
       showNotice("warn", `${fail} FAILED — TAP AGAIN TO RETRY`,
         `${ok} moved to ${dest}, ${skipped} already there.\n\nFailed:\n${failedNames.join(", ")}\n\nThey stay selected — tap the button again to retry.`);
     } else {
-      showNotice("ok", `${ok} ITEM${ok !== 1 ? "S" : ""} → ${dest} KITCHEN`,
+      showNotice("ok", `${ok} ITEM${ok !== 1 ? "S" : ""} → ${dest} ${isDrinkRouting ? "BAR" : "KITCHEN"}`,
         `${skipped ? `${skipped} already there. ` : ""}Live on all tablets in under 2 seconds — no Publish needed.`);
       exitSelectMode();
     }
@@ -445,9 +452,8 @@ export default function MenuEditor({ currentStaff }: Props) {
             key={t}
             onClick={async () => {
               if (dirty && !(await centeredConfirm("UNSAVED CHANGES", "You have unsaved changes. Discard them and switch tabs?", "YES", "CANCEL", true))) return;
-              // Leaving the tab exits rooftop select mode — otherwise the
-              // select-mode name-edit lock would bleed into drink tabs
-              // (which have no Exit Select button). Architect-review fix.
+              // Selections never carry across tabs; food and drink routing use
+              // different override fields and must not be mixed.
               exitSelectMode();
               setTabId(t);
             }}
@@ -493,7 +499,7 @@ export default function MenuEditor({ currentStaff }: Props) {
           style={{ background: "#F2C744", color: INK, border: `2px solid ${INK}`, fontWeight: 900, letterSpacing: 0.3, textTransform: "uppercase" }}>
           💰 Bulk Discount — All {HOD_MENU_ITEMS.length} Items
         </button>
-        {tabId === "food" && (
+        {(tabId === "food" || tabId === "liquor" || tabId === "nab") && (
           <button
             onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
             className="px-3 py-2 rounded text-xs"
@@ -503,7 +509,9 @@ export default function MenuEditor({ currentStaff }: Props) {
               border: `2px solid ${INK}`,
               fontWeight: 900, letterSpacing: 0.3, textTransform: "uppercase",
             }}>
-            {selectMode ? "✕ Exit Select" : "☑ Select Items → Rooftop"}
+            {selectMode
+              ? "✕ Exit Select"
+              : tabId === "food" ? "☑ Select Items → Rooftop" : "☑ Select Drinks → RT Bar"}
           </button>
         )}
         <button
@@ -535,7 +543,7 @@ export default function MenuEditor({ currentStaff }: Props) {
       </div>
 
       {/* 🆕 Bulk rooftop action bar — sticky while selecting */}
-      {selectMode && tabId === "food" && (
+      {selectMode && (tabId === "food" || tabId === "liquor" || tabId === "nab") && (
         <div className="sticky top-0 z-10 flex items-center gap-2 mb-3 p-3 rounded-lg flex-wrap"
           style={{ background: "#FFFDF5", border: `3px solid ${INK}`, boxShadow: `4px 4px 0 ${INK}` }}>
           <span style={{ fontWeight: 900, color: INK, fontSize: 14, textTransform: "uppercase" }}>
@@ -551,7 +559,11 @@ export default function MenuEditor({ currentStaff }: Props) {
               border: `2px solid ${selectedNames.size === 0 || bulkRtBusy ? "#CFCFC8" : INK}`,
               fontWeight: 900, textTransform: "uppercase",
             }}>
-            {bulkRtBusy ? "Saving…" : `🍕 Push ${selectedNames.size} to Rooftop`}
+            {bulkRtBusy
+              ? "Saving…"
+              : tabId === "food"
+                ? `🍕 Push ${selectedNames.size} to Rooftop`
+                : `🍹 Route ${selectedNames.size} to RT Bar`}
           </button>
           <button
             onClick={() => void bulkSetRooftop(false)}
@@ -563,7 +575,7 @@ export default function MenuEditor({ currentStaff }: Props) {
               border: `2px solid ${selectedNames.size === 0 || bulkRtBusy ? "#CFCFC8" : INK}`,
               fontWeight: 900, textTransform: "uppercase",
             }}>
-            🍳 Back to Main
+            {tabId === "food" ? "🍳 Back to Main" : "🍸 Back to FF Bar"}
           </button>
           <span className="text-xs" style={{ color: "#3D3D3D", fontWeight: 700 }}>
             Tap the checkboxes below, then one tap moves them all. One PIN covers 5 min.
@@ -618,7 +630,7 @@ export default function MenuEditor({ currentStaff }: Props) {
                         border: selectMode && selectedNames.has(item.n) ? `2px solid ${INK}` : `1px solid ${INK}`,
                         opacity: effOos ? 0.5 : 1,
                       }}>
-                      {selectMode && tabId === "food" && (
+                      {selectMode && (tabId === "food" || tabId === "liquor" || tabId === "nab") && (
                         <input
                           type="checkbox"
                           checked={selectedNames.has(item.n)}
