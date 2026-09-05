@@ -52,7 +52,7 @@ fbq('track', 'PageView');
   window.addEventListener("unhandledrejection",function(ev){try{if(_benign(ev&&ev.reason)){ev.preventDefault();if(ev.stopImmediatePropagation)ev.stopImmediatePropagation();}}catch(_e){}},true);
 }catch(_e){}})();
 </script>
-<script>window.HOD_BUILD="v3.425";try{console.log("%c[HOD] customer-site build "+window.HOD_BUILD+" (direct table allocation + guest quantities)","color:#23A094;font-weight:700");}catch(e){}
+<script>window.HOD_BUILD="v3.426";try{console.log("%c[HOD] customer-site build "+window.HOD_BUILD+" (view-only floor plans + WhatsApp table confirmations)","color:#23A094;font-weight:700");}catch(e){}
 // Tiny VISIBLE build badge so a non-technical owner can verify a deploy landed
 // at a glance (no dev-tools needed). Unobtrusive, bottom-right, low opacity.
 try{document.addEventListener("DOMContentLoaded",function(){var b=document.createElement("div");b.textContent="build "+window.HOD_BUILD;b.style.cssText="position:fixed;right:6px;bottom:6px;z-index:2147483647;font:600 9px/1 ui-monospace,monospace;color:rgba(0,0,0,.40);background:rgba(0,0,0,.08);padding:2px 5px;border-radius:5px;pointer-events:none;letter-spacing:.5px;";document.body.appendChild(b);});}catch(e){}</script>
@@ -951,7 +951,7 @@ function hodPayAndCredit(opts){
 var HOD_FLOORS={dance:{name:'🎵 Dance Floor',sub:'Ground Floor · DJ Set · Live Music',bg:'rgba(14,3,24,.97)',
 tables:[{id:'C1',l:'C1',s:4,x:13,y:32,w:11,shape:'circle'},{id:'C2',l:'C2',s:4,x:29,y:32,w:11,shape:'circle'},{id:'C3',l:'C3',s:4,x:13,y:55,w:11,shape:'circle'},{id:'C4',l:'C4',s:4,x:29,y:55,w:11,shape:'circle'},{id:'VIP1',l:'VIP 1',s:6,x:56,y:28,w:18,h:14,shape:'rect',vip:true},{id:'VIP2',l:'VIP 2',s:6,x:56,y:52,w:18,h:14,shape:'rect',vip:true}],
 marks:[{l:'DJ BOOTH',x:54,y:2,w:43,h:17,c:'rgba(123,47,190,.28)'},{l:'BAR',x:54,y:20,w:43,h:9,c:'rgba(255,144,232,.18)'},{l:'DANCE FLOOR',x:43,y:36,w:9,h:25,c:'rgba(0,0,0,.02)',tc:'rgba(0,0,0,.1)',sm:true},{l:'ENTRANCE',x:38,y:89,w:24,h:8,c:'rgba(0,200,100,.07)',tc:'rgba(0,200,100,.4)',sm:true}]},
-dining:{name:'🍽 Dining',sub:'Second Floor · Lounge & Garden Seating',bg:'rgba(3,10,20,.97)',
+dining:{name:'🍽 Dining',sub:'First Floor / Dining · Lounge & Garden Seating',bg:'rgba(3,10,20,.97)',
 tables:[{id:'FD6',l:'FD6',s:6,x:19,y:21,w:10,h:8,shape:'rect'},{id:'FD7',l:'FD7',s:3,x:31,y:21,w:9,h:8,shape:'rect'},{id:'FD5',l:'FD5',s:4,x:14,y:32,w:8,h:8,shape:'rect'},{id:'FD8',l:'FD8',s:2,x:35,y:33,w:7,shape:'circle'},{id:'FD4',l:'FD4',s:6,x:19,y:44,w:10,h:8,shape:'rect'},{id:'FD3',l:'FD3',s:3,x:31,y:44,w:9,h:8,shape:'rect'},{id:'FD2',l:'FD2',s:4,x:43,y:55,w:8,h:7,shape:'rect'},{id:'FD1',l:'FD1',s:4,x:43,y:65,w:8,h:7,shape:'rect'},{id:'SMK4',l:'SMK4',s:2,x:9,y:57,w:6,shape:'circle'},{id:'SMK2',l:'SMK2',s:8,x:21,y:59,w:11,h:9,shape:'rect'},{id:'SMK5',l:'SMK5',s:2,x:9,y:68,w:6,shape:'circle'},{id:'SMK1',l:'SMK1',s:4,x:21,y:71,w:9,h:7,shape:'rect'},{id:'SMK6',l:'SMK6',s:2,x:9,y:79,w:6,shape:'circle'},{id:'SMK7',l:'SMK7',s:2,x:9,y:90,w:6,shape:'circle'},{id:'SMK8',l:'SMK8',s:4,x:21,y:83,w:9,h:7,shape:'rect'},{id:'FD9',l:'FD9',s:2,x:60,y:21,w:6,h:7,shape:'rect'},{id:'FD10',l:'FD10',s:2,x:60,y:32,w:6,h:7,shape:'rect'},{id:'FD11',l:'FD11',s:2,x:60,y:43,w:6,h:7,shape:'rect'},{id:'FD15',l:'FD15',s:4,x:71,y:22,w:10,h:10,shape:'diamond'},{id:'FD14',l:'FD14',s:4,x:71,y:36,w:10,h:10,shape:'diamond'},{id:'FD12',l:'FD12',s:4,x:71,y:50,w:10,h:10,shape:'diamond'},{id:'FD16',l:'FD16',s:3,x:85,y:23,w:7,shape:'circle'},{id:'FD17',l:'FD17',s:3,x:85,y:37,w:7,shape:'circle'},{id:'FD18',l:'FD18',s:3,x:85,y:51,w:7,shape:'circle'}],
 marks:[{l:'STORE',x:1,y:1,w:30,h:15,c:'rgba(107,107,138,.15)'},{l:'BAR',x:51,y:1,w:45,h:13,c:'#F4F4F0'},{l:'BILLER',x:51,y:15,w:45,h:5,c:'rgba(107,107,138,.1)'},{l:'SOFA LOUNGE',x:13,y:29,w:28,h:4,c:'rgba(0,0,0,.02)',tc:'rgba(0,0,0,.18)',sm:true},{l:'GARDEN',x:1,y:54,w:6,h:40,c:'rgba(0,120,40,.12)',tc:'rgba(0,200,100,.4)',vert:true},{l:'SMOKING',x:9,y:94,w:28,h:5,c:'rgba(239,68,68,.08)',tc:'rgba(239,68,68,.35)',sm:true},{l:'STAIRS',x:63,y:72,w:13,h:20,c:'rgba(107,107,138,.1)'}]},
 rooftop:{name:'🌳 Rooftop',sub:'Third Floor · Open Air · Glass Floor VIP',bg:'rgba(2,7,18,.97)',
@@ -1369,16 +1369,20 @@ function _HOD_sendMail(params){
 var _HOD_POS_API = 'https://asia-south1-hod-tickets.cloudfunctions.net/sendBookingWhatsApp';
 function _HOD_sendWhatsAppTemplate(bookingRef, walletSecret){
   try{
-    if(!bookingRef || !walletSecret || !_HOD_POS_API) return;
-    fetch(_HOD_POS_API, {
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ bookingRef: bookingRef, walletSecret: walletSecret })
-    }).then(function(r){
-      if(r.ok) console.log('Booking WhatsApp sent');
-      else console.warn('Booking WhatsApp not sent');
-    }).catch(function(){console.warn('Booking WhatsApp not sent');});
-  }catch(e){console.warn('Booking WhatsApp not sent');}
+    if(!bookingRef || !walletSecret || !_HOD_POS_API) return Promise.resolve({ok:false});
+    function send(attempt){
+      return fetch(_HOD_POS_API, {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ bookingRef: bookingRef, walletSecret: walletSecret })
+      }).then(function(r){
+        if(r.ok){console.log('Booking WhatsApp sent');return {ok:true};}
+        if(attempt<1)return new Promise(function(resolve){setTimeout(resolve,1800);}).then(function(){return send(attempt+1);});
+        throw new Error('HTTP '+r.status);
+      });
+    }
+    return send(0).catch(function(){console.warn('Booking WhatsApp not sent');return {ok:false};});
+  }catch(e){console.warn('Booking WhatsApp not sent');return Promise.resolve({ok:false});}
 }
 
 // 🔴 2026-05-13 (Khushi) — EmailJS init block removed. ZeptoMail is the
@@ -2812,7 +2816,7 @@ function buildEvCard(ev,idx){
     // CTA 1: Add me to Guestlist
     var glBtn=document.createElement('button');
     glBtn.style.cssText='flex:1;padding:14px 10px;border-radius:8px;background:#FFFFFF;border:2px solid #000;color:#000;font-size:12px;font-weight:900;cursor:pointer;font-family:var(--ff);letter-spacing:.5px;text-transform:uppercase;transition:all .15s;box-shadow:3px 3px 0 #000;';
-    glBtn.textContent='📋 Guestlist Me';
+    glBtn.textContent='🎟 Book Tickets';
     glBtn.onmouseenter=function(){this.style.background='#FF90E8';this.style.color='#000';if(bkBtn){bkBtn.style.background='#FFFFFF';bkBtn.style.color='#000';bkBtn.style.transform='translate(0,0)';bkBtn.style.boxShadow='3px 3px 0 #000';}};
     glBtn.onmouseleave=function(){this.style.background='#FFFFFF';this.style.color='#000';if(bkBtn){bkBtn.style.background='#FF90E8';bkBtn.style.color='#000';}};
     glBtn.onclick=function(e){
@@ -5394,7 +5398,7 @@ var _HOD_TABLES = {
       +'<text x="226" y="400" text-anchor="middle" fill="rgba(0,0,0,.04)" font-size="48" font-weight="900" font-family="sans-serif" letter-spacing="4">DANCE</text>'
   },
   dining:{
-    label:'Dining',icon:'🍽️',
+    label:'First Floor / Dining',icon:'🍽️',
     vb:'0 0 520 780',
     tables:[
       {id:'FD6', seats:6,sh:'rect',   x:14, y:140,w:110,h:60},
@@ -5467,8 +5471,8 @@ var _HOD_TABLES = {
       +'<text x="485" y="642" text-anchor="middle" fill="#D6336C" font-size="24" font-weight="700">♀</text>'
       +'<text x="485" y="666" text-anchor="middle" fill="#000" font-size="8" font-weight="800" font-family="sans-serif" letter-spacing="1">WOMEN</text>'
       +'<text x="485" y="679" text-anchor="middle" fill="#000" font-size="6" font-weight="700" font-family="sans-serif" letter-spacing=".8">WASHROOM</text>'
-      /* SECOND FLOOR watermark */
-      +'<text x="430" y="755" text-anchor="middle" fill="rgba(0,0,0,.05)" font-size="13" font-weight="900" font-family="sans-serif" letter-spacing="3">SECOND FLOOR</text>'
+       /* FIRST FLOOR / DINING watermark */
+       +'<text x="430" y="755" text-anchor="middle" fill="rgba(0,0,0,.05)" font-size="13" font-weight="900" font-family="sans-serif" letter-spacing="3">FIRST FLOOR / DINING</text>'
   },
   rooftop:{
     label:'Rooftop',icon:'🌿',
@@ -5552,42 +5556,132 @@ function renderDirectTableBooking(){
   var evs=(S._cachedEvents||db.events||[]).filter(function(e){return e.published&&!isEventPast(e);}).sort(function(a,b){return a.date<b.date?-1:1;});
   var ev=S._tableSelEv||(evs.length?evs[0]:null);
   var wrap=document.createElement('div');
-  wrap.style.cssText='max-width:560px;margin:0 auto;padding:0 20px 60px;';
+  wrap.style.cssText='max-width:1180px;margin:0 auto;padding:0 20px 70px;';
   var back=el('button','btn-ghost');back.textContent='← Back to Events';back.style.marginBottom='18px';
   back.onclick=function(){set({_homeTab:'events'});};wrap.appendChild(back);
+  var stage=document.createElement('div');
+  stage.style.cssText='display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap;';
   var card=document.createElement('div');
-  card.style.cssText='background:#fff;border:2px solid #000;border-radius:12px;padding:22px;box-shadow:5px 5px 0 rgba(0,0,0,.16);';
-  card.innerHTML='<div style="font-size:10px;font-weight:900;letter-spacing:2px;color:#3D3D3D;margin-bottom:6px;">BOOK A TABLE</div>'
-    +'<h2 style="font-size:26px;line-height:1.15;margin-bottom:8px;">Tell us what you need</h2>'
-    +'<p style="font-size:13px;line-height:1.55;color:#3D3D3D;margin-bottom:18px;">Choose a floor, party size and arrival time. HOD will automatically allocate the smallest available table that fits your group.</p>'
-    +(ev?'<div style="padding:11px 12px;background:#F4F4F0;border:2px solid #000;border-radius:8px;margin-bottom:16px;font-size:13px;font-weight:700;">'+sanitize(ev.title)+' · '+fmtDate(ev.date)+'</div>':'');
+  card.style.cssText='flex:1 1 460px;max-width:590px;background:#fff;border:3px solid #000;border-radius:16px;padding:24px;box-shadow:8px 8px 0 #000;box-sizing:border-box;';
+  card.innerHTML='<div style="display:inline-block;background:#FFD700;border:2px solid #000;border-radius:999px;padding:6px 11px;font-size:10px;font-weight:900;letter-spacing:2px;margin-bottom:13px;">BOOK A TABLE · YOUR WAY</div>'
+    +'<h2 style="font-size:34px;line-height:1.02;margin-bottom:10px;letter-spacing:-1.2px;">Pick the vibe.<br><span style="color:#D633A9;">We’ll find your table.</span></h2>'
+    +'<p style="font-size:14px;line-height:1.55;color:#222;margin-bottom:18px;font-weight:600;">Bring the crew, choose the floor and tell us when you’re arriving. We’ll match you with the smartest available table—no box-tapping, no guesswork, just a smoother night out.</p>'
+    +(ev?'<div style="position:relative;padding:14px 14px 14px 48px;background:#FF90E8;border:2px solid #000;border-radius:10px;margin-bottom:18px;font-size:13px;font-weight:900;box-shadow:4px 4px 0 #000;"><span style="position:absolute;left:14px;top:12px;font-size:22px;">✦</span>'+sanitize(ev.title)+'<div style="font-size:11px;margin-top:4px;letter-spacing:.5px;">'+fmtDate(ev.date)+'</div></div>':'');
   function field(label,node){
-    var f=el('div','fld');var l=document.createElement('label');l.textContent=label;f.appendChild(l);f.appendChild(node);card.appendChild(f);
+    var f=el('div','fld');f.style.marginBottom='14px';
+    var l=document.createElement('label');l.textContent=label;l.style.cssText='font-size:11px;font-weight:900;letter-spacing:1.4px;color:#000;margin:0 0 6px 2px;';
+    f.appendChild(l);f.appendChild(node);card.appendChild(f);
   }
-  function input(type,placeholder){var x=document.createElement('input');x.type=type;x.placeholder=placeholder;return x;}
-  function select(options){var x=document.createElement('select');options.forEach(function(o){var p=document.createElement('option');p.value=o[0];p.textContent=o[1];x.appendChild(p);});return x;}
-  var floor=select([['dining','Second Floor'],['dance','Ground Floor'],['rooftop','Rooftop']]);field('Floor',floor);
-  var party=select([]);field('Party Size',party);
+  function input(type,placeholder){
+    var x=document.createElement('input');x.type=type;x.placeholder=placeholder;
+    x.style.cssText='width:100%;background:#fff;border:2px solid #000;border-radius:10px;padding:13px 14px;color:#000;font-size:14px;font-family:var(--ff);font-weight:650;outline:none;box-sizing:border-box;box-shadow:3px 3px 0 rgba(0,0,0,.12);';
+    return x;
+  }
+  var floor=_hodDD({
+    options:[
+      {value:'dance',label:'🎧 Ground Floor · Dance & DJ'},
+      {value:'dining',label:'🍽 First Floor / Dining · Lounge & Garden'},
+      {value:'rooftop',label:'🌿 Rooftop · Open Air'}
+    ],
+    value:'dance',
+    btnCss:'border-radius:10px;padding:13px 14px;background:#FFD700;box-shadow:3px 3px 0 #000;font-weight:900;',
+    onChange:function(){rebuild();}
+  });field('Choose Your Floor',floor);
+  var party=_hodDD({
+    options:[],value:'2',
+    btnCss:'border-radius:10px;padding:13px 14px;background:#fff;box-shadow:3px 3px 0 rgba(0,0,0,.14);font-weight:900;'
+  });field('Crew Size',party);
   var date=input('date','');var now=new Date();var today=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
   date.min=today;date.max=(function(){var d=new Date();d.setDate(d.getDate()+30);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');})();
   date.value=(ev&&ev.date>=today)?ev.date:today;field('Date',date);
-  var arrival=select([]);field('Arrival Time',arrival);
+  var arrival=_hodDD({
+    options:[],value:'',placeholder:'Choose your arrival time',
+    btnCss:'border-radius:10px;padding:13px 14px;background:#fff;box-shadow:3px 3px 0 rgba(0,0,0,.14);font-weight:900;',
+    onChange:function(){refreshMap();}
+  });field('Arrival Time',arrival);
   var name=input('text','Your full name');field('Full Name',name);
   var phone=input('tel','+91 98765 43210');phone.inputMode='tel';field('Phone Number',phone);
   var email=input('email','your@email.com (optional)');field('Email Address',email);
-  var err=document.createElement('div');err.style.cssText='display:none;color:#FF5733;font-size:12px;font-weight:700;line-height:1.5;margin:4px 0 12px;';card.appendChild(err);
-  var submit=el('button','btn-pay');submit.textContent='Reserve a Table';card.appendChild(submit);
+  var err=document.createElement('div');err.style.cssText='display:none;color:#FF5733;font-size:12px;font-weight:900;line-height:1.5;margin:4px 0 12px;padding:10px;background:#FFF2D8;border:2px solid #000;border-radius:8px;';card.appendChild(err);
+  var submit=el('button','btn-pay');submit.textContent='Find My Table →';
+  submit.style.cssText+='border:3px solid #000;border-radius:10px;box-shadow:5px 5px 0 #000;font-size:16px;text-transform:uppercase;letter-spacing:.8px;';
+  card.appendChild(submit);
+
+  var mapCard=document.createElement('div');
+  mapCard.style.cssText='flex:1 1 430px;max-width:560px;background:#FFD700;border:3px solid #000;border-radius:16px;padding:18px;box-shadow:8px 8px 0 #000;box-sizing:border-box;';
+  mapCard.innerHTML='<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px;"><div><div style="font-size:10px;font-weight:900;letter-spacing:2px;margin-bottom:5px;">THE HOD FLOOR PLAN</div><div id="direct-map-title" style="font-size:24px;font-weight:900;line-height:1.05;">GROUND FLOOR</div></div><div style="background:#fff;border:2px solid #000;border-radius:8px;padding:7px 9px;font-size:9px;font-weight:900;letter-spacing:1px;text-align:center;box-shadow:3px 3px 0 #000;">VIEW ONLY<br>WE PICK FOR YOU</div></div>'
+    +'<div style="font-size:12px;line-height:1.5;font-weight:700;margin-bottom:12px;">See the room before you arrive. Green tables are available at your selected time; orange tables already have a booking.</div>'
+    +'<div id="direct-map-host" style="background:#fff;border:3px solid #000;border-radius:12px;overflow:hidden;min-height:330px;display:flex;align-items:center;justify-content:center;box-shadow:4px 4px 0 #000;"><div style="font-size:12px;font-weight:900;letter-spacing:1px;">LOADING THE FLOOR…</div></div>'
+    +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;"><span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:2px solid #000;border-radius:999px;padding:6px 9px;font-size:10px;font-weight:900;"><i style="width:12px;height:12px;background:#C9F2D8;border:2px solid #000;border-radius:3px;"></i>AVAILABLE</span><span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:2px solid #000;border-radius:999px;padding:6px 9px;font-size:10px;font-weight:900;"><i style="width:12px;height:12px;background:#FF9F1C;border:2px solid #000;border-radius:3px;"></i>BOOKED NEAR THIS TIME</span></div>'
+    +'<div style="background:#FF90E8;border:2px solid #000;border-radius:9px;padding:10px 12px;margin-top:12px;font-size:11px;font-weight:900;line-height:1.4;">Tables are a preview only. Complete the form and HOD automatically assigns the best fit for your crew.</div>';
+  var mapHost=mapCard.querySelector('#direct-map-host');
+  var mapTitle=mapCard.querySelector('#direct-map-title');
+  var mapSeq=0;
+  function directTimeMinutes(t){
+    var m=/^(\d+):(\d+)\s*(AM|PM)$/i.exec(t||'');if(!m)return -1;
+    var h=parseInt(m[1],10),mn=parseInt(m[2],10);if(h===12)h=0;if(/PM/i.test(m[3]))h+=12;
+    return h*60+mn;
+  }
+  function drawMap(occupied){
+    var fd=_HOD_TABLES[floor.value]||_HOD_TABLES.dance;
+    mapTitle.textContent=fd.label.toUpperCase();
+    var target=directTimeMinutes(arrival.value),busy={};
+    (occupied||[]).forEach(function(b){
+      var bm=directTimeMinutes(b.arrivalTime);
+      if(b.tableId&&(target<0||bm<0||Math.abs(bm-target)<120))busy[b.tableId]=true;
+    });
+    mapHost.innerHTML='';
+    var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox',fd.vb);svg.setAttribute('width','100%');
+    svg.setAttribute('aria-label',fd.label+' table availability preview');
+    svg.style.cssText='display:block;max-height:590px;pointer-events:none;user-select:none;';
+    svg.innerHTML=fd.bg||'';
+    fd.tables.forEach(function(t){
+      var g=document.createElementNS('http://www.w3.org/2000/svg','g'),shape;
+      if(t.sh==='circle'){
+        shape=document.createElementNS('http://www.w3.org/2000/svg','circle');
+        shape.setAttribute('cx',t.cx);shape.setAttribute('cy',t.cy);shape.setAttribute('r',t.r);
+      }else if(t.sh==='diamond'){
+        shape=document.createElementNS('http://www.w3.org/2000/svg','rect');
+        shape.setAttribute('x',t.cx-t.r);shape.setAttribute('y',t.cy-t.r);shape.setAttribute('width',t.r*2);shape.setAttribute('height',t.r*2);
+        shape.setAttribute('transform','rotate(45,'+t.cx+','+t.cy+')');shape.setAttribute('rx','4');
+      }else{
+        shape=document.createElementNS('http://www.w3.org/2000/svg','rect');
+        shape.setAttribute('x',t.x);shape.setAttribute('y',t.y);shape.setAttribute('width',t.w);shape.setAttribute('height',t.h);shape.setAttribute('rx','8');
+      }
+      shape.setAttribute('fill',busy[t.id]?'#FF9F1C':'#C9F2D8');shape.setAttribute('stroke','#000');shape.setAttribute('stroke-width','2.5');g.appendChild(shape);
+      var cx=t.sh==='circle'?t.cx:t.sh==='diamond'?t.cx:t.x+t.w/2;
+      var cy=t.sh==='circle'?t.cy:t.sh==='diamond'?t.cy:t.y+t.h/2;
+      var tx=document.createElementNS('http://www.w3.org/2000/svg','text');
+      tx.setAttribute('x',cx);tx.setAttribute('y',cy-4);tx.setAttribute('text-anchor','middle');tx.setAttribute('dominant-baseline','middle');
+      tx.setAttribute('font-size','11');tx.setAttribute('font-weight','900');tx.setAttribute('font-family','sans-serif');tx.setAttribute('fill','#000');
+      tx.textContent=(t.vip?'★ ':'')+t.id;g.appendChild(tx);
+      var st=document.createElementNS('http://www.w3.org/2000/svg','text');
+      st.setAttribute('x',cx);st.setAttribute('y',cy+10);st.setAttribute('text-anchor','middle');st.setAttribute('dominant-baseline','middle');
+      st.setAttribute('font-size','9');st.setAttribute('font-weight','700');st.setAttribute('font-family','sans-serif');st.setAttribute('fill','#000');
+      st.textContent=t.seats+'p';g.appendChild(st);svg.appendChild(g);
+    });
+    mapHost.appendChild(svg);
+  }
+  function refreshMap(){
+    var mine=++mapSeq;drawMap([]);
+    hodPublicEndpoint(TABLE_AVAILABILITY_URL,{date:date.value,floor:floor.value}).then(function(result){
+      if(mine===mapSeq)drawMap(result.occupied||[]);
+    }).catch(function(){if(mine===mapSeq)drawMap([]);});
+  }
   function rebuild(){
-    var max={dance:6,dining:8,rooftop:7}[floor.value]||6;var old=Number(party.value)||2;party.innerHTML='';
-    for(var i=1;i<=max;i++){var p=document.createElement('option');p.value=String(i);p.textContent=i+' '+(i===1?'person':'people');party.appendChild(p);}
+    var max={dance:6,dining:8,rooftop:7}[floor.value]||6;var old=Number(party.value)||2;
+    var partyOpts=[];for(var i=1;i<=max;i++)partyOpts.push({value:String(i),label:(i===1?'JUST ME · 1 PERSON':i+' PEOPLE')});
+    party._setOptions(partyOpts);
     party.value=String(Math.min(old,max));
     var slots=floor.value==='dance'?['8:00 PM','8:30 PM','9:00 PM','9:30 PM','10:00 PM','10:30 PM','11:00 PM','11:30 PM','12:00 AM']
       :['12:00 PM','12:30 PM','1:00 PM','1:30 PM','2:00 PM','2:30 PM','3:00 PM','3:30 PM','4:00 PM','4:30 PM','5:00 PM','5:30 PM','6:00 PM','6:30 PM','7:00 PM','7:30 PM','8:00 PM','8:30 PM','9:00 PM','9:30 PM','10:00 PM','10:30 PM','11:00 PM','11:30 PM'];
-    var oldTime=arrival.value;arrival.innerHTML='';
-    slots.forEach(function(t){var p=document.createElement('option');p.value=t;p.textContent=t;arrival.appendChild(p);});
-    if(slots.indexOf(oldTime)>=0)arrival.value=oldTime;
+    var oldTime=arrival.value;
+    arrival._setOptions(slots.map(function(t){return {value:t,label:t+' · ARRIVAL'};}));
+    arrival.value=slots.indexOf(oldTime)>=0?oldTime:slots[0];
+    refreshMap();
   }
-  floor.onchange=rebuild;rebuild();
+  date.onchange=refreshMap;rebuild();
   submit.onclick=function(){
     err.style.display='none';
     var cleanName=name.value.trim(),cleanPhone=phone.value.replace(/\D/g,''),cleanEmail=email.value.trim();
@@ -5596,26 +5690,28 @@ function renderDirectTableBooking(){
     if(cleanEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)){err.textContent='Please enter a valid email address, or leave it blank.';err.style.display='block';return;}
     if(!date.value||date.value<today){err.textContent='Please choose today or a future date.';err.style.display='block';return;}
     var idem=(function(){try{var a=new Uint8Array(24);crypto.getRandomValues(a);return Array.from(a,function(b){return b.toString(16).padStart(2,'0');}).join('');}catch(_){return Date.now().toString(36)+Math.random().toString(36).slice(2).repeat(3);}})();
-    submit.disabled=true;submit.textContent='Finding the best table…';
+    submit.disabled=true;submit.textContent='Finding your perfect table…';
     hodPublicEndpoint(CREATE_TABLE_RESERVATION_URL,{
       floor:floor.value,date:date.value,arrivalTime:arrival.value,partySize:Number(party.value),
       name:cleanName,phone:cleanPhone,email:cleanEmail,idempotencyKey:idem
     }).then(function(result){
-      card.innerHTML='<div style="text-align:center;padding:18px 4px;"><div style="font-size:52px;margin-bottom:10px;">✅</div>'
-        +'<h2 style="font-size:25px;margin-bottom:8px;">Table Reserved!</h2>'
-        +'<p style="font-size:13px;color:#3D3D3D;line-height:1.6;margin-bottom:18px;">HOD has allocated a table for '+party.value+' '+(party.value==='1'?'person':'people')+' on the '+sanitize((floor.options[floor.selectedIndex]||{}).text||'selected floor')+'.</p>'
+      var floorLabel={dance:'Ground Floor',dining:'First Floor / Dining',rooftop:'Rooftop'}[floor.value]||'selected floor';
+      card.innerHTML='<div style="text-align:center;padding:22px 4px;"><div style="display:inline-block;background:#C9F2D8;border:3px solid #000;border-radius:50%;padding:12px;font-size:42px;margin-bottom:12px;box-shadow:5px 5px 0 #000;">✓</div>'
+        +'<h2 style="font-size:30px;margin-bottom:8px;">Your table is sorted.</h2>'
+        +'<p style="font-size:14px;color:#222;line-height:1.6;margin-bottom:18px;font-weight:650;">HOD has allocated the best available table for '+party.value+' '+(party.value==='1'?'person':'people')+' on the '+sanitize(floorLabel)+'. Your WhatsApp confirmation is on its way.</p>'
         +'<div style="background:#FFD700;border:2px solid #000;border-radius:8px;padding:15px;font-family:monospace;font-size:20px;font-weight:900;letter-spacing:2px;margin-bottom:14px;">'+sanitize(result.ref)+'</div>'
         +'<div style="font-size:12px;color:#3D3D3D;">'+sanitize(date.value)+' · '+sanitize(arrival.value)+'<br>Quote this reference at the entrance.</div></div>';
       try{if(cleanEmail)_HOD_sendMail({bookingRef:result.ref,walletSecret:result.walletSecret});}catch(_){}
+      try{_HOD_sendWhatsAppTemplate(result.ref,result.walletSecret);}catch(_){}
     }).catch(function(e){
-      submit.disabled=false;submit.textContent='Reserve a Table';
+      submit.disabled=false;submit.textContent='Find My Table →';
       err.textContent=(e&&e.status===409)
         ?'No table fits those choices. Please change the floor, arrival time, or party size and try again.'
         :'We could not reserve a table. Please check your details and try again.';
       err.style.display='block';
     });
   };
-  wrap.appendChild(card);return wrap;
+  stage.appendChild(card);stage.appendChild(mapCard);wrap.appendChild(stage);return wrap;
 }
 function renderTableFloorPlan(){
   return renderDirectTableBooking();
