@@ -79,6 +79,7 @@ const KB_CACHE_TTL_MS = 5 * 60 * 1000;
 const AI_RATE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_AI_CALLS_PER_WINDOW = 10;
 const CONTENT_DEDUPE_WINDOW_MS = 30 * 1000;
+const INBOX_CONVERSATIONS_COLLECTION = "whatsappInboxConversations";
 const TABLE_FLOW_SCREEN_ID = "TABLE_DETAILS";
 const TABLE_FLOW_SESSION_TTL_MS = 20 * 60 * 1000;
 const ENQUIRY_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -210,7 +211,17 @@ async function sendWhatsApp(to, message, senderOverride) {
       });
       return false;
     }
-    return true;
+    const response = await r.json().catch(() => ({}));
+    const metaMessageId = String(response?.messages?.[0]?.id || "");
+    try {
+      await journalWhatsAppOutboundText(to, message, metaMessageId, "bot");
+    } catch (journalError) {
+      console.error("[bot][inbox] outbound journal failed", {
+        category: operationalErrorCategory(journalError),
+        correlationId: logCorrelationId(to, metaMessageId),
+      });
+    }
+    return { ok: true, messageId: metaMessageId };
   } catch (e) {
     console.error("[bot][send] request failed", {
       category: operationalErrorCategory(e),
@@ -300,6 +311,8 @@ async function sendTableBookingFlow(to, flowToken, draft, senderOverride) {
       });
       return { ok: false, reason: "meta_rejected_flow" };
     }
+    const response = await r.json().catch(() => ({}));
+    await journalWhatsAppOutboundInteractive(to, "table_flow", String(response?.messages?.[0]?.id || ""));
     return { ok: true };
   } catch (e) {
     console.error("[bot][flow] request failed", {
@@ -2720,16 +2733,74 @@ function conversationLeaseOutlivesFunction(functionTimeoutMs) {
   return CONVERSATION_LEASE_MS > Number(functionTimeoutMs || 0);
 }
 
+function botFenceDecision(summary, lease, leaseToken) {
+  return summary?.botPaused !== true
+    && Boolean(leaseToken)
+    && lease?.token === leaseToken
+    && Number(lease?.expiresAtMs || 0) > Date.now()
+    && Number(lease?.fenceGeneration || 0) === Number(summary?.fenceGeneration || 0);
+}
+
+async function sendBotTextUnderLease(phone, message, sendFn, leaseToken) {
+  const db = admin.firestore();
+  const summaryRef = db.collection(INBOX_CONVERSATIONS_COLLECTION).doc(String(phone));
+  const outboxRef = summaryRef.collection("outbox").doc(`bot_${crypto.randomUUID()}`);
+  const permitted = await db.runTransaction(async (transaction) => {
+    const [summary, lease] = await Promise.all([
+      transaction.get(summaryRef),
+      transaction.get(db.collection("botConversationLocks").doc(String(phone))),
+    ]);
+    if (!botFenceDecision(summary.exists ? summary.data() : null, lease.exists ? lease.data() : null, leaseToken)) return false;
+    transaction.create(outboxRef, {
+      senderType: "bot", type: "text", text: String(message).slice(0, 4096),
+      status: "dispatching", fenceGeneration: Number(summary.data()?.fenceGeneration || 0),
+      createdAt: admin.firestore.FieldValue.serverTimestamp(), createdAtMs: Date.now(),
+    });
+    return true;
+  });
+  if (!permitted) {
+    console.log("[bot][takeover] suppressed bot reply", { correlationId: logCorrelationId(phone) });
+    return false;
+  }
+  // Meta does not offer a conditional-send transaction. This is the final
+  // fence check immediately before dispatch; a later takeover cannot recall a
+  // request already handed to Meta, and the outbox preserves that audit truth.
+  const result = await sendFn(phone, message);
+  await outboxRef.set({ status: result ? "sent" : "failed", updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+  return result;
+}
+
+async function reserveBotInteractiveDispatch(phone, kind, leaseToken) {
+  const db = admin.firestore();
+  const summaryRef = db.collection(INBOX_CONVERSATIONS_COLLECTION).doc(String(phone));
+  const outboxRef = summaryRef.collection("outbox").doc(`bot_${crypto.randomUUID()}`);
+  const allowed = await db.runTransaction(async (tx) => {
+    const [summary, lease] = await Promise.all([
+      tx.get(summaryRef), tx.get(db.collection("botConversationLocks").doc(String(phone))),
+    ]);
+    if (!botFenceDecision(summary.exists ? summary.data() : null, lease.exists ? lease.data() : null, leaseToken)) return false;
+    tx.create(outboxRef, { senderType: "bot", type: "interactive", interactiveKind: kind, status: "dispatching",
+      fenceGeneration: Number(summary.data()?.fenceGeneration || 0), createdAtMs: Date.now(),
+      createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    return true;
+  });
+  return { allowed, outboxRef };
+}
+
 async function tryAcquireConversationLease(lockRef, token) {
   return admin.firestore().runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(lockRef);
+    const summaryRef = admin.firestore().collection(INBOX_CONVERSATIONS_COLLECTION).doc(lockRef.id);
+    const [snapshot, summary] = await Promise.all([transaction.get(lockRef), transaction.get(summaryRef)]);
     const decision = conversationLeaseDecision(
       snapshot.exists ? snapshot.data() : null,
       Date.now(),
       token,
     );
     if (decision.acquired) {
-      transaction.set(lockRef, decision.nextLease);
+      transaction.set(lockRef, {
+        ...decision.nextLease,
+        fenceGeneration: Number(summary.data()?.fenceGeneration || 0),
+      });
     }
     return decision.acquired;
   });
@@ -2763,7 +2834,7 @@ async function releaseConversationLease(lockRef, token) {
   }
 }
 
-async function startTableFlowForConversation(phone, convRef, conv, text, mentionedEvent, sendFn, whatsAppSender) {
+async function startTableFlowForConversation(phone, convRef, conv, text, mentionedEvent, sendFn, whatsAppSender, leaseToken) {
   const _send = sendFn || sendWhatsApp;
   const token = crypto.randomUUID();
   const draft = buildTableFlowDraft(conv, text, phone, mentionedEvent);
@@ -2781,7 +2852,9 @@ async function startTableFlowForConversation(phone, convRef, conv, text, mention
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   }, { merge: true });
 
-  const sent = await sendTableBookingFlow(phone, token, draft, whatsAppSender);
+  const dispatch = await reserveBotInteractiveDispatch(phone, "table_flow", leaseToken);
+  const sent = dispatch.allowed ? await sendTableBookingFlow(phone, token, draft, whatsAppSender) : { ok: false, reason: "bot_paused" };
+  if (dispatch.allowed) await dispatch.outboxRef.set({ status: sent.ok ? "sent" : "failed", updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
   if (sent.ok) return true;
 
   await convRef.set({
@@ -2800,12 +2873,13 @@ async function startTableFlowForConversation(phone, convRef, conv, text, mention
 }
 
 async function processTableFlowSubmission(phone, rawResponse, sendFn) {
-  const _send = sendFn || sendWhatsApp;
+  const providerSend = sendFn || sendWhatsApp;
   const lockRef = admin.firestore().collection("botConversationLocks").doc(phone);
   const leaseToken = await waitForConversationLease(lockRef);
   if (!leaseToken) {
-    return _send(phone, "I’m still processing your previous message. Please wait 30 seconds, then reopen the table form.");
+    return true;
   }
+  const _send = (to, text) => sendBotTextUnderLease(to, text, providerSend, leaseToken);
   try {
     const convRef = admin.firestore().collection("botConversations").doc(phone);
     const convDoc = await convRef.get();
@@ -3062,8 +3136,16 @@ async function processBusinessEnquiry(phone, text, source, convRef, conv, sendFn
       const accessToken = sender?.token;
       if (phoneId && accessToken) {
         try {
+          const dispatch = await reserveBotInteractiveDispatch(phone, "business_flow", source.botLeaseToken);
+          if (!dispatch.allowed) return true;
           const response = await fetch(`https://graph.facebook.com/${WHATSAPP_API_VERSION}/${phoneId}/messages`, { method: "POST", headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify(flow) });
-          if (response.ok) return true;
+          if (response.ok) {
+            const payload = await response.json().catch(() => ({}));
+            await journalWhatsAppOutboundInteractive(phone, "business_flow", String(payload?.messages?.[0]?.id || ""));
+            await dispatch.outboxRef.set({ status: "sent", updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+            return true;
+          }
+          await dispatch.outboxRef.set({ status: "failed", updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
         } catch (_) { /* send the secure external-form fallback below */ }
       }
     }
@@ -3081,23 +3163,29 @@ function parseBusinessFlowResponse(rawResponse) {
 async function processBusinessFlowSubmission(phone, rawResponse, sendFn) {
   const parsed = parseBusinessFlowResponse(rawResponse);
   if (!parsed?.token) return false;
+  const providerSend = sendFn || sendWhatsApp;
+  const lockRef = admin.firestore().collection("botConversationLocks").doc(phone);
+  const leaseToken = await waitForConversationLease(lockRef);
+  if (!leaseToken) return true;
+  const guardedSend = (to, text) => sendBotTextUnderLease(to, text, providerSend, leaseToken);
+  try {
   const db = admin.firestore();
   const tokenRef = db.collection("businessEnquiryTokens").doc(parsed.token);
   const tokenDoc = await tokenRef.get();
   let token = tokenDoc.exists ? tokenDoc.data() : null;
   if (!token || Number(token.expiresAtMs) <= Date.now() || token.category !== parsed.data.category) {
-    await sendFn(phone, "That enquiry form is no longer valid. Please send your collaboration or DJ enquiry again.");
+    await guardedSend(phone, "That enquiry form is no longer valid. Please send your collaboration or DJ enquiry again.");
     return true;
   }
   if (token.used) {
-    await sendFn(phone, ENQUIRY_CONFIRMATION);
+    await guardedSend(phone, ENQUIRY_CONFIRMATION);
     return true;
   }
   const enquiryRef = db.collection("businessEnquiries").doc(token.enquiryId);
   const existing = await enquiryRef.get();
   const existingData = existing.exists ? existing.data() : null;
   if (!isBusinessTokenCurrent(existingData, token, parsed.token)) {
-    await sendFn(phone, "That enquiry form was replaced by a newer one. Please use the latest form in this chat.");
+    await guardedSend(phone, "That enquiry form was replaced by a newer one. Please use the latest form in this chat.");
     return true;
   }
   const source = { channel: "whatsapp", identity: String(phone), senderId: String(phone) };
@@ -3143,16 +3231,19 @@ async function processBusinessFlowSubmission(phone, rawResponse, sendFn) {
     return true;
   });
   if (!committed) {
-    await sendFn(phone, ENQUIRY_CONFIRMATION);
+    await guardedSend(phone, ENQUIRY_CONFIRMATION);
     return true;
   }
-  await sendFn(
+  await guardedSend(
     phone,
     error
       ? `${ENQUIRY_CONFIRMATION}\n\n${error}. Send the missing detail here or ask for a fresh form link.`
       : ENQUIRY_CONFIRMATION,
   );
   return true;
+  } finally {
+    await releaseConversationLease(lockRef, leaseToken);
+  }
 }
 
 function enquiryCorsOrigin(req) {
@@ -3339,7 +3430,7 @@ async function handleEnquiryFormRequest(req, res) {
   if (committed && existing.sourceUserId) {
     try {
       if (existing.source === "instagram") await sendInstagram(existing.sourceUserId, ENQUIRY_CONFIRMATION);
-      else if (existing.source === "whatsapp") await sendWhatsApp(existing.sourceUserId, ENQUIRY_CONFIRMATION);
+      else if (existing.source === "whatsapp") await sendBotTextWithFreshLease(existing.sourceUserId, ENQUIRY_CONFIRMATION);
     } catch (e) {
       console.warn("[bot][business] completion acknowledgement failed", {
         category: operationalErrorCategory(e),
@@ -3357,15 +3448,26 @@ async function processMessage(phone, message, sendFn, sourceInfo) {
     console.warn("[bot][lease] busy conversation; message not processed", {
       correlationId: logCorrelationId(phone),
     });
-    return _send(
-      phone,
-      "I’m still processing your previous message. Please wait for my reply, then resend this message after *30 seconds*.",
-    );
+    // A busy fallback is conversational too; without a valid lease it must not
+    // bypass the takeover fence.
+    return false;
   }
   try {
-    return await processMessageUnderLease(phone, message, sendFn, sourceInfo);
+    const guardedSend = (to, text) => sendBotTextUnderLease(to, text, sendFn || sendWhatsApp, leaseToken);
+    return await processMessageUnderLease(phone, message, guardedSend, { ...(sourceInfo || {}), botLeaseToken: leaseToken });
   } finally {
     await releaseConversationLease(lockRef, leaseToken);
+  }
+}
+
+async function sendBotTextWithFreshLease(phone, text) {
+  const lockRef = admin.firestore().collection("botConversationLocks").doc(String(phone));
+  const token = await waitForConversationLease(lockRef);
+  if (!token) return false;
+  try {
+    return await sendBotTextUnderLease(phone, text, sendWhatsApp, token);
+  } finally {
+    await releaseConversationLease(lockRef, token);
   }
 }
 
@@ -3589,7 +3691,7 @@ async function processMessageUnderLease(phone, message, sendFn, sourceInfo) {
   }
 
   if (!String(phone).startsWith("ig_") && isTableFlowRequest(intentText)) {
-    return startTableFlowForConversation(phone, convRef, conv, intentText, mentionedEvent, _send, source.whatsappSender);
+    return startTableFlowForConversation(phone, convRef, conv, intentText, mentionedEvent, _send, source.whatsappSender, source.botLeaseToken);
   }
 
   // Never let an outdated KB answer redefine entry-only as a redeemable cover.
@@ -3904,6 +4006,205 @@ function inboundMessageClaimDecision(state, messageId, text, nowMs = Date.now())
   };
 }
 
+function inboxMessageId(metaMessageId, direction, text, nowMs = Date.now()) {
+  const clean = String(metaMessageId || "").trim();
+  if (clean) return crypto.createHash("sha256").update(clean).digest("hex");
+  return crypto.createHash("sha256")
+    .update(`${direction}|${String(text || "")}|${nowMs}`)
+    .digest("hex");
+}
+
+function whatsappStatusRank(status) {
+  return ({ sent: 1, delivered: 2, read: 3, failed: 4 })[String(status || "")] || 0;
+}
+
+function orphanStatusRef(summaryRef, metaMessageId) {
+  return summaryRef.collection("statusOrphans").doc(inboxMessageId(metaMessageId, "status", ""));
+}
+
+async function journalWhatsAppInbound(inbound) {
+  const db = admin.firestore();
+  const conversationId = String(inbound.conversationKey);
+  const summaryRef = db.collection(INBOX_CONVERSATIONS_COLLECTION).doc(conversationId);
+  const messageRef = summaryRef.collection("messages")
+    .doc(inboxMessageId(inbound.messageId, "inbound", inbound.text));
+  await db.runTransaction(async (transaction) => {
+    const [existing, summary] = await Promise.all([
+      transaction.get(messageRef),
+      transaction.get(summaryRef),
+    ]);
+    if (existing.exists) return;
+    const nowMs = Date.now();
+    const metaTimestampMs = Number(inbound.metaTimestampMs || 0);
+    const at = admin.firestore.FieldValue.serverTimestamp();
+    transaction.create(messageRef, {
+      direction: "inbound",
+      senderType: "customer",
+      type: inbound.flowResponse ? "interactive" : "text",
+      text: String(inbound.text || "").slice(0, 4096),
+      metaMessageId: String(inbound.messageId || ""),
+      status: "received",
+      metaTimestampMs: metaTimestampMs || null,
+      createdAt: at,
+      createdAtMs: nowMs,
+    });
+    if (inbound.messageId) transaction.set(summaryRef.collection("statusMap").doc(inboxMessageId(inbound.messageId, "status", "")), {
+      messageId: messageRef.id, createdAtMs: nowMs, expiresAtMs: nowMs + (90 * 24 * 60 * 60 * 1000),
+    });
+    const isNewestInbound = !summary.exists
+      || metaTimestampMs >= Number(summary.data()?.lastInboundMetaTimestampMs || 0);
+    transaction.set(summaryRef, {
+      conversationId,
+      phone: conversationId,
+      profileName: String(inbound.profileName || "").slice(0, 120),
+      phoneNumberId: String(inbound.phoneNumberId || ""),
+      lastMessageText: String(inbound.text || "").slice(0, 240),
+      lastMessageDirection: "inbound",
+      lastActivityAt: at,
+      lastActivityAtMs: nowMs,
+      ...(isNewestInbound ? {
+        lastInboundAt: at,
+        lastInboundAtMs: nowMs,
+        lastInboundMetaTimestampMs: metaTimestampMs || null,
+        lastInboundMetaMessageId: String(inbound.messageId || ""),
+      } : {}),
+      unreadCount: admin.firestore.FieldValue.increment(1),
+      ...(summary.exists ? {} : { botPaused: false }),
+      updatedAt: at,
+    }, { merge: true });
+  });
+}
+
+async function journalWhatsAppOutboundText(to, text, metaMessageId, senderType = "bot") {
+  const db = admin.firestore();
+  const conversationId = String(to);
+  const summaryRef = db.collection(INBOX_CONVERSATIONS_COLLECTION).doc(conversationId);
+  const nowMs = Date.now();
+  const messageRef = summaryRef.collection("messages")
+    .doc(inboxMessageId(metaMessageId, "outbound", text, nowMs));
+  const at = admin.firestore.FieldValue.serverTimestamp();
+  await db.runTransaction(async (transaction) => {
+    const [existing, orphan] = await Promise.all([
+      transaction.get(messageRef),
+      metaMessageId ? transaction.get(orphanStatusRef(summaryRef, metaMessageId)) : Promise.resolve(null),
+    ]);
+    if (existing.exists) return;
+    transaction.create(messageRef, {
+      direction: "outbound",
+      senderType,
+      type: "text",
+      text: String(text || "").slice(0, 4096),
+      metaMessageId: String(metaMessageId || ""),
+      status: orphan?.exists && whatsappStatusRank(orphan.data()?.status) > whatsappStatusRank("sent")
+        ? orphan.data().status : "sent",
+      ...(orphan?.exists ? { statusAtMs: Number(orphan.data()?.timestampMs || nowMs),
+        ...(orphan.data()?.errorCode ? { errorCode: orphan.data().errorCode } : {}) } : {}),
+      createdAt: at,
+      createdAtMs: nowMs,
+    });
+    if (metaMessageId) transaction.set(summaryRef.collection("statusMap").doc(inboxMessageId(metaMessageId, "status", "")), {
+      messageId: messageRef.id,
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + (90 * 24 * 60 * 60 * 1000),
+    });
+    if (orphan?.exists) transaction.delete(orphan.ref);
+    transaction.set(summaryRef, {
+      conversationId,
+      phone: conversationId,
+      lastMessageText: String(text || "").slice(0, 240),
+      lastMessageDirection: "outbound",
+      lastActivityAt: at,
+      lastActivityAtMs: nowMs,
+      updatedAt: at,
+    }, { merge: true });
+  });
+}
+
+async function journalWhatsAppOutboundInteractive(to, kind, metaMessageId) {
+  const db = admin.firestore();
+  const ref = db.collection(INBOX_CONVERSATIONS_COLLECTION).doc(String(to));
+  const nowMs = Date.now();
+  const messageRef = ref.collection("messages").doc(inboxMessageId(metaMessageId, "outbound", kind, nowMs));
+  await db.runTransaction(async (transaction) => {
+    const orphan = metaMessageId ? await transaction.get(orphanStatusRef(ref, metaMessageId)) : null;
+    transaction.set(messageRef, {
+      direction: "outbound", senderType: "bot", type: "interactive", interactiveKind: kind,
+      text: `[${kind}]`, metaMessageId,
+      status: orphan?.exists && whatsappStatusRank(orphan.data()?.status) > whatsappStatusRank("sent")
+        ? orphan.data().status : "sent",
+      ...(orphan?.exists ? { statusAtMs: Number(orphan.data()?.timestampMs || nowMs),
+        ...(orphan.data()?.errorCode ? { errorCode: orphan.data().errorCode } : {}) } : {}),
+      createdAtMs: nowMs, createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    if (metaMessageId) transaction.set(ref.collection("statusMap").doc(inboxMessageId(metaMessageId, "status", "")), {
+      messageId: messageRef.id, createdAtMs: nowMs, expiresAtMs: nowMs + (90 * 24 * 60 * 60 * 1000),
+    });
+    if (orphan?.exists) transaction.delete(orphan.ref);
+  });
+}
+
+function extractWhatsAppStatuses(body) {
+  const statuses = [];
+  for (const entry of body?.entry || []) {
+    for (const change of entry?.changes || []) {
+      const phoneNumberId = String(change?.value?.metadata?.phone_number_id || "");
+      for (const status of change?.value?.statuses || []) {
+        if (!status?.id || !status?.recipient_id || !status?.status) continue;
+        statuses.push({
+          conversationKey: String(status.recipient_id),
+          messageId: String(status.id),
+          status: String(status.status),
+          timestampMs: Number(status.timestamp || 0) * 1000,
+          errorCode: String(status.errors?.[0]?.code || ""),
+          phoneNumberId,
+        });
+      }
+    }
+  }
+  return statuses;
+}
+
+async function applyWhatsAppStatus(status) {
+  if (!["sent", "delivered", "read", "failed"].includes(status.status)) return;
+  const conversationRef = admin.firestore().collection(INBOX_CONVERSATIONS_COLLECTION).doc(status.conversationKey);
+  const mapRef = conversationRef.collection("statusMap").doc(inboxMessageId(status.messageId, "status", ""));
+  await admin.firestore().runTransaction(async (transaction) => {
+    const mapping = await transaction.get(mapRef);
+    if (!mapping.exists) {
+      const orphanRef = orphanStatusRef(conversationRef, status.messageId);
+      const existingOrphan = await transaction.get(orphanRef);
+      if (!existingOrphan.exists || whatsappStatusRank(status.status) >= whatsappStatusRank(existingOrphan.data()?.status)) {
+        transaction.set(orphanRef, {
+          metaMessageId: status.messageId, status: status.status,
+          timestampMs: status.timestampMs || Date.now(), errorCode: status.errorCode || "",
+          createdAtMs: Date.now(), expiresAtMs: Date.now() + (7 * 24 * 60 * 60 * 1000),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      }
+      return;
+    }
+    const ref = conversationRef.collection("messages").doc(String(mapping.data()?.messageId || ""));
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists) return; // Never create a visible, contentless row from a callback.
+    const current = String(snapshot.data()?.status || "");
+    if (whatsappStatusRank(current) > whatsappStatusRank(status.status)) return;
+    transaction.set(ref, {
+      metaMessageId: status.messageId,
+      direction: "outbound",
+      status: status.status,
+      statusAtMs: status.timestampMs || Date.now(),
+      ...(status.errorCode ? { errorCode: status.errorCode } : {}),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+  });
+}
+
+async function isWhatsAppBotPaused(conversationKey) {
+  const snap = await admin.firestore().collection(INBOX_CONVERSATIONS_COLLECTION)
+    .doc(String(conversationKey)).get();
+  return snap.exists && snap.data()?.botPaused === true;
+}
+
 async function claimInboundMessage(conversationKey, messageId, text) {
   const ref = admin.firestore().collection("botConversations").doc(String(conversationKey));
   return admin.firestore().runTransaction(async (transaction) => {
@@ -3959,6 +4260,7 @@ function extractWhatsAppInboundMessages(body) {
             phoneNumberId,
           profileName: String(profileName),
           messageId: String(message?.id || ""),
+          metaTimestampMs: Number(message?.timestamp || 0) * 1000,
           text: String(text),
           flowResponse,
         });
@@ -4060,6 +4362,12 @@ exports.whatsappWebhook = onRequest(
           return res.sendStatus(200);
         }
 
+        // Delivery/read callbacks are state updates, never inbound customer messages.
+        for (const status of extractWhatsAppStatuses(body)) {
+          if (!configuredWhatsAppSender(status.phoneNumberId)) continue;
+          await applyWhatsAppStatus(status);
+        }
+
         // ── WHATSAPP HANDLER ─────────────────────────────────────────────────
         for (const inbound of extractWhatsAppInboundMessages(body)) {
           try {
@@ -4076,6 +4384,7 @@ exports.whatsappWebhook = onRequest(
               correlationId: inboundCorrelationId,
               messageType: inbound.flowResponse ? "flow" : "text",
             });
+            await journalWhatsAppInbound(inbound);
             const accepted = await claimInboundMessage(
               inbound.conversationKey,
               inbound.messageId,
@@ -4083,6 +4392,12 @@ exports.whatsappWebhook = onRequest(
             );
             if (!accepted) {
               console.log("[bot] duplicate inbound message ignored", {
+                correlationId: inboundCorrelationId,
+              });
+              continue;
+            }
+            if (await isWhatsAppBotPaused(inbound.conversationKey)) {
+              console.log("[bot][takeover] inbound persisted while bot paused", {
                 correlationId: inboundCorrelationId,
               });
               continue;

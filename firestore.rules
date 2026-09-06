@@ -147,6 +147,17 @@ service cloud.firestore {
       allow read, write: if false;
       match /versions/{version} { allow read, write: if false; }
     }
+    // WhatsApp shared inbox is server-only. Even Boss clients must use the
+    // authenticated HTTPS API so tokens, takeover races and the 24-hour window
+    // remain server-authoritative.
+    match /whatsappInboxConversations/{conversationId} {
+      allow read, write: if false;
+      match /messages/{messageId} { allow read, write: if false; }
+      match /outbox/{outboxId} { allow read, write: if false; }
+      match /statusMap/{statusId} { allow read, write: if false; }
+      match /statusOrphans/{statusId} { allow read, write: if false; }
+    }
+    match /botConversationLocks/{conversationId} { allow read, write: if false; }
 
     // Roster/settings/admin/reporting. Basic staff cannot inspect or mutate.
     match /posStaff/{id} {

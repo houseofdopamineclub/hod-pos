@@ -648,6 +648,7 @@ Object.assign(exports, require('./myBookingsLookup'));
 // WhatsApp webhook = AI booking bot + QR lead capture (merged 2026-07-25).
 // The old whatsapp-leads.js standalone file is no longer used — safe to delete.
 exports.whatsappWebhook = require("./whatsappBot").whatsappWebhook;
+exports.whatsappInboxAdmin = require("./whatsappInboxAdmin").whatsappInboxAdmin;
 
 // DM Enquiries — manager-only Boss Mode endpoint.
 exports.businessEnquiriesAdmin = require("./businessEnquiriesAdmin").businessEnquiriesAdmin;
