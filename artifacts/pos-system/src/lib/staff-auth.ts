@@ -412,3 +412,119 @@ export async function serverRollbackBotInstructions(version: number): Promise<Bo
   const json = await businessEnquiriesPost({ action: "instructions_rollback", version });
   return json.data as unknown as BotInstructionState;
 }
+
+export interface WhatsAppInboxCursor {
+  atMs: number;
+  id: string;
+}
+
+export interface WhatsAppInboxConversation {
+  id: string;
+  conversationId: string;
+  phone: string;
+  profileName?: string;
+  lastMessageText: string;
+  lastMessageDirection: "inbound" | "outbound";
+  lastActivityAt: string | null;
+  lastActivityAtMs: number;
+  lastInboundAt: string | null;
+  lastInboundAtMs: number;
+  unreadCount: number;
+  botPaused: boolean;
+  takeoverBy?: string;
+  takeoverByName?: string;
+}
+
+export interface WhatsAppInboxMessage {
+  id: string;
+  direction: "inbound" | "outbound";
+  senderType: "customer" | "bot" | "staff";
+  type: "text" | "interactive";
+  text: string;
+  metaMessageId?: string;
+  status: "received" | "sent" | "delivered" | "read" | "failed";
+  createdAt: string | null;
+  createdAtMs: number;
+  staffId?: string;
+  staffName?: string;
+  errorCode?: string;
+}
+
+export class WhatsAppInboxApiError extends Error {
+  constructor(public readonly reason: string, message: string) {
+    super(message);
+    this.name = "WhatsAppInboxApiError";
+  }
+}
+
+async function whatsappInboxPost(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const user = auth.currentUser;
+  if (!user) throw new WhatsAppInboxApiError("forbidden", "Boss login required");
+  const idToken = await user.getIdToken();
+  const { status, json } = await post("/whatsappInboxAdmin", body, idToken);
+  if (status >= 200 && status < 300 && json?.ok) return json;
+  const reason = typeof json?.reason === "string" ? json.reason : "error";
+  if (reason === "template_required") {
+    throw new WhatsAppInboxApiError(reason, "The 24-hour WhatsApp reply window has closed. An approved template is required.");
+  }
+  if (reason === "forbidden") throw new WhatsAppInboxApiError(reason, "Boss access required");
+  if (reason === "not_found") throw new WhatsAppInboxApiError(reason, "WhatsApp conversation not found");
+  if (reason === "invalid_input") throw new WhatsAppInboxApiError(reason, "Invalid inbox request");
+  throw new WhatsAppInboxApiError(reason, "WhatsApp inbox service unavailable");
+}
+
+export async function serverFetchWhatsAppConversations(
+  cursor: WhatsAppInboxCursor | null = null,
+  pageSize = 30,
+): Promise<{ data: WhatsAppInboxConversation[]; nextCursor: WhatsAppInboxCursor | null }> {
+  const json = await whatsappInboxPost({ action: "list", cursor, pageSize });
+  return {
+    data: Array.isArray(json.data) ? json.data as unknown as WhatsAppInboxConversation[] : [],
+    nextCursor: json.nextCursor && typeof json.nextCursor === "object"
+      ? json.nextCursor as unknown as WhatsAppInboxCursor
+      : null,
+  };
+}
+
+export async function serverFetchWhatsAppMessages(
+  conversationId: string,
+  cursor: WhatsAppInboxCursor | null = null,
+  pageSize = 50,
+): Promise<{ data: WhatsAppInboxMessage[]; nextCursor: WhatsAppInboxCursor | null }> {
+  const json = await whatsappInboxPost({
+    action: "messages",
+    conversationId,
+    cursor,
+    pageSize,
+  });
+  return {
+    data: Array.isArray(json.data) ? json.data as unknown as WhatsAppInboxMessage[] : [],
+    nextCursor: json.nextCursor && typeof json.nextCursor === "object"
+      ? json.nextCursor as unknown as WhatsAppInboxCursor
+      : null,
+  };
+}
+
+export async function serverSendWhatsAppInboxReply(
+  conversationId: string,
+  text: string,
+  requestKey = crypto.randomUUID(),
+): Promise<{ messageId: string; metaMessageId: string }> {
+  const json = await whatsappInboxPost({ action: "reply", conversationId, text, requestKey });
+  return {
+    messageId: String(json.messageId || ""),
+    metaMessageId: String(json.metaMessageId || ""),
+  };
+}
+
+export async function serverTakeOverWhatsAppConversation(conversationId: string): Promise<void> {
+  await whatsappInboxPost({ action: "takeover", conversationId });
+}
+
+export async function serverResumeWhatsAppBot(conversationId: string): Promise<void> {
+  await whatsappInboxPost({ action: "resume", conversationId });
+}
+
+export async function serverMarkWhatsAppConversationRead(conversationId: string): Promise<void> {
+  await whatsappInboxPost({ action: "mark_read", conversationId });
+}
