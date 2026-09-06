@@ -195,8 +195,16 @@ async function bossCaller(req) {
 
 function metaConfig() {
   const token = process.env.WHATSAPP_TOKEN || "";
-  const phoneId = process.env.WHATSAPP_PHONE_ID || "";
-  return token && phoneId ? { token, phoneId } : null;
+  const phoneId = process.env.WHATSAPP_AUTOMATION_PHONE_ID || "";
+  if (!phoneId) {
+    functions.logger.error("WHATSAPP_AUTOMATION_PHONE_ID missing");
+    throw Object.assign(new Error("service_unavailable"), { status: 503, retrySafe: true });
+  }
+  if (!token) {
+    functions.logger.error("WHATSAPP_TOKEN missing");
+    throw Object.assign(new Error("service_unavailable"), { status: 503, retrySafe: true });
+  }
+  return { token, phoneId };
 }
 
 async function metaPost(config, payload) {
@@ -444,8 +452,8 @@ async function markRead(body) {
   const snapshot = await ref.get();
   if (!snapshot.exists) throw Object.assign(new Error("not_found"), { status: 404 });
   const metaMessageId = String(snapshot.data().lastInboundMetaMessageId || "");
-  const config = metaConfig();
-  if (metaMessageId && config) {
+  if (metaMessageId) {
+    const config = metaConfig();
     await metaPost(config, {
       messaging_product: "whatsapp",
       status: "read",
@@ -460,7 +468,7 @@ async function markRead(body) {
 }
 
 const whatsappInboxAdmin = functions
-  .runWith({ secrets: ["WHATSAPP_TOKEN", "WHATSAPP_PHONE_ID"] })
+  .runWith({ secrets: ["WHATSAPP_TOKEN", "WHATSAPP_AUTOMATION_PHONE_ID"] })
   .region(REGION)
   .https.onRequest(async (req, res) => {
     setCors(res);

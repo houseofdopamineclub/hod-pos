@@ -175,9 +175,16 @@ function whatsappSenderMatches(configuredPhoneId, inboundPhoneNumberId = "") {
   );
 }
 function configuredWhatsAppSender(inboundPhoneNumberId = "") {
-  const phoneId = process.env.WHATSAPP_PHONE_ID || legacyCfg("whatsapp", "phoneid");
-  const token = process.env.WHATSAPP_TOKEN || legacyCfg("whatsapp", "token");
-  if (!phoneId || !token) return null;
+  const phoneId = process.env.WHATSAPP_AUTOMATION_PHONE_ID || "";
+  const token = process.env.WHATSAPP_TOKEN || "";
+  if (!phoneId) {
+    console.error("[bot][config] WHATSAPP_AUTOMATION_PHONE_ID missing");
+    throw new Error("WHATSAPP_AUTOMATION_PHONE_ID missing");
+  }
+  if (!token) {
+    console.error("[bot][config] WHATSAPP_TOKEN missing");
+    throw new Error("WHATSAPP_TOKEN missing");
+  }
   if (!whatsappSenderMatches(phoneId, inboundPhoneNumberId)) return null;
   return { phoneId: String(phoneId), token: String(token) };
 }
@@ -186,7 +193,7 @@ async function sendWhatsApp(to, message, senderOverride) {
   const phoneId = sender?.phoneId;
   const token = sender?.token;
   if (!phoneId || !token) {
-    console.error("[bot][send] WHATSAPP_PHONE_ID / WHATSAPP_TOKEN missing");
+    console.error("[bot][send] WHATSAPP_AUTOMATION_PHONE_ID / WHATSAPP_TOKEN missing");
     return false;
   }
   const url = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${phoneId}/messages`;
@@ -290,7 +297,7 @@ async function sendTableBookingFlow(to, flowToken, draft, senderOverride) {
   const mode = process.env.WHATSAPP_TABLE_FLOW_MODE || "published";
   const body = buildTableFlowMessage(to, flowId, flowToken, draft, mode);
   if (!phoneId || !token) {
-    console.error("[bot][flow] WHATSAPP_PHONE_ID / WHATSAPP_TOKEN missing");
+    console.error("[bot][flow] WHATSAPP_AUTOMATION_PHONE_ID / WHATSAPP_TOKEN missing");
     return { ok: false, reason: "missing_whatsapp_config" };
   }
   if (!body) {
@@ -4282,7 +4289,7 @@ exports.whatsappWebhook = onRequest(
     // endpoint. Keeping one callback preserves the already verified Meta URL.
     secrets: [
       "WHATSAPP_TOKEN",
-      "WHATSAPP_PHONE_ID",
+      "WHATSAPP_AUTOMATION_PHONE_ID",
       "WHATSAPP_APP_SECRET",
       "GEMINI_API_KEY",
       "INSTAGRAM_ACCESS_TOKEN",

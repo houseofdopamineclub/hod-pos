@@ -129,6 +129,40 @@ test("status callbacks are durably orphaned and reconciled after send persistenc
   assert.match(source, /expiresAtMs: Date\.now\(\) \+ \(7 \* 24 \* 60 \* 60 \* 1000\)/);
 });
 
+test("customer conversation senders use only the automation phone secret", () => {
+  const bot = fs.readFileSync(path.join(__dirname, "whatsappBot.js"), "utf8");
+  const admin = fs.readFileSync(path.join(__dirname, "whatsappInboxAdmin.js"), "utf8");
+  for (const source of [bot, admin]) {
+    assert.match(source, /process\.env\.WHATSAPP_AUTOMATION_PHONE_ID/);
+    assert.match(source, /["']WHATSAPP_AUTOMATION_PHONE_ID["']/);
+    assert.doesNotMatch(source, /process\.env\.WHATSAPP_PHONE_ID/);
+    assert.doesNotMatch(source, /["']WHATSAPP_PHONE_ID["']/);
+    assert.doesNotMatch(source, /legacyCfg\(["']whatsapp["'],\s*["']phoneid["']\)/);
+  }
+  assert.match(bot, /WHATSAPP_AUTOMATION_PHONE_ID missing/);
+  assert.match(admin, /WHATSAPP_AUTOMATION_PHONE_ID missing/);
+});
+
+test("operational WhatsApp senders never read the automation phone secret", () => {
+  let root = __dirname;
+  let canonical = fs.existsSync(path.join(__dirname, "public-reservations.js")) ? __dirname : null;
+  while (!canonical && !fs.existsSync(path.join(root, "deliverables/HOD-VAPT-LIVE-FUNCTIONS-MERGED-20260903/functions"))) {
+    const parent = path.dirname(root);
+    assert.notEqual(parent, root, "workspace root containing canonical functions was not found");
+    root = parent;
+  }
+  canonical ||= path.join(root, "deliverables/HOD-VAPT-LIVE-FUNCTIONS-MERGED-20260903/functions");
+  for (const name of [
+    "public-reservations.js",
+    "managerOtp.js",
+    "myBookingsLookup.js",
+    "bookingRescueWebhook.js",
+  ]) {
+    const source = fs.readFileSync(path.join(canonical, name), "utf8");
+    assert.doesNotMatch(source, /WHATSAPP_AUTOMATION_PHONE_ID/, `${name} must keep its operational sender`);
+  }
+});
+
 test("post-send inbox reload replaces its cursor boundary with the same response", () => {
   const pagePath = ["../artifacts", "../../artifacts", "../../../artifacts", "../../../../artifacts"]
     .map(base => path.join(__dirname, `${base}/pos-system/src/pages/WhatsAppInboxPage.tsx`))
