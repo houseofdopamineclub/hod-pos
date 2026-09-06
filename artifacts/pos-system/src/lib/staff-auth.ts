@@ -439,10 +439,15 @@ export interface WhatsAppInboxMessage {
   id: string;
   direction: "inbound" | "outbound";
   senderType: "customer" | "bot" | "staff";
-  type: "text" | "interactive";
+  type: "text" | "interactive" | "image" | "document";
   text: string;
+  caption?: string;
+  filename?: string;
+  mimeType?: string;
+  byteSize?: number;
+  metaMediaId?: string;
   metaMessageId?: string;
-  status: "received" | "sent" | "delivered" | "read" | "failed";
+  status: "received" | "uploading" | "uploaded" | "dispatching" | "retryable_failed" | "sent" | "delivered" | "read" | "failed";
   createdAt: string | null;
   createdAtMs: number;
   staffId?: string;
@@ -470,6 +475,10 @@ async function whatsappInboxPost(body: Record<string, unknown>): Promise<Record<
   if (reason === "forbidden") throw new WhatsAppInboxApiError(reason, "Boss access required");
   if (reason === "not_found") throw new WhatsAppInboxApiError(reason, "WhatsApp conversation not found");
   if (reason === "invalid_input") throw new WhatsAppInboxApiError(reason, "Invalid inbox request");
+  if (reason === "invalid_attachment") throw new WhatsAppInboxApiError(reason, "Attachment is invalid, unsafe, or larger than 5 MiB");
+  if (reason === "reply_status_unknown") throw new WhatsAppInboxApiError(reason, "Delivery status is unknown. Do not send again; refresh this conversation.");
+  if (reason === "reply_in_progress") throw new WhatsAppInboxApiError(reason, "This reply is still being processed. Do not send again; refresh shortly.");
+  if (reason === "reply_retryable") throw new WhatsAppInboxApiError(reason, "WhatsApp rejected the reply before delivery. You may correct it and try again.");
   throw new WhatsAppInboxApiError(reason, "WhatsApp inbox service unavailable");
 }
 
@@ -509,8 +518,19 @@ export async function serverSendWhatsAppInboxReply(
   conversationId: string,
   text: string,
   requestKey = crypto.randomUUID(),
+  attachment?: {
+    filename: string;
+    mimeType: string;
+    base64: string;
+  },
 ): Promise<{ messageId: string; metaMessageId: string }> {
-  const json = await whatsappInboxPost({ action: "reply", conversationId, text, requestKey });
+  const json = await whatsappInboxPost({
+    action: "reply",
+    conversationId,
+    text,
+    requestKey,
+    ...(attachment ? { attachment } : {}),
+  });
   return {
     messageId: String(json.messageId || ""),
     metaMessageId: String(json.metaMessageId || ""),

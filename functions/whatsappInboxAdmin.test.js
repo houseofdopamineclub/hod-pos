@@ -11,6 +11,12 @@ const {
   validMessageCursor,
   validRequestKey,
   manualReplyDecision,
+  safeAttachmentFilename,
+  decodeBase64,
+  validateAttachment,
+  MAX_ATTACHMENT_BYTES,
+  crc32,
+  outboxStageTransition,
 } = require("./whatsappInboxAdmin");
 
 test("inbox page sizes are bounded for low-read pagination", () => {
@@ -25,8 +31,64 @@ test("manual reply request keys and outbox decisions are idempotent", () => {
   assert.equal(validRequestKey("short"), false);
   assert.deepEqual(manualReplyDecision(null), { reserve: true });
   assert.equal(manualReplyDecision({ status: "sent", messageId: "m" }).duplicate, true);
-  assert.equal(manualReplyDecision({ status: "sending" }).inProgress, true);
-  assert.equal(manualReplyDecision({ status: "failed" }).reserve, false);
+  assert.equal(manualReplyDecision({ status: "dispatching" }).unknown, true);
+  assert.deepEqual(manualReplyDecision({ status: "retryable_failed", messageId: "m" }), {
+    reserve: true, retry: true, result: { status: "retryable_failed", messageId: "m" },
+  });
+  assert.deepEqual(manualReplyDecision(
+    { status: "retryable_failed", payloadDigest: "original" }, "changed",
+  ), { reserve: false, invalid: true });
+});
+
+test("attachment filenames and MIME types are strictly allowlisted", () => {
+  assert.deepEqual(safeAttachmentFilename("floor plan.png"), { filename: "floor plan.png", extension: "png" });
+  assert.equal(safeAttachmentFilename("../plan.png"), null);
+  assert.equal(safeAttachmentFilename("payload.svg"), null);
+  assert.equal(safeAttachmentFilename("run.exe"), null);
+  assert.throws(() => validateAttachment({
+    filename: "image.png", mimeType: "image/svg+xml", base64: Buffer.from("<svg/>").toString("base64"),
+  }), /invalid_attachment/);
+});
+
+test("attachment decoder enforces canonical base64 and the five MiB limit", () => {
+  assert.deepEqual(decodeBase64(Buffer.from("hello").toString("base64")), Buffer.from("hello"));
+  assert.equal(decodeBase64("not base64!"), null);
+  assert.equal(decodeBase64(Buffer.alloc(MAX_ATTACHMENT_BYTES + 1).toString("base64")), null);
+});
+
+test("attachment signatures must agree with extension and MIME", () => {
+  const chunk = (type, data) => {
+    const result = Buffer.alloc(12 + data.length); result.writeUInt32BE(data.length); result.write(type, 4); data.copy(result, 8);
+    result.writeUInt32BE(crc32(result.subarray(4, 8 + data.length)), 8 + data.length); return result;
+  };
+  const png = Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk("IHDR", Buffer.from([0,0,0,1,0,0,0,1,8,2,0,0,0])), chunk("IDAT", Buffer.alloc(0)), chunk("IEND", Buffer.alloc(0))]);
+  const valid = validateAttachment({ filename: "photo.png", mimeType: "image/png", base64: png.toString("base64") });
+  assert.equal(valid.messageType, "image");
+  assert.equal(valid.byteSize, png.length);
+  assert.throws(() => validateAttachment({
+    filename: "photo.jpg", mimeType: "image/jpeg", base64: png.toString("base64"),
+  }), /invalid_attachment/);
+  assert.throws(() => validateAttachment({
+    filename: "archive.png", mimeType: "image/png", base64: Buffer.from("PK\u0003\u0004").toString("base64"),
+  }), /invalid_attachment/);
+});
+
+test("image validators reject trailing and polyglot bytes", () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAAElFTkSuQmCC", "base64");
+  assert.throws(() => validateAttachment({
+    filename: "trailing.png", mimeType: "image/png", base64: Buffer.concat([png, Buffer.from("<script>")]).toString("base64"),
+  }), /invalid_attachment/);
+  assert.throws(() => validateAttachment({
+    filename: "notes.txt", mimeType: "text/plain", base64: Buffer.from("hello").toString("base64"),
+  }), /invalid_attachment/);
+});
+
+test("outbox stages make dispatch ambiguous failures non-retryable", () => {
+  assert.equal(outboxStageTransition("uploading", "uploaded"), true);
+  assert.equal(outboxStageTransition("uploaded", "dispatching"), true);
+  assert.equal(outboxStageTransition("dispatching", "retryable_failed"), false);
+  assert.equal(manualReplyDecision({ status: "dispatching" }).unknown, true);
+  assert.equal(manualReplyDecision({ status: "retryable_failed" }).retry, true);
 });
 
 test("message cursors accept only generated document identifiers", () => {
@@ -65,4 +127,13 @@ test("status callbacks are durably orphaned and reconciled after send persistenc
   assert.match(source, /whatsappStatusRank\(status\.status\) >= whatsappStatusRank\(existingOrphan\.data\(\)\?\.status\)/);
   assert.match(source, /if \(orphan\?\.exists\) transaction\.delete\(orphan\.ref\)/);
   assert.match(source, /expiresAtMs: Date\.now\(\) \+ \(7 \* 24 \* 60 \* 60 \* 1000\)/);
+});
+
+test("post-send inbox reload replaces its cursor boundary with the same response", () => {
+  const pagePath = ["../artifacts", "../../artifacts", "../../../artifacts", "../../../../artifacts"]
+    .map(base => path.join(__dirname, `${base}/pos-system/src/pages/WhatsAppInboxPage.tsx`))
+    .find(fs.existsSync);
+  const page = fs.readFileSync(pagePath, "utf8");
+  assert.match(page, /const reload = messageReloadState\(res\);/);
+  assert.match(page, /setMsgCursor\(reload\.msgCursor\);\s+setHasMoreMsg\(reload\.hasMoreMsg\);/);
 });
