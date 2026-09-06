@@ -24,7 +24,7 @@ export default function MessagingMode() {
   if (!canAccessBossMode(currentStaff)) return null;
 
   return (
-    <div className="min-h-screen bg-[#F4F4F0] flex flex-col font-sans">
+    <div className="min-h-screen bg-[#F4F4F0] text-black flex flex-col font-sans">
       <div className="flex-none p-4 pb-0 bg-[#F4F4F0] border-b-2 border-black sticky top-0 z-40">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
           <div className="flex items-center gap-4">
