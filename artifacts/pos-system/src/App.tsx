@@ -21,6 +21,7 @@ import MenuMode from "@/pages/MenuMode";
 // Mode into its own standalone mode (same EventsAdmin component), so the owner
 // can grant per-staff Events access without granting Boss Mode.
 import EventsMode from "@/pages/EventsMode";
+import MessagingMode from "@/pages/MessagingMode";
 import AuditPage from "@/pages/AuditPage";
 import DoorCoversPage from "@/pages/DoorCoversPage";
 // 🆕 2026-05-27 v3.106 (Khushi LIVE) — AggregatorPage RETIRED. Tab removed
@@ -80,6 +81,7 @@ function POSRouter() {
       {FEATURES.admin && <Route path="/menu" component={MenuMode} />}
       {/* 🆕 2026-07-12 — EVENTS mode (Events tab moved out of Boss Mode). */}
       {FEATURES.admin && <Route path="/events" component={EventsMode} />}
+      {FEATURES.admin && <Route path="/messaging" component={MessagingMode} />}
       {FEATURES.audit && <Route path="/audit"><AuditPage /></Route>}
       {FEATURES.admin && <Route path="/door-covers"><DoorCoversPage /></Route>}
       <Route component={NotFound} />

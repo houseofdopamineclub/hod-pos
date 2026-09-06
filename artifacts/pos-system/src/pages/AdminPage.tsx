@@ -38,8 +38,6 @@ import AuditPage from "./AuditPage";
 import ErrorNotificationsPage from "./ErrorNotificationsPage";
 import GuestRelationPage from "./GuestRelationPage";
 import ReviewsPage from "./ReviewsPage";
-import WhatsAppInboxPage from "./WhatsAppInboxPage";
-import DmEnquiriesPage from "./DmEnquiriesPage";
 import DoorCoversPage from "./DoorCoversPage";
 import BillReprintTab from "./BillReprintTab";
 import OwnerSalesLinkCard from "@/components/OwnerSalesLinkCard";
@@ -458,7 +456,7 @@ const SHADOW_SM = "2px 2px 0px #000";
 export default function AdminPage() {
   const { currentStaff, allStaff, hasRole, logout } = useStaff();
   const [, navigate] = useLocation();
-  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "dm-enquiries" | "whatsapp-inbox" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
+  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
   const [doorPricing, setDoorPricing] = useState<DoorPricingSettings>({ priceOverrideEnabled: false });
   const [doorPricingSaving, setDoorPricingSaving] = useState(false);
   const [tablePricing, setTablePricing] = useState<TablePricingSettings>({
@@ -840,8 +838,6 @@ export default function AdminPage() {
               { id: "error-notif",  label: "⚠️ Error Notifications" },
               { id: "guest-relation", label: "👥 Guest Relation" },
               { id: "reviews", label: "⭐ Reviews" },
-              { id: "whatsapp-inbox", label: "WhatsApp Inbox" },
-              { id: "dm-enquiries", label: "DM Enquiries" },
               { id: "door-covers",  label: "🚪 Door Covers" },
               { id: "bill-reprint", label: "🧾 Bill Reprint" },
             ],
@@ -909,8 +905,6 @@ export default function AdminPage() {
         {tab === "error-notif"  && <ErrorNotificationsPage />}
         {tab === "guest-relation" && <GuestRelationPage />}
         {tab === "reviews" && <ReviewsPage />}
-        {tab === "whatsapp-inbox" && <WhatsAppInboxPage />}
-        {tab === "dm-enquiries" && <DmEnquiriesPage />}
         {tab === "door-covers"  && <DoorCoversPage embedded />}
         {tab === "bill-reprint" && <BillReprintTab staffName={currentStaff?.name || "admin"} />}
         {tab === "locks"        && <CaptainLocksTab adminName={currentStaff?.name || "admin"} />}

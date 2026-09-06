@@ -35,7 +35,7 @@ import type { StaffRole } from "@/lib/types";
 // (an EXTERNAL shortcut that opens the customer site hodclub.in — it is NOT a
 // POS route, so handleTileTap short-circuits it). 🆕 v3.240 — both now render
 // full-size inside the pentagon 2-3-2 grid (Menu + HOD App flank BOSS in row 2).
-type ModeKey = "bar" | "captain" | "boss" | "door" | "kds" | "menu" | "events" | "hodApp";
+type ModeKey = "bar" | "captain" | "boss" | "door" | "kds" | "menu" | "events" | "messaging" | "hodApp";
 
 // External customer site opened by the HOD APP tile.
 const HOD_APP_URL = "https://hodclub.in";
@@ -62,6 +62,7 @@ const TILE_MODE: Record<ModeKey, StaffRole> = {
   kds: "chef",
   menu: "admin",
   events: "admin",
+  messaging: "admin",
   hodApp: "admin", // unused — hodApp never logs in (handleTileTap short-circuits).
 };
 
@@ -77,6 +78,7 @@ const TILES: PendingMode[] = [
   // 🆕 2026-07-12 — EVENTS mode (Events tab moved out of Boss Mode). Visible to
   // admin/manager always, or any staff with the per-staff eventsAccess toggle.
   { key: "events",  href: "/events",  label: "Events",       roles: ["admin", "manager"],   authMode: "pin"    },
+  { key: "messaging", href: "/messaging", label: "Messaging",roles: ["admin"],              authMode: "pin"    },
   { key: "hodApp",  href: HOD_APP_URL, label: "HOD App",     roles: [],                     authMode: "pin"    },
 ];
 
@@ -90,6 +92,7 @@ const ORB_PALETTE: Record<ModeKey, { a: string; b: string; c: string; glow: stri
   kds:     { a: "#FF5733", b: "#F2C744", c: "#FF90E8", glow: "rgba(255,87,51,.45)",   emoji: "🍳" },
   menu:    { a: "#90E0C8", b: "#F2C744", c: "#60A5FA", glow: "rgba(144,224,200,.45)", emoji: "📖" },
   events:  { a: "#F2C744", b: "#FF90E8", c: "#60A5FA", glow: "rgba(242,199,68,.45)",  emoji: "🎟" },
+  messaging: { a: "#60A5FA", b: "#90E0C8", c: "#F2C744", glow: "rgba(96,165,250,.45)", emoji: "WA" },
   hodApp:  { a: "#FF90E8", b: "#60A5FA", c: "#23A094", glow: "rgba(255,144,232,.45)", emoji: "📱" },
 };
 
@@ -184,6 +187,7 @@ const ORB_CSS = `
 .orb-spin-kds     { animation-duration: 6s; }
 .orb-spin-menu    { animation-duration: 11s; animation-direction: reverse; }
 .orb-spin-hodApp  { animation-duration: 8s; }
+.orb-spin-messaging { animation-duration: 9s; animation-direction: reverse; }
 .orb-morph-boss   { animation: orb-morph-b 9s ease-in-out infinite, orb-pulse 5s ease-in-out infinite; }
 .orb-morph-captain { animation: orb-morph-b 7s ease-in-out infinite, orb-pulse 3.5s ease-in-out infinite; }
 .tile-card { transition: transform .12s ease, box-shadow .12s ease; box-shadow: 0 0 0 #000; }
@@ -332,6 +336,7 @@ export default function LoginPage() {
     if (FEATURES.barMode     && (isManager || myRoles.has("bartender") || myRoles.has("cashier"))) keys.push("bar");
     if (FEATURES.captainMode && (isManager || myRoles.has("captain")   || myRoles.has("steward"))) keys.push("captain");
     if (FEATURES.admin       && isBoss)                                                         keys.push("boss");
+    if (FEATURES.admin       && isBoss)                                                         keys.push("messaging");
     if (FEATURES.kitchenMode && (isManager || myRoles.has("chef")))                            keys.push("kds");
     if (FEATURES.admin       && (isManager || !!currentStaff.menuAccess))                      keys.push("menu");
     if (FEATURES.admin       && (isManager || !!currentStaff.eventsAccess))                    keys.push("events");
@@ -501,8 +506,9 @@ export default function LoginPage() {
             // new EVENTS tile actually renders for admins + eventsAccess staff.
             const ROW_KEYS: ModeKey[][] = [
               ["door", "bar"],
-              ["menu", "boss", "hodApp"],
+              ["menu", "boss", "messaging"],
               ["captain", "kds", "events"],
+              ["hodApp"],
             ];
             const rows = ROW_KEYS
               .map(row => row.filter(k => visibleKeys.includes(k)))
