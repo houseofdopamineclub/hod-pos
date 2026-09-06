@@ -15,6 +15,36 @@ const SHADOW_SM = "2px 2px 0px #000";
 const SHADOW_MD = "3px 3px 0px #000";
 const SHADOW_LG = "4px 4px 0px #000";
 const BOX: React.CSSProperties = { border: "2px solid #000", background: "#fff" };
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const ATTACHMENT_MIMES: Record<string, string> = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp",
+};
+const EMOJIS = ["😀", "😂", "😊", "😍", "🙏", "👍", "🎉", "❤️", "✅", "📍", "📞", "🍻", "🥂", "🔥", "✨", "👋"];
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read the selected attachment"));
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      resolve(result.slice(result.indexOf(",") + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Keep replacement message data and its pagination boundary from one response. */
+export function messageReloadState(
+  response: { data: WhatsAppInboxMessage[]; nextCursor: WhatsAppInboxCursor | null },
+) {
+  return { messages: [...response.data].reverse(), msgCursor: response.nextCursor, hasMoreMsg: !!response.nextCursor };
+}
 
 function formatTime(ms: number) {
   if (!ms) return "";
@@ -43,11 +73,15 @@ export default function WhatsAppInboxPage() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
+  const [attachment, setAttachment] = useState<{ file: File; mimeType: string } | null>(null);
+  const [emojiOpen, setEmojiOpen] = useState(false);
 
   const [lastSync, setLastSync] = useState<Date>(new Date());
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const isFirstLoadRef = useRef(true);
   const pendingMarkReadRef = useRef<Set<string>>(new Set());
   
@@ -55,7 +89,7 @@ export default function WhatsAppInboxPage() {
   const activeThreadReqGenRef = useRef<number>(0);
   
   // Idempotency key for manual replies
-  const pendingRequestKeyRef = useRef<{ text: string, key: `${string}-${string}-${string}-${string}-${string}` } | null>(null);
+  const pendingRequestKeyRef = useRef<{ payload: string, key: `${string}-${string}-${string}-${string}-${string}` } | null>(null);
   
   // Poll suppression flag
   const isPollingRef = useRef(false);
@@ -160,6 +194,10 @@ export default function WhatsAppInboxPage() {
     setMsgCursor(null);
     setHasMoreMsg(false);
     setDraft("");
+    setAttachment(null);
+    setEmojiOpen(false);
+    pendingRequestKeyRef.current = null;
+    if (fileInputRef.current) fileInputRef.current.value = "";
     setSendError("");
     isFirstLoadRef.current = true;
     
@@ -182,24 +220,36 @@ export default function WhatsAppInboxPage() {
 
   const handleSend = async () => {
     const text = draft.trim();
-    if (!text || !activeThreadId) return;
+    if ((!text && !attachment) || !activeThreadId) return;
+    if (attachment && text.length > 1024) {
+      setSendError("Image captions are limited to 1,024 characters.");
+      return;
+    }
     
     setSending(true);
     setSendError("");
     
     // Maintain idempotency key per send attempt
-    if (!pendingRequestKeyRef.current || pendingRequestKeyRef.current.text !== text) {
-      pendingRequestKeyRef.current = { text, key: crypto.randomUUID() as `${string}-${string}-${string}-${string}-${string}` };
+    const payloadFingerprint = `${text}\n${attachment ? `${attachment.file.name}:${attachment.file.size}:${attachment.file.lastModified}:${attachment.mimeType}` : ""}`;
+    if (!pendingRequestKeyRef.current || pendingRequestKeyRef.current.payload !== payloadFingerprint) {
+      pendingRequestKeyRef.current = { payload: payloadFingerprint, key: crypto.randomUUID() as `${string}-${string}-${string}-${string}-${string}` };
     }
     const currentReqKey = pendingRequestKeyRef.current.key;
     const currentReqGen = activeThreadReqGenRef.current;
 
     try {
-      await serverSendWhatsAppInboxReply(activeThreadId, text, currentReqKey);
+      const encodedAttachment = attachment ? {
+        filename: attachment.file.name,
+        mimeType: attachment.mimeType,
+        base64: await fileToBase64(attachment.file),
+      } : undefined;
+      await serverSendWhatsAppInboxReply(activeThreadId, text, currentReqKey, encodedAttachment);
       
       if (activeThreadReqGenRef.current !== currentReqGen) return; // Thread changed
       
       setDraft("");
+      setAttachment(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
       pendingRequestKeyRef.current = null;
       
       // Optimistically reload messages after brief delay
@@ -207,7 +257,10 @@ export default function WhatsAppInboxPage() {
         if (activeThreadReqGenRef.current !== currentReqGen) return;
         serverFetchWhatsAppMessages(activeThreadId, null, 50).then(res => {
           if (activeThreadReqGenRef.current === currentReqGen) {
-            setMessages(res.data.reverse());
+            const reload = messageReloadState(res);
+            setMessages(reload.messages);
+            setMsgCursor(reload.msgCursor);
+            setHasMoreMsg(reload.hasMoreMsg);
             setTimeout(() => {
               if (messagesEndRef.current) messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
             }, 50);
@@ -219,6 +272,45 @@ export default function WhatsAppInboxPage() {
     } finally {
       setSending(false);
     }
+  };
+
+  const handleFileSelection = (file: File | undefined) => {
+    setSendError("");
+    if (!file) return;
+    const extension = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
+    const mimeType = ATTACHMENT_MIMES[extension];
+    if (!mimeType || (file.type && file.type.toLowerCase() !== mimeType)) {
+      setAttachment(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setSendError("Unsupported attachment. Use JPEG, PNG, or WebP.");
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_ATTACHMENT_BYTES) {
+      setAttachment(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      setSendError("Attachment must be no larger than 5 MiB.");
+      return;
+    }
+    setAttachment({ file, mimeType });
+    pendingRequestKeyRef.current = null;
+  };
+
+  const removeAttachment = () => {
+    setAttachment(null);
+    pendingRequestKeyRef.current = null;
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const insertEmoji = (emoji: string) => {
+    const textarea = textareaRef.current;
+    const start = textarea?.selectionStart ?? draft.length;
+    const end = textarea?.selectionEnd ?? draft.length;
+    setDraft(`${draft.slice(0, start)}${emoji}${draft.slice(end)}`);
+    setEmojiOpen(false);
+    requestAnimationFrame(() => {
+      textarea?.focus();
+      textarea?.setSelectionRange(start + emoji.length, start + emoji.length);
+    });
   };
 
   const handleTakeOver = async () => {
@@ -478,7 +570,21 @@ export default function WhatsAppInboxPage() {
                           }`}
                           style={{ boxShadow: isOut ? "2px 2px 0px #128C7E" : "2px 2px 0px #000" }}
                         >
-                          {m.text}
+                          {(m.type === "image" || m.type === "document") && (
+                            <div
+                              className="mb-2 min-w-[220px] border-2 border-black bg-white p-2"
+                              data-testid={`card-attachment-${m.id}`}
+                            >
+                              <div className="font-black">
+                                {m.type === "image" ? "🖼️ Image" : "📄 Document"}
+                              </div>
+                              <div className="mt-1 break-all text-xs font-bold">{m.filename || "Attachment"}</div>
+                              <div className="text-[10px] text-gray-600">
+                                {[m.mimeType, typeof m.byteSize === "number" ? formatBytes(m.byteSize) : ""].filter(Boolean).join(" · ")}
+                              </div>
+                            </div>
+                          )}
+                          {(m.text || m.caption) && <div data-testid={`text-message-${m.id}`}>{m.text || m.caption}</div>}
                           
                           <div className="flex items-center gap-1 justify-end mt-1 opacity-70">
                             <span className="text-[9px] font-bold">
@@ -523,10 +629,78 @@ export default function WhatsAppInboxPage() {
                   </div>
                 )}
                 
-                <div className="flex gap-2">
+                {attachment && (
+                  <div className="flex items-center justify-between gap-3 border-2 border-black bg-[#F4F4F0] p-2" data-testid="status-selected-attachment">
+                    <div className="min-w-0 text-xs font-bold">
+                      <div className="truncate">{attachment.file.name}</div>
+                      <div className="text-gray-600">{attachment.mimeType} · {formatBytes(attachment.file.size)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={removeAttachment}
+                      disabled={sending}
+                      className="text-xs font-black uppercase text-[#B83227]"
+                      data-testid="button-remove-attachment"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex gap-2 items-stretch">
+                  <div className="relative flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setEmojiOpen(open => !open)}
+                      disabled={sending}
+                      aria-label="Choose emoji"
+                      className="w-10 border-2 border-black bg-white text-lg font-black"
+                      data-testid="button-emoji-picker"
+                    >
+                      😊
+                    </button>
+                    {emojiOpen && (
+                      <div className="absolute bottom-full left-0 z-20 mb-2 grid w-48 grid-cols-4 gap-1 border-2 border-black bg-white p-2" style={{ boxShadow: SHADOW_MD }}>
+                        {EMOJIS.map((emoji, index) => (
+                          <button
+                            type="button"
+                            key={`${emoji}-${index}`}
+                            onClick={() => insertEmoji(emoji)}
+                            className="h-8 text-lg hover:bg-[#FF90E8]"
+                            data-testid={`button-emoji-${index}`}
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      className="hidden"
+                      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                      onChange={event => handleFileSelection(event.target.files?.[0])}
+                      disabled={sending}
+                      data-testid="input-attachment"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={sending}
+                      aria-label="Attach a file"
+                      className="w-10 border-2 border-black bg-white text-lg font-black"
+                      data-testid="button-attachment"
+                    >
+                      📎
+                    </button>
+                  </div>
                   <textarea 
+                    ref={textareaRef}
                     value={draft}
-                    onChange={e => setDraft(e.target.value)}
+                    onChange={e => {
+                      setDraft(e.target.value);
+                      pendingRequestKeyRef.current = null;
+                    }}
                     onKeyDown={e => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();
@@ -536,17 +710,20 @@ export default function WhatsAppInboxPage() {
                     placeholder="Type a message... (Enter to send, Shift+Enter for new line)"
                     className="flex-1 p-2 text-sm font-medium resize-none border-2 border-black focus:outline-none focus:ring-2 focus:ring-[#FF90E8]"
                     rows={2}
+                    maxLength={attachment ? 1024 : 4096}
                     disabled={sending}
+                    data-testid="input-whatsapp-message"
                   />
                   <button 
                     onClick={handleSend}
-                    disabled={sending || !draft.trim()}
+                    disabled={sending || (!draft.trim() && !attachment)}
                     className="px-6 font-black uppercase text-sm border-2 border-black transition-transform disabled:opacity-50 disabled:cursor-not-allowed"
                     style={{ 
                       background: "#F2C744", 
-                      boxShadow: (!sending && draft.trim()) ? "3px 3px 0px #000" : "none",
-                      transform: (!sending && draft.trim()) ? "translate(-1px,-1px)" : "none"
+                      boxShadow: (!sending && (draft.trim() || attachment)) ? "3px 3px 0px #000" : "none",
+                      transform: (!sending && (draft.trim() || attachment)) ? "translate(-1px,-1px)" : "none"
                     }}
+                    data-testid="button-send-whatsapp"
                   >
                     {sending ? "Sending..." : "Send"}
                   </button>
