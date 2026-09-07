@@ -23,7 +23,7 @@ export default function MessagingMode() {
 
   return (
     <div className="h-[100dvh] min-h-0 overflow-hidden bg-[#F4F4F0] text-black flex flex-col font-sans">
-      <div className="flex-none p-3 md:p-4 pb-0 bg-[#F4F4F0] border-b-2 border-black sticky top-0 z-40">
+      <div className="global-messaging-header flex-none p-3 md:p-4 pb-0 bg-[#F4F4F0] border-b-2 border-black sticky top-0 z-40">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3 md:mb-4">
           <div className="flex items-center gap-3">
             <button onClick={() => setLocation("/")} className="px-2 md:px-3 py-1 text-xs md:text-sm font-black uppercase transition-transform hover:-translate-y-px active:translate-y-0 focus:outline-none bg-white" style={{ border: "2px solid #000", boxShadow: SHADOW_SM }} data-testid="button-back-home">
@@ -38,7 +38,7 @@ export default function MessagingMode() {
             </button>
           </div>
         </div>
-        
+
         <div className="flex gap-2 overflow-x-auto pb-3 md:pb-4" style={{ msOverflowStyle: "none", scrollbarWidth: "none" }}>
           {[
             { id: "whatsapp-inbox", label: "WhatsApp Inbox" },
@@ -61,7 +61,7 @@ export default function MessagingMode() {
           ))}
         </div>
       </div>
-      
+
       <div className="flex-1 min-h-0 flex flex-col p-0 md:p-4 lg:p-6 overflow-hidden">
         {tab === "whatsapp-inbox" && <WhatsAppInboxPage />}
         {tab === "dm-enquiries" && <DmEnquiriesPage />}

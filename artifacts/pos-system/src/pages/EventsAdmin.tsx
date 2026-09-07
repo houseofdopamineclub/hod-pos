@@ -62,7 +62,12 @@ const emptyForm = (): Partial<HodEvent> => ({
   venue: "HOD Ground Floor — 36, 4th B Cross Rd, 5th Block, Koramangala, Bengaluru, Karnataka 560095", genre: "",
   capacity: 1500, price: 999, stagPrice: 999, couplePrice: 1499,
   groupPrice: 2999, groupPerHeadPrice: 500, entryOnlyPrice: 599,
-  table4Price: 5000, vipPrice: 15000, gf4Stock: 4, vvipStock: 2,
+  table4Price: 8000, vipPrice: 15000, gf4Stock: 6, squareStock: 1, vvipStock: 2,
+  groundRoundWeekdayPrice: 8000, groundRoundWeekendPrice: 10000,
+  groundSquareWeekdayPrice: 12000, groundSquareWeekendPrice: 15000,
+  groundVvipWeekdayPrice: 15000, groundVvipWeekendPrice: 20000,
+  groundTableRatesEnabled: true, groundTableRatesRedeemable: true,
+  groundTablePayAtVenue: true, groundTableOnlinePayment: true,
   description: "", color: "#C9A84C", image: "", published: false,
 });
 
@@ -468,7 +473,7 @@ function EventRow({ ev, busy, onEdit, onTogglePublish, onDelete }: {
           {fmtDate(ev.date)} · {ev.time || "—"} · {ev.dj || "no DJ"} · {ev.genre || "—"}
         </div>
         <div style={{ fontSize: 11, color: "#3D3D3D", fontWeight: 600 }}>
-          Stag {inr(ev.stagPrice)} · Couple {inr(ev.couplePrice)} · Entry {inr(ev.entryOnlyPrice)} · T4 {inr(ev.table4Price)} · VVIP {inr(ev.vipPrice)}
+          Stag {inr(ev.stagPrice)} · Couple {inr(ev.couplePrice)} · Ground round {inr(ev.groundRoundWeekdayPrice)}/{inr(ev.groundRoundWeekendPrice)} · Square {inr(ev.groundSquareWeekdayPrice)}/{inr(ev.groundSquareWeekendPrice)} · VVIP {inr(ev.groundVvipWeekdayPrice)}/{inr(ev.groundVvipWeekendPrice)}
         </div>
       </div>
       <div style={{ textAlign: "right", flexShrink: 0 }}>
@@ -651,26 +656,41 @@ function FormView({ form, setForm, editing, busy, onCancel, onSave, onPublish, o
                   placeholder="500" className={inputCls} style={inpStyle} />
               </Field>
             </Row>
+          </Section>
+
+          <Section title="Ground Floor Dance Table Rates">
+            <div style={{ fontSize: 11, lineHeight: 1.5, marginBottom: 10, padding: 8, background: "#FBF3D6", border: "1px solid #000" }}>
+              Friday, Saturday and Sunday use weekend rates (event date, Asia/Kolkata). Rates are fully redeemable F&amp;B minimum spend. First/Dining and Rooftop table charge: <b>₹0 currently</b>.
+            </div>
             <Row>
-              <Field label="Table 4-pax ₹">
-                <input type="number" value={form.table4Price ?? ""} onChange={(e) => setN("table4Price", e.target.value)}
-                  placeholder="5000" className={inputCls} style={inpStyle} />
-              </Field>
-              <Field label="VVIP ₹">
-                <input type="number" value={form.vipPrice ?? ""} onChange={(e) => setN("vipPrice", e.target.value)}
-                  placeholder="15000" className={inputCls} style={inpStyle} />
-              </Field>
+              <Field label="Round C1–C6 · 4 pax · Weekday ₹"><input type="number" value={form.groundRoundWeekdayPrice ?? ""} onChange={(e) => { const v = Number(e.target.value); setForm({ ...form, groundRoundWeekdayPrice: v, table4Price: v }); }} className={inputCls} style={inpStyle} /></Field>
+              <Field label="Round C1–C6 · Weekend ₹"><input type="number" value={form.groundRoundWeekendPrice ?? ""} onChange={(e) => setN("groundRoundWeekendPrice", e.target.value)} className={inputCls} style={inpStyle} /></Field>
             </Row>
             <Row>
-              <Field label="GF4 Stock">
-                <input type="number" value={form.gf4Stock ?? ""} onChange={(e) => setN("gf4Stock", e.target.value)}
-                  placeholder="4" className={inputCls} style={inpStyle} />
-              </Field>
-              <Field label="VVIP Stock">
-                <input type="number" value={form.vvipStock ?? ""} onChange={(e) => setN("vvipStock", e.target.value)}
-                  placeholder="2" className={inputCls} style={inpStyle} />
-              </Field>
+              <Field label="Square Table CSQ1 · 8 pax · Weekday ₹"><input type="number" value={form.groundSquareWeekdayPrice ?? ""} onChange={(e) => setN("groundSquareWeekdayPrice", e.target.value)} className={inputCls} style={inpStyle} /></Field>
+              <Field label="Square Table CSQ1 · Weekend ₹"><input type="number" value={form.groundSquareWeekendPrice ?? ""} onChange={(e) => setN("groundSquareWeekendPrice", e.target.value)} className={inputCls} style={inpStyle} /></Field>
             </Row>
+            <Row>
+              <Field label="VVIP CVIP1/CVIP2 · 8 pax · Weekday ₹"><input type="number" value={form.groundVvipWeekdayPrice ?? ""} onChange={(e) => { const v = Number(e.target.value); setForm({ ...form, groundVvipWeekdayPrice: v, vipPrice: v }); }} className={inputCls} style={inpStyle} /></Field>
+              <Field label="VVIP CVIP1/CVIP2 · Weekend ₹"><input type="number" value={form.groundVvipWeekendPrice ?? ""} onChange={(e) => setN("groundVvipWeekendPrice", e.target.value)} className={inputCls} style={inpStyle} /></Field>
+            </Row>
+            <div className="grid grid-cols-3 gap-3">
+              <Field label="Round Stock"><input type="number" value={form.gf4Stock ?? ""} onChange={(e) => setN("gf4Stock", e.target.value)} className={inputCls} style={inpStyle} /></Field>
+              <Field label="Square Stock"><input type="number" value={form.squareStock ?? ""} onChange={(e) => setN("squareStock", e.target.value)} className={inputCls} style={inpStyle} /></Field>
+              <Field label="VVIP Stock"><input type="number" value={form.vvipStock ?? ""} onChange={(e) => setN("vvipStock", e.target.value)} className={inputCls} style={inpStyle} /></Field>
+            </div>
+            <div style={{ display: "grid", gap: 6, fontSize: 12, fontWeight: 700 }}>
+              {([
+                ["groundTableRatesEnabled", "Ground table rates enabled"],
+                ["groundTableRatesRedeemable", "Fully redeemable against F&B"],
+                ["groundTablePayAtVenue", "Pay at venue enabled"],
+                ["groundTableOnlinePayment", "Online payment enabled"],
+              ] as const).map(([key, label]) => (
+                <label key={key} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <input type="checkbox" checked={form[key] !== false} onChange={(e) => set(key, e.target.checked)} /> {label}
+                </label>
+              ))}
+            </div>
           </Section>
 
           <Section title="Poster Images (up to 5)">

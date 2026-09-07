@@ -4,7 +4,7 @@
 // no drift between the two pickers (a table edited here updates both).
 //
 // 🔴 Authoritative floor layout per Khushi:
-//   GROUND: C1-C4 + 2 VVIP (CVIP1/2)
+//   GROUND: C1-C6 + Square (CSQ1) + 2 VVIP (CVIP1/2)
 //   FIRST / DINING: all FD* (FD13 excluded — phantom)
 //   SMOKING ZONE: SMK* (SMK3 excluded — phantom)
 //   ROOFTOP: T1-T11 + TVIP1-7 + TEX1
@@ -22,7 +22,7 @@ import type { HodTableReservation } from "./firestore-hod.ts";
 const _px = (code: string) => Array.from({ length: 10 }, (_, i) => `${code}-PX${i + 1}`);
 
 export const DOOR_TABLE_OPTIONS = [
-  { floor: "ground",  label: "Ground",        tables: ["C1","C2","C3","C4","CVIP1","CVIP2", ..._px("GR")] },
+  { floor: "ground",  label: "Ground",        tables: ["C1","C2","C3","C4","C5","C6","CSQ1","CVIP1","CVIP2", ..._px("GR")] },
   { floor: "dining",  label: "First / Dining", tables: ["FD1","FD2","FD3","FD4","FD5","FD6","FD7","FD8","FD9","FD10","FD11","FD12","FD14","FD15","FD16","FD17","FD18", ..._px("FD")] },
   { floor: "smoking", label: "Smoking Zone",   tables: ["SMK1","SMK2","SMK4","SMK5","SMK6","SMK7","SMK8", ..._px("SM")] },
   { floor: "rooftop", label: "Rooftop",        tables: ["T1","T2","T3","T4","T5","T6","T7","T8","T9","T10","T11","TVIP1","TVIP2","TVIP3","TVIP4","TVIP5","TVIP6","TVIP7","TEX1", ..._px("RF")] },

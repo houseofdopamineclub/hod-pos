@@ -5,8 +5,11 @@ export const GROUND_TABLES: TableConfig[] = [
   { id: "C2", name: "C 2", capacity: 4, section: "ground", shape: "round" },
   { id: "C3", name: "C 3", capacity: 4, section: "ground", shape: "round" },
   { id: "C4", name: "C 4", capacity: 4, section: "ground", shape: "round" },
-  { id: "CVIP1", name: "CVIP 1", capacity: 6, section: "ground-vvip", isVIP: true, shape: "rect" },
-  { id: "CVIP2", name: "CVIP 2", capacity: 6, section: "ground-vvip", isVIP: true, shape: "rect" },
+  { id: "C5", name: "C 5", capacity: 4, section: "ground", shape: "round" },
+  { id: "C6", name: "C 6", capacity: 4, section: "ground", shape: "round" },
+  { id: "CSQ1", name: "Square Table", capacity: 8, section: "ground", shape: "rect" },
+  { id: "CVIP1", name: "CVIP 1", capacity: 8, section: "ground-vvip", isVIP: true, shape: "rect" },
+  { id: "CVIP2", name: "CVIP 2", capacity: 8, section: "ground-vvip", isVIP: true, shape: "rect" },
 ];
 
 export const DINING_TABLES: TableConfig[] = [
