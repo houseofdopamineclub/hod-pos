@@ -226,6 +226,34 @@ const invNos = (r: { invoices: any[] }) => r.invoices.map((b) => b.billNumber).s
   const nc4 = [{ kind: "billdue", customerName: "Guest", operationalNight: night, sourceInvoiceNumber: "HOD26270503" }] as any[];
   const r4 = buildGstInvoices([printed4], nc4);
   check("S8 billdue NC rows don't cross-ref", r4.invoices.length === 1, r4.invoices.length, 1);
+
+  // 06-Sep-2026 live regression: an unrelated NC comp called "Ganesh" must
+  // never delete modern CASH & CARRY round invoices for a wallet guest with
+  // the same ordinary first name. Modern NC links carry the exact source HOD
+  // serial; night+name is only a legacy fallback for non-round table bills.
+  const ganeshRounds = [
+    bill({ billNumber: "HOD262723600", tableId: "HODENT803495", customerName: "Ganesh", paymentMethod: "", roundBill: true, total: 950, at: T("23:03") }),
+    bill({ billNumber: "HOD262723724", tableId: "HODENT803495", customerName: "Ganesh", paymentMethod: "", roundBill: true, total: 636, at: T("23:53") }),
+    bill({ billNumber: "HOD262723857", tableId: "HODENT803495", customerName: "Ganesh", paymentMethod: "", roundBill: true, total: 39, at: T("00:37", 1) }),
+    bill({ billNumber: "HOD262723882", tableId: "HODENT803495", customerName: "Ganesh", paymentMethod: "", tenders: [{ method: "cash", amount: 443 }], roundBill: true, total: 818, at: T("00:51", 1) }),
+  ];
+  const unrelatedGaneshNc = [{
+    kind: "comp", customerName: "ganesh", operationalNight: night,
+    sourceInvoiceNumber: "HOD262723300",
+  }] as any[];
+  const r5 = buildGstInvoices(ganeshRounds, unrelatedGaneshNc);
+  check("S8 same-name NC cannot delete unrelated round invoices",
+    invNos(r5).join(",") === "HOD262723600,HOD262723724,HOD262723857,HOD262723882",
+    invNos(r5), ["HOD262723600", "HOD262723724", "HOD262723857", "HOD262723882"]);
+
+  const exactRoundNc = [{
+    kind: "comp", customerName: "ganesh", operationalNight: night,
+    sourceInvoiceNumber: "HOD262723600",
+  }] as any[];
+  const r6 = buildGstInvoices(ganeshRounds, exactRoundNc);
+  check("S8 exact source invoice still removes the linked round",
+    invNos(r6).join(",") === "HOD262723724,HOD262723857,HOD262723882",
+    invNos(r6), ["HOD262723724", "HOD262723857", "HOD262723882"]);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

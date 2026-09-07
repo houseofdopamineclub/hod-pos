@@ -5461,7 +5461,10 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // HARD BLOCK, no "Release unpaid" escape. Settle the bill first (any
     // tender / wallet / COMP / BILL DUE all mark it settled). Empty tables
     // (no items) are still releasable so no-shows don't get stuck.
-    const hasUnpaid = !voided && !billSettled && tabTotal > 0;
+    // A printed bill is permanent money evidence even if the live rounds/totals
+    // were later cleared. Never let a zeroed card release that invoice without
+    // a terminal payment/void/NC/Owner classification.
+    const hasUnpaid = !voided && !billSettled && (tabTotal > 0 || printed);
     if (hasUnpaid) {
       await centeredAlert(
         "❌ UNPAID TAB: ₹" + tabTotal.toLocaleString("en-IN"),

@@ -14,6 +14,7 @@ import {
   prettyPayMode, BILL_MODE_COLS, gstNightStartMsOf, gstBreakup,
   buildCoverPayMap, buildGstInvoices, makeFillModeAmts, summarizeGstInvoices,
   newPrepaidCapDiag, GST_NIGHT_SCHEMA,
+  baseRef, opNight, regNight, isVoidedBill,
   buildSettledPayMap, applySettledPayFallback, dropVoidedBills, type SettledPayInfo, type SettledPayLookup,
 } from "@/lib/gst-engine";
 import { closeOnBackdrop, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
@@ -825,10 +826,48 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     if (endMs - startMs > 45 * 86_400_000) { await centeredAlert("RANGE TOO BIG", "Range too big — pick 45 days or less.", "error", true); return; }
     setRangeLoading(true);
     try {
-      const [{ bills, kots }, voidEvents] = await Promise.all([
+      const fromNight = opNight(new Date(startMs).toISOString());
+      const toNight = opNight(new Date(endMs).toISOString());
+      const [{ bills, kots }, voidEvents, ncRows, settledPay] = await Promise.all([
         getBillKotPrintsByRange(startMs, endMs),
         fetchVoidEventsByRange(startMs, endMs),
+        fetchNcForRange(fromNight, toNight).catch(() => [] as BillDueDoc[]),
+        buildSettledPayMap(fromNight, toNight).catch(
+          (): SettledPayLookup => ({ map: new Map<string, SettledPayInfo>(), voided: new Set<string>() })
+        ),
       ]);
+      // Printed-before-payment bills inherit the authoritative settle method.
+      // This is display-only and uses the same conservative matching as GST.
+      applySettledPayFallback(bills, settledPay.map);
+      const normName = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      const ncDisposition = (b: (typeof bills)[number]): string => {
+        if (b.paymentMethod || (b.tenders && b.tenders.length > 0)) return "";
+        const inv = b.billNumber || "";
+        const exact = ncRows.find((r) => {
+          if (r.kind !== "comp" && r.kind !== "ladies" && r.kind !== "owner") return false;
+          const refs = [r.sourceInvoiceNumber, ...(r.sourceInvoiceNumbers || [])]
+            .filter(Boolean).map((s) => String(s));
+          return Boolean(inv && refs.some((s) => s === inv || baseRef(s) === baseRef(inv)));
+        });
+        // Modern CASH & CARRY rounds must use exact source-invoice linkage.
+        // Never repeat the unsafe name-only match that caused the ₹1,625 gap.
+        const legacy = !b.roundBill && !exact
+          ? ncRows.find((r) =>
+              (r.kind === "comp" || r.kind === "ladies" || r.kind === "owner") &&
+              normName(r.customerName) === normName(b.customerName) &&
+              r.operationalNight === regNight(b))
+          : undefined;
+        const hit = exact || legacy;
+        if (hit?.kind === "owner") return "OWNER TAB · NO GST";
+        if (hit?.kind === "ladies") return "LADIES FREE · NO GST";
+        if (hit?.kind === "comp") return "NC COMP · NO GST";
+        return "";
+      };
+      const dispositionOf = (b: (typeof bills)[number]): string => {
+        if (b.prePayment || b.paymentMethod || (b.tenders && b.tenders.length > 0)) return "";
+        if (isVoidedBill(b, settledPay.voided)) return "VOIDED";
+        return ncDisposition(b) || "UNSETTLED · PAYMENT NOT RECORDED";
+      };
       const money = (n: number) => Math.round(n * 100) / 100;
       const rows: AuditEvent[] = [];
       for (const [i, k] of kots.entries()) {
@@ -863,6 +902,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
             reprintReason: b.reprintReason, reprintApprovedBy: b.reprintApprovedBy,
             reprintedBy: b.reprintedBy, reprintedAt: b.reprintedAt,
             prePayment: b.prePayment,
+            paymentStatusLabel: dispositionOf(b),
           },
         });
       }
@@ -1081,7 +1121,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // matches the mode columns.
       const billPayLabel = (b: (typeof invoices)[number], walletAdded: number): string => {
         const base = (() => {
-          if (b.paymentMethod) return prettyPayMode(b.paymentMethod) || "Unknown";
+          if (b.paymentMethod) return prettyPayMode(b.paymentMethod) || b.paymentMethod;
           if (b.tenders && b.tenders.length > 0) {
             const parts = b.tenders.map((t) => prettyPayMode(t.method)).filter(Boolean);
             if (parts.length) return parts.join(" + ");
@@ -1089,9 +1129,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           return "";
         })();
         if (walletAdded > 0 && !/wallet|prepaid/i.test(base)) {
-          return base && base !== "Unknown" ? `Wallet (prepaid) + ${base}` : "Wallet (prepaid)";
+          return base ? `Wallet (prepaid) + ${base}` : "Wallet (prepaid)";
         }
-        return base || "Unknown (check records)";
+        return base || "UNSETTLED / PAYMENT NOT RECORDED";
       };
 
       L.push("=== 1) TAX INVOICE REGISTER (GST bills — reprints removed) ===");
@@ -1696,6 +1736,13 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
                     {prettyPayMode(ev.row.paymentMethod) || ev.row.paymentMethod}
                   </span>
                 </div>
+              ) : !ev.row.prePayment ? (
+                <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid #e5e7eb", display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ fontSize: 11, color: "#555", fontWeight: 700 }}>PAYMENT STATUS</span>
+                  <span style={{ fontSize: 12, fontWeight: 900, background: "#FEE2E2", color: "#991B1B", border: "1px solid #991B1B", padding: "3px 10px" }}>
+                    {ev.row.paymentStatusLabel || "UNSETTLED · PAYMENT NOT RECORDED"}
+                  </span>
+                </div>
               ) : null}
               {ev.row.subtotal === 0 && (
                 <div style={{ marginTop: 8, fontSize: 11, color: "#555", fontStyle: "italic" }}>
@@ -1763,6 +1810,11 @@ function AuditRow({ ev, fmt, onSelect, past }: { ev: AuditEvent; fmt: (iso: stri
             {isDup && <span style={{ background: "#FFF0EE", color: RED, fontSize: 10, fontWeight: 900, padding: "2px 6px", border: `1px solid ${RED}`, letterSpacing: .5 }}>DUPLICATE</span>}
             {/* 🆕 2026-07-25 — customer VIEW copy printed before settle: paper only, no invoice, excluded from GST/Sales. */}
             {r.prePayment && <span style={{ background: "#FFF7E0", color: "#92400E", fontSize: 10, fontWeight: 900, padding: "2px 6px", border: "1px solid #92400E", letterSpacing: .5 }}>PRE-PAYMENT · NOT SETTLED</span>}
+            {!r.prePayment && !r.paymentMethod && !(ev.tenders && ev.tenders.length > 0) && (
+              <span style={{ background: "#FEE2E2", color: "#991B1B", fontSize: 10, fontWeight: 900, padding: "2px 6px", border: "1px solid #991B1B", letterSpacing: .35 }}>
+                {r.paymentStatusLabel || "UNSETTLED · PAYMENT NOT RECORDED"}
+              </span>
+            )}
             <span style={{ background: r.source === "wallet" ? "#EFF6FF" : "#F5F0FF", color: r.source === "wallet" ? BLUE : PURPLE, fontSize: 10, fontWeight: 800, padding: "2px 6px", textTransform: "uppercase", border: `1px solid ${r.source === "wallet" ? BLUE : PURPLE}` }}>{r.source}</span>
           </div>
           <div style={{ fontSize: 13, color: "#000", fontWeight: 700, marginBottom: 2 }}>
