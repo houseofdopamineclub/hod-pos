@@ -11,10 +11,6 @@ import {
   type WhatsAppInboxCursor,
 } from "@/lib/staff-auth";
 
-const SHADOW_SM = "2px 2px 0px #000";
-const SHADOW_MD = "3px 3px 0px #000";
-const SHADOW_LG = "4px 4px 0px #000";
-const BOX: React.CSSProperties = { border: "2px solid #000", background: "#fff" };
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const ATTACHMENT_MIMES: Record<string, string> = {
   jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp",
@@ -218,6 +214,21 @@ export default function WhatsAppInboxPage() {
     }
   };
 
+  const handleBackToList = () => {
+    activeThreadReqGenRef.current += 1;
+    setActiveThreadId(null);
+    setMessages([]);
+    setMsgCursor(null);
+    setHasMoreMsg(false);
+    setMsgLoading(false);
+    setDraft("");
+    setAttachment(null);
+    setEmojiOpen(false);
+    setSendError("");
+    pendingRequestKeyRef.current = null;
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
   const handleSend = async () => {
     const text = draft.trim();
     if ((!text && !attachment) || !activeThreadId) return;
@@ -388,47 +399,48 @@ export default function WhatsAppInboxPage() {
   });
 
   return (
-    <div className="flex flex-col h-[calc(100vh-140px)] w-full max-w-7xl mx-auto" style={{ ...BOX, boxShadow: SHADOW_LG }}>
+    <div className="flex flex-col flex-1 min-h-0 w-full max-w-7xl mx-auto overflow-hidden bg-white md:border-2 md:border-black md:shadow-[4px_4px_0px_#000]">
       
       {/* Header Diagnostics */}
-      <div className="flex items-center justify-between p-3 border-b-2 border-black bg-[#F4F4F0]">
-        <div className="flex items-center gap-3">
-          <div className="font-black uppercase text-lg">Inbox Cockpit</div>
-          <div className="text-xs font-bold bg-white px-2 py-1 border-2 border-black">
-            {conversations.length} Threads Loaded
+      <div className={`items-center justify-between p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] ${activeThreadId ? 'hidden md:flex' : 'flex'}`}>
+        <div className="flex flex-wrap items-center gap-2 md:gap-3">
+          <div className="font-black uppercase text-sm md:text-lg">Inbox Cockpit</div>
+          <div className="text-[10px] md:text-xs font-bold bg-white px-2 py-1 border-2 border-black">
+            {conversations.length} Threads
           </div>
           {activeThreadId && (
-            <div className="text-xs font-bold bg-white px-2 py-1 border-2 border-black">
-              {messages.length} Msgs Loaded
+            <div className="hidden md:block text-[10px] md:text-xs font-bold bg-white px-2 py-1 border-2 border-black">
+              {messages.length} Msgs
             </div>
           )}
           <button 
             onClick={handleManualRefresh}
             disabled={convLoading || msgLoading}
-            className="text-xs font-black uppercase bg-[#23A094] text-white px-3 py-1 border-2 border-black hover:-translate-y-px transition-transform"
-            style={{ boxShadow: "2px 2px 0px #000" }}
+            className="text-[10px] md:text-xs font-black uppercase bg-[#23A094] text-white px-2 md:px-3 py-1 border-2 border-black hover:-translate-y-px transition-transform shadow-[2px_2px_0px_#000] active:translate-y-0 active:shadow-none"
+            data-testid="button-refresh"
           >
-            {convLoading || msgLoading ? "Refreshing..." : "Refresh"}
+            {convLoading || msgLoading ? "Wait..." : "Refresh"}
           </button>
         </div>
-        <div className="text-xs font-bold" style={{ color: "#555" }}>
-          Last sync: {lastSync.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+        <div className="text-[10px] md:text-xs font-bold text-[#555] hidden sm:block">
+          Sync: {lastSync.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
         </div>
       </div>
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 min-h-0 overflow-hidden relative">
         {/* Left Sidebar - Conversations */}
-        <div className="w-80 flex flex-col border-r-2 border-black bg-[#FAFAFA]">
-          <div className="p-3 border-b-2 border-black bg-white">
+        <div className={`w-full min-h-0 md:w-80 flex-col border-black bg-[#FAFAFA] ${activeThreadId ? 'hidden md:flex md:border-r-2' : 'flex'}`}>
+          <div className="p-2 md:p-3 border-b-2 border-black bg-white">
             <input 
               type="text"
               placeholder="Search phone or name..."
               value={search}
               onChange={e => setSearch(e.target.value)}
-              className="w-full p-2 text-sm font-bold border-2 border-black focus:outline-none focus:ring-2 focus:ring-[#FF90E8]"
+              className="w-full p-2 text-xs md:text-sm font-bold border-2 border-black focus:outline-none focus:ring-2 focus:ring-[#FF90E8]"
+              data-testid="input-search-conversations"
             />
           </div>
-          <div className="flex-1 overflow-y-auto">
+          <div className="flex-1 overflow-y-auto" style={{ WebkitOverflowScrolling: "touch" }}>
             {displayedConversations.length === 0 && !convLoading && (
               <div className="p-4 text-center text-sm font-bold text-gray-500">No conversations found.</div>
             )}
@@ -442,6 +454,7 @@ export default function WhatsAppInboxPage() {
                   style={{ 
                     background: isActive ? "#FF90E8" : c.unreadCount > 0 ? "#fff" : "#FAFAFA",
                   }}
+                  data-testid={`conversation-item-${c.id}`}
                 >
                   <div className="flex justify-between items-start mb-1">
                     <div className="font-black text-sm truncate flex-1 pr-2">
@@ -461,7 +474,7 @@ export default function WhatsAppInboxPage() {
                       {c.lastMessageDirection === "outbound" ? "↳ " : ""}{c.lastMessageText || "—"}
                     </div>
                     {c.unreadCount > 0 && (
-                      <div className="bg-[#B83227] text-white text-[10px] font-black px-1.5 py-0.5 border border-black min-w-[20px] text-center">
+                      <div className="bg-[#B83227] text-white text-[10px] font-black px-1.5 py-0.5 border border-black min-w-[20px] text-center" data-testid={`unread-badge-${c.id}`}>
                         {c.unreadCount}
                       </div>
                     )}
@@ -480,7 +493,8 @@ export default function WhatsAppInboxPage() {
               <button 
                 onClick={loadMoreConversations}
                 disabled={convLoading}
-                className="w-full p-3 text-xs font-black uppercase bg-[#F4F4F0] border-b-2 border-black hover:bg-[#EAEAEA]"
+                className="w-full p-4 text-xs font-black uppercase bg-[#F4F4F0] border-b-2 border-black hover:bg-[#EAEAEA] min-h-[44px]"
+                data-testid="button-load-more-conversations"
               >
                 {convLoading ? "Loading..." : "Load More"}
               </button>
@@ -489,33 +503,42 @@ export default function WhatsAppInboxPage() {
         </div>
 
         {/* Right Pane - Messages */}
-        <div className="flex-1 flex flex-col bg-white relative">
+        <div className={`flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-white relative ${!activeThreadId ? 'hidden md:flex' : 'flex'}`}>
           {!activeThreadId ? (
-            <div className="flex-1 flex items-center justify-center text-sm font-bold text-gray-400">
+            <div className="flex-1 flex items-center justify-center text-sm font-bold text-gray-400 p-4 text-center">
               Select a conversation to view messages.
             </div>
           ) : (
             <>
               {/* Thread Header */}
-              <div className="p-3 border-b-2 border-black bg-[#F4F4F0] flex justify-between items-center z-10 shadow-sm">
-                <div>
-                  <div className="font-black text-lg">{activeConv?.profileName || activeConv?.phone}</div>
-                  <div className="text-xs font-bold text-gray-600">{activeConv?.phone}</div>
+              <div className="p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] flex justify-between items-center z-10 shadow-sm min-h-[56px]">
+                <div className="flex items-center gap-2 md:gap-3 flex-1 min-w-0">
+                  <button
+                    onClick={handleBackToList}
+                    className="md:hidden px-3 py-1.5 text-xs font-black uppercase bg-white border-2 border-black shadow-[2px_2px_0px_#000] active:translate-y-0 active:shadow-none transition-all flex-shrink-0"
+                    data-testid="button-back-to-list"
+                  >
+                    Back
+                  </button>
+                  <div className="min-w-0">
+                    <div className="font-black text-sm md:text-lg truncate">{activeConv?.profileName || activeConv?.phone}</div>
+                    <div className="text-[10px] md:text-xs font-bold text-gray-600 truncate">{activeConv?.phone}</div>
+                  </div>
                 </div>
-                <div>
+                <div className="flex-shrink-0 ml-2">
                   {activeConv?.botPaused ? (
                     <button 
                       onClick={handleResumeBot}
-                      className="px-3 py-1.5 text-xs font-black uppercase bg-[#23A094] text-white border-2 border-black hover:-translate-y-px transition-transform"
-                      style={{ boxShadow: "2px 2px 0px #000" }}
+                      className="px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-black uppercase bg-[#23A094] text-white border-2 border-black hover:-translate-y-px transition-transform shadow-[2px_2px_0px_#000] active:translate-y-0 active:shadow-none"
+                      data-testid="button-resume-bot"
                     >
-                      Resume Bot
+                      Resume
                     </button>
                   ) : (
                     <button 
                       onClick={handleTakeOver}
-                      className="px-3 py-1.5 text-xs font-black uppercase bg-[#FFC900] text-black border-2 border-black hover:-translate-y-px transition-transform"
-                      style={{ boxShadow: "2px 2px 0px #000" }}
+                      className="px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-black uppercase bg-[#FFC900] text-black border-2 border-black hover:-translate-y-px transition-transform shadow-[2px_2px_0px_#000] active:translate-y-0 active:shadow-none"
+                      data-testid="button-take-over"
                     >
                       Take Over
                     </button>
@@ -524,15 +547,17 @@ export default function WhatsAppInboxPage() {
               </div>
 
               {/* Messages Area */}
-              <div 
-                className="flex-1 overflow-y-auto p-4 flex flex-col gap-3 bg-[#FAFAFA]" 
+              <div
+                className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto p-3 md:p-4 flex flex-col gap-3 bg-[#FAFAFA]"
                 ref={messagesContainerRef}
+                style={{ WebkitOverflowScrolling: "touch" }}
               >
                 {hasMoreMsg && (
                   <button 
                     onClick={loadMoreMessages}
                     disabled={msgLoading}
-                    className="mx-auto px-4 py-1 text-xs font-bold bg-white border-2 border-black"
+                    className="mx-auto px-4 py-2 text-xs font-bold bg-white border-2 border-black min-h-[40px] shadow-[2px_2px_0px_#000]"
+                    data-testid="button-load-more-messages"
                   >
                     {msgLoading ? "Loading..." : "Load Previous"}
                   </button>
@@ -556,7 +581,7 @@ export default function WhatsAppInboxPage() {
                           </span>
                         </div>
                       )}
-                      <div className={`flex flex-col max-w-[75%] ${isOut ? "self-end items-end" : "self-start items-start"}`}>
+                      <div className={`flex min-w-0 flex-col max-w-[90%] md:max-w-[75%] ${isOut ? "self-end items-end" : "self-start items-start"}`}>
                         
                         {showSender && (
                           <div className="text-[10px] font-bold text-gray-500 mb-0.5 px-1 uppercase">
@@ -565,21 +590,21 @@ export default function WhatsAppInboxPage() {
                         )}
                         
                         <div 
-                          className={`p-3 text-sm font-medium whitespace-pre-wrap relative ${
+                          className={`max-w-full break-words [overflow-wrap:anywhere] p-2 md:p-3 text-xs md:text-sm font-medium whitespace-pre-wrap relative ${
                             isOut ? "bg-[#DCF8C6] border-2 border-[#128C7E]" : "bg-white border-2 border-black"
                           }`}
                           style={{ boxShadow: isOut ? "2px 2px 0px #128C7E" : "2px 2px 0px #000" }}
                         >
                           {(m.type === "image" || m.type === "document") && (
                             <div
-                              className="mb-2 min-w-[220px] border-2 border-black bg-white p-2"
+                              className="mb-2 min-w-0 w-full max-w-[240px] border-2 border-black bg-white p-2"
                               data-testid={`card-attachment-${m.id}`}
                             >
-                              <div className="font-black">
+                              <div className="font-black text-xs md:text-sm">
                                 {m.type === "image" ? "🖼️ Image" : "📄 Document"}
                               </div>
-                              <div className="mt-1 break-all text-xs font-bold">{m.filename || "Attachment"}</div>
-                              <div className="text-[10px] text-gray-600">
+                              <div className="mt-1 break-all text-[10px] md:text-xs font-bold">{m.filename || "Attachment"}</div>
+                              <div className="text-[9px] md:text-[10px] text-gray-600">
                                 {[m.mimeType, typeof m.byteSize === "number" ? formatBytes(m.byteSize) : ""].filter(Boolean).join(" · ")}
                               </div>
                             </div>
@@ -591,7 +616,7 @@ export default function WhatsAppInboxPage() {
                               {formatTime(m.createdAtMs)}
                             </span>
                             {isOut && (
-                              <span className="text-[10px] uppercase font-bold tracking-tight">
+                              <span className="text-[9px] uppercase font-bold tracking-tight">
                                 {m.status === "failed" ? "FAILED" 
                                  : m.status === "read" ? "READ" 
                                  : m.status === "delivered" ? "DELIVERED" 
@@ -616,30 +641,30 @@ export default function WhatsAppInboxPage() {
               </div>
 
               {/* Input Area */}
-              <div className="p-3 border-t-2 border-black bg-white flex flex-col gap-2">
+              <div className="flex-shrink-0 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:p-3 border-t-2 border-black bg-white flex flex-col gap-2">
                 {sendError && (
-                  <div className="p-2 text-xs font-bold text-[#B83227] bg-[#FFF0F0] border-2 border-[#B83227]">
+                  <div className="p-2 text-xs font-bold text-[#B83227] bg-[#FFF0F0] border-2 border-[#B83227]" data-testid="error-send">
                     {sendError}
                   </div>
                 )}
                 
                 {activeConv && !activeConv.botPaused && (
-                  <div className="text-xs font-bold text-[#856404] bg-[#FFFBEB] p-2 border-2 border-[#F2C744]">
+                  <div className="text-[10px] md:text-xs font-bold text-[#856404] bg-[#FFFBEB] p-2 border-2 border-[#F2C744]">
                     WARNING: Bot is currently active. Sending a message will automatically pause the bot (Take Over).
                   </div>
                 )}
                 
                 {attachment && (
-                  <div className="flex items-center justify-between gap-3 border-2 border-black bg-[#F4F4F0] p-2" data-testid="status-selected-attachment">
-                    <div className="min-w-0 text-xs font-bold">
+                  <div className="flex items-center justify-between gap-2 border-2 border-black bg-[#F4F4F0] p-2" data-testid="status-selected-attachment">
+                    <div className="min-w-0 text-[10px] md:text-xs font-bold">
                       <div className="truncate">{attachment.file.name}</div>
-                      <div className="text-gray-600">{attachment.mimeType} · {formatBytes(attachment.file.size)}</div>
+                      <div className="text-gray-600 truncate">{attachment.mimeType} · {formatBytes(attachment.file.size)}</div>
                     </div>
                     <button
                       type="button"
                       onClick={removeAttachment}
                       disabled={sending}
-                      className="text-xs font-black uppercase text-[#B83227]"
+                      className="text-[10px] md:text-xs font-black uppercase text-[#B83227] p-1"
                       data-testid="button-remove-attachment"
                     >
                       Remove
@@ -647,26 +672,26 @@ export default function WhatsAppInboxPage() {
                   </div>
                 )}
 
-                <div className="flex gap-2 items-stretch">
-                  <div className="relative flex gap-1">
+                <div className="flex min-w-0 gap-2 items-end">
+                  <div className="relative flex gap-1 flex-shrink-0">
                     <button
                       type="button"
                       onClick={() => setEmojiOpen(open => !open)}
                       disabled={sending}
                       aria-label="Choose emoji"
-                      className="w-10 border-2 border-black bg-white text-lg font-black"
+                      className="w-10 h-10 md:h-auto border-2 border-black bg-white text-lg font-black flex items-center justify-center active:bg-gray-100"
                       data-testid="button-emoji-picker"
                     >
                       😊
                     </button>
                     {emojiOpen && (
-                      <div className="absolute bottom-full left-0 z-20 mb-2 grid w-48 grid-cols-4 gap-1 border-2 border-black bg-white p-2" style={{ boxShadow: SHADOW_MD }}>
+                      <div className="absolute bottom-full left-0 z-20 mb-2 grid w-[calc(100vw-1rem)] max-w-[280px] md:w-[320px] md:max-w-none grid-cols-6 gap-1 border-2 border-black bg-white p-2 shadow-[4px_4px_0px_#000]">
                         {EMOJIS.map((emoji, index) => (
                           <button
                             type="button"
                             key={`${emoji}-${index}`}
                             onClick={() => insertEmoji(emoji)}
-                            className="h-8 text-lg hover:bg-[#FF90E8]"
+                            className="h-10 md:h-8 text-lg hover:bg-[#FF90E8] flex items-center justify-center"
                             data-testid={`button-emoji-${index}`}
                           >
                             {emoji}
@@ -688,13 +713,14 @@ export default function WhatsAppInboxPage() {
                       onClick={() => fileInputRef.current?.click()}
                       disabled={sending}
                       aria-label="Attach a file"
-                      className="w-10 border-2 border-black bg-white text-lg font-black"
+                      className="w-10 h-10 md:h-auto border-2 border-black bg-white text-lg font-black flex items-center justify-center active:bg-gray-100"
                       data-testid="button-attachment"
                     >
-                      📎
+                      +
                     </button>
                   </div>
-                  <textarea 
+
+                  <textarea
                     ref={textareaRef}
                     value={draft}
                     onChange={e => {
@@ -707,25 +733,27 @@ export default function WhatsAppInboxPage() {
                         handleSend();
                       }
                     }}
-                    placeholder="Type a message... (Enter to send, Shift+Enter for new line)"
-                    className="flex-1 p-2 text-sm font-medium resize-none border-2 border-black focus:outline-none focus:ring-2 focus:ring-[#FF90E8]"
-                    rows={2}
-                    maxLength={attachment ? 1024 : 4096}
                     disabled={sending}
+                    placeholder="Type a message..."
+                    className="flex-1 min-w-0 resize-none border-2 border-black p-2 text-[13px] md:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#FF90E8] min-h-[40px] max-h-[120px]"
+                    rows={1}
+                    maxLength={attachment ? 1024 : 4096}
                     data-testid="input-whatsapp-message"
                   />
-                  <button 
+
+                  <button
                     onClick={handleSend}
                     disabled={sending || (!draft.trim() && !attachment)}
-                    className="px-6 font-black uppercase text-sm border-2 border-black transition-transform disabled:opacity-50 disabled:cursor-not-allowed"
-                    style={{ 
-                      background: "#F2C744", 
-                      boxShadow: (!sending && (draft.trim() || attachment)) ? "3px 3px 0px #000" : "none",
-                      transform: (!sending && (draft.trim() || attachment)) ? "translate(-1px,-1px)" : "none"
+                    className="h-10 md:h-auto px-3 md:px-4 text-xs font-black uppercase border-2 border-black transition-all flex items-center justify-center flex-shrink-0"
+                    style={{
+                      background: sending ? "#ddd" : (!draft.trim() && !attachment) ? "#F4F4F0" : "#FF90E8",
+                      boxShadow: (!draft.trim() && !attachment || sending) ? "none" : "2px 2px 0px #000",
+                      transform: (!draft.trim() && !attachment || sending) ? "none" : "translate(-2px, -2px)",
+                      color: (!draft.trim() && !attachment || sending) ? "#888" : "#000",
                     }}
                     data-testid="button-send-whatsapp"
                   >
-                    {sending ? "Sending..." : "Send"}
+                    {sending ? "..." : "Send"}
                   </button>
                 </div>
               </div>
@@ -733,7 +761,6 @@ export default function WhatsAppInboxPage() {
           )}
         </div>
       </div>
-
     </div>
   );
 }
