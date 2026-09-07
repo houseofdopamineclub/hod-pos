@@ -831,10 +831,8 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       const [{ bills, kots }, voidEvents, ncRows, settledPay] = await Promise.all([
         getBillKotPrintsByRange(startMs, endMs),
         fetchVoidEventsByRange(startMs, endMs),
-        fetchNcForRange(fromNight, toNight).catch(() => [] as BillDueDoc[]),
-        buildSettledPayMap(fromNight, toNight).catch(
-          (): SettledPayLookup => ({ map: new Map<string, SettledPayInfo>(), voided: new Set<string>() })
-        ),
+        fetchNcForRange(fromNight, toNight),
+        buildSettledPayMap(fromNight, toNight),
       ]);
       // Printed-before-payment bills inherit the authoritative settle method.
       // This is display-only and uses the same conservative matching as GST.
