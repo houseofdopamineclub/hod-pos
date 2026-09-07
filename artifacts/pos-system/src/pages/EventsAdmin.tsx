@@ -58,9 +58,9 @@ const fmtDate = (iso: string): string => {
 const inr = (n?: number) => `₹${(n || 0).toLocaleString("en-IN")}`;
 
 const emptyForm = (): Partial<HodEvent> => ({
-  title: "", dj: "", date: "", time: "9:00 PM", endTime: "3:00 AM",
-  venue: "HOD Rooftop — Koramangala, 7th Block", genre: "",
-  capacity: 150, price: 999, stagPrice: 999, couplePrice: 1499,
+  title: "", dj: "", date: "", time: "8:00 PM", endTime: "1:00 AM",
+  venue: "HOD Ground Floor — 36, 4th B Cross Rd, 5th Block, Koramangala, Bengaluru, Karnataka 560095", genre: "",
+  capacity: 1500, price: 999, stagPrice: 999, couplePrice: 1499,
   groupPrice: 2999, groupPerHeadPrice: 500, entryOnlyPrice: 599,
   table4Price: 5000, vipPrice: 15000, gf4Stock: 4, vvipStock: 2,
   description: "", color: "#C9A84C", image: "", published: false,
@@ -595,17 +595,17 @@ function FormView({ form, setForm, editing, busy, onCancel, onSave, onPublish, o
             </Field>
             <Field label="Capacity">
               <input type="number" value={form.capacity ?? ""} onChange={(e) => setN("capacity", e.target.value)}
-                placeholder="150" className={inputCls} style={inpStyle} />
+                placeholder="1500" className={inputCls} style={inpStyle} />
             </Field>
           </Row>
           <Row>
             <Field label="Start Time">
               <input type="text" value={form.time || ""} onChange={(e) => set("time", e.target.value)}
-                placeholder="9:00 PM" className={inputCls} style={inpStyle} />
+                placeholder="8:00 PM" className={inputCls} style={inpStyle} />
             </Field>
             <Field label="End Time">
               <input type="text" value={form.endTime || ""} onChange={(e) => set("endTime", e.target.value)}
-                placeholder="3:00 AM" className={inputCls} style={inpStyle} />
+                placeholder="1:00 AM" className={inputCls} style={inpStyle} />
             </Field>
           </Row>
           <Field label="Venue">
