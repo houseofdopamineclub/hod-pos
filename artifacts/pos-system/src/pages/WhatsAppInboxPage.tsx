@@ -57,7 +57,7 @@ export default function WhatsAppInboxPage() {
   const [convCursor, setConvCursor] = useState<WhatsAppInboxCursor | null>(null);
   const [hasMoreConv, setHasMoreConv] = useState(false);
   const [convLoading, setConvLoading] = useState(false);
-  
+
   const [search, setSearch] = useState("");
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -70,25 +70,64 @@ export default function WhatsAppInboxPage() {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
   const [attachment, setAttachment] = useState<{ file: File; mimeType: string } | null>(null);
-  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
 
   const [lastSync, setLastSync] = useState<Date>(new Date());
-  
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isFirstLoadRef = useRef(true);
   const pendingMarkReadRef = useRef<Set<string>>(new Set());
-  
+
   // Guard against in-flight network requests overwriting a newly selected thread
   const activeThreadReqGenRef = useRef<number>(0);
-  
+
   // Idempotency key for manual replies
   const pendingRequestKeyRef = useRef<{ payload: string, key: `${string}-${string}-${string}-${string}-${string}` } | null>(null);
-  
+
   // Poll suppression flag
   const isPollingRef = useRef(false);
+
+  // Close plus menu if clicking outside
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const handleClick = () => setPlusMenuOpen(false);
+    window.addEventListener("click", handleClick);
+    return () => window.removeEventListener("click", handleClick);
+  }, [plusMenuOpen]);
+
+  // Sync hash state with active thread to provide browser back behavior
+  const historyPushedRef = useRef(false);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const hash = window.location.hash;
+      const threadId = hash.startsWith("#thread=") ? hash.replace("#thread=", "") : null;
+      if (threadId !== activeThreadId) {
+        if (!threadId) historyPushedRef.current = false;
+        handleSelectThreadInternal(threadId);
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+
+    // Initial check
+    const initialHash = window.location.hash;
+    const initialThreadId = initialHash.startsWith("#thread=") ? initialHash.replace("#thread=", "") : null;
+    if (initialThreadId && initialThreadId !== activeThreadId) {
+      handleSelectThreadInternal(initialThreadId);
+    }
+
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [activeThreadId, conversations]);
+
+  // Expose body class for mobile global header hiding
+  useEffect(() => {
+    if (activeThreadId) document.body.classList.add("mobile-thread-open");
+    else document.body.classList.remove("mobile-thread-open");
+    return () => document.body.classList.remove("mobile-thread-open");
+  }, [activeThreadId]);
 
   const loadConvs = async (cursor: WhatsAppInboxCursor | null, append: boolean) => {
     try {
@@ -118,7 +157,7 @@ export default function WhatsAppInboxPage() {
     try {
       const res = await serverFetchWhatsAppMessages(threadId, cursor, 50);
       if (activeThreadReqGenRef.current !== reqGen) return; // Stale request guard
-      
+
       setMessages(prev => {
         if (!append) return res.data.reverse();
         const merged = [...res.data.reverse(), ...prev];
@@ -127,7 +166,7 @@ export default function WhatsAppInboxPage() {
       });
       setMsgCursor(res.nextCursor);
       setHasMoreMsg(!!res.nextCursor);
-      
+
       if (!append && isFirstLoadRef.current) {
         setTimeout(() => {
           if (messagesEndRef.current) {
@@ -143,7 +182,7 @@ export default function WhatsAppInboxPage() {
 
   useEffect(() => {
     let alive = true;
-    
+
     setConvLoading(true);
     loadConvs(null, false).finally(() => {
       if (alive) setConvLoading(false);
@@ -179,54 +218,64 @@ export default function WhatsAppInboxPage() {
     setConvLoading(false);
   };
 
-  // Handle active thread change
+  // Handle active thread change via URL hash
   const handleSelectThread = (threadId: string) => {
+    if (activeThreadId) {
+      // Replace state to avoid double back button history
+      window.history.replaceState(null, "", `#thread=${threadId}`);
+      handleSelectThreadInternal(threadId);
+    } else {
+      window.location.hash = `#thread=${threadId}`;
+      historyPushedRef.current = true;
+    }
+  };
+
+  const handleSelectThreadInternal = (threadId: string | null) => {
     if (activeThreadId === threadId) return;
     activeThreadReqGenRef.current += 1;
     const reqGen = activeThreadReqGenRef.current;
-    
+
     setActiveThreadId(threadId);
     setMessages([]);
     setMsgCursor(null);
     setHasMoreMsg(false);
     setDraft("");
     setAttachment(null);
-    setEmojiOpen(false);
+    setPlusMenuOpen(false);
     pendingRequestKeyRef.current = null;
     if (fileInputRef.current) fileInputRef.current.value = "";
     setSendError("");
-    isFirstLoadRef.current = true;
-    
-    // Immediately load messages for the selected thread
-    setMsgLoading(true);
-    loadMsgs(threadId, reqGen, null, false).finally(() => {
-      if (activeThreadReqGenRef.current === reqGen) {
-        setMsgLoading(false);
+
+    if (threadId) {
+      isFirstLoadRef.current = true;
+      setMsgLoading(true);
+      loadMsgs(threadId, reqGen, null, false).finally(() => {
+        if (activeThreadReqGenRef.current === reqGen) {
+          setMsgLoading(false);
+        }
+      });
+
+      const conv = conversations.find(c => c.id === threadId);
+      if (conv && conv.unreadCount > 0 && !pendingMarkReadRef.current.has(threadId)) {
+        pendingMarkReadRef.current.add(threadId);
+        serverMarkWhatsAppConversationRead(threadId).then(() => {
+          setConversations(prev => prev.map(c => c.id === threadId ? { ...c, unreadCount: 0 } : c));
+        }).catch(e => console.error("Failed to mark read", e));
       }
-    });
-    
-    const conv = conversations.find(c => c.id === threadId);
-    if (conv && conv.unreadCount > 0 && !pendingMarkReadRef.current.has(threadId)) {
-      pendingMarkReadRef.current.add(threadId);
-      serverMarkWhatsAppConversationRead(threadId).then(() => {
-        setConversations(prev => prev.map(c => c.id === threadId ? { ...c, unreadCount: 0 } : c));
-      }).catch(e => console.error("Failed to mark read", e));
+    } else {
+      setMsgLoading(false);
     }
   };
 
   const handleBackToList = () => {
-    activeThreadReqGenRef.current += 1;
-    setActiveThreadId(null);
-    setMessages([]);
-    setMsgCursor(null);
-    setHasMoreMsg(false);
-    setMsgLoading(false);
-    setDraft("");
-    setAttachment(null);
-    setEmojiOpen(false);
-    setSendError("");
-    pendingRequestKeyRef.current = null;
-    if (fileInputRef.current) fileInputRef.current.value = "";
+    if (historyPushedRef.current && window.location.hash.startsWith("#thread=")) {
+      window.history.back();
+      // historyPushedRef will be set to false in hashchange listener
+    } else {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      historyPushedRef.current = false;
+      handleSelectThreadInternal(null);
+    }
   };
 
   const handleSend = async () => {
@@ -236,10 +285,10 @@ export default function WhatsAppInboxPage() {
       setSendError("Image captions are limited to 1,024 characters.");
       return;
     }
-    
+
     setSending(true);
     setSendError("");
-    
+
     // Maintain idempotency key per send attempt
     const payloadFingerprint = `${text}\n${attachment ? `${attachment.file.name}:${attachment.file.size}:${attachment.file.lastModified}:${attachment.mimeType}` : ""}`;
     if (!pendingRequestKeyRef.current || pendingRequestKeyRef.current.payload !== payloadFingerprint) {
@@ -255,14 +304,14 @@ export default function WhatsAppInboxPage() {
         base64: await fileToBase64(attachment.file),
       } : undefined;
       await serverSendWhatsAppInboxReply(activeThreadId, text, currentReqKey, encodedAttachment);
-      
+
       if (activeThreadReqGenRef.current !== currentReqGen) return; // Thread changed
-      
+
       setDraft("");
       setAttachment(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       pendingRequestKeyRef.current = null;
-      
+
       // Optimistically reload messages after brief delay
       setTimeout(() => {
         if (activeThreadReqGenRef.current !== currentReqGen) return;
@@ -317,7 +366,7 @@ export default function WhatsAppInboxPage() {
     const start = textarea?.selectionStart ?? draft.length;
     const end = textarea?.selectionEnd ?? draft.length;
     setDraft(`${draft.slice(0, start)}${emoji}${draft.slice(end)}`);
-    setEmojiOpen(false);
+    setPlusMenuOpen(false);
     requestAnimationFrame(() => {
       textarea?.focus();
       textarea?.setSelectionRange(start + emoji.length, start + emoji.length);
@@ -400,7 +449,7 @@ export default function WhatsAppInboxPage() {
 
   return (
     <div className="flex flex-col flex-1 min-h-0 w-full max-w-7xl mx-auto overflow-hidden bg-white md:border-2 md:border-black md:shadow-[4px_4px_0px_#000]">
-      
+
       {/* Header Diagnostics */}
       <div className={`items-center justify-between p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] ${activeThreadId ? 'hidden md:flex' : 'flex'}`}>
         <div className="flex flex-wrap items-center gap-2 md:gap-3">
@@ -413,7 +462,7 @@ export default function WhatsAppInboxPage() {
               {messages.length} Msgs
             </div>
           )}
-          <button 
+          <button
             onClick={handleManualRefresh}
             disabled={convLoading || msgLoading}
             className="text-[10px] md:text-xs font-black uppercase bg-[#23A094] text-white px-2 md:px-3 py-1 border-2 border-black hover:-translate-y-px transition-transform shadow-[2px_2px_0px_#000] active:translate-y-0 active:shadow-none"
@@ -429,31 +478,35 @@ export default function WhatsAppInboxPage() {
 
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
         {/* Left Sidebar - Conversations */}
-        <div className={`w-full min-h-0 md:w-80 flex-col border-black bg-[#FAFAFA] ${activeThreadId ? 'hidden md:flex md:border-r-2' : 'flex'}`}>
-          <div className="p-2 md:p-3 border-b-2 border-black bg-white">
-            <input 
+        <div className={`w-full min-h-0 md:w-80 flex-col border-black bg-[#F4F4F0] ${activeThreadId ? 'hidden md:flex md:border-r-2' : 'flex'}`}>
+          <div className="p-2 md:p-3 bg-[#F4F4F0] sticky top-0 z-10">
+            <input
               type="text"
               placeholder="Search phone or name..."
               value={search}
               onChange={e => setSearch(e.target.value)}
-              className="w-full p-2 text-xs md:text-sm font-bold border-2 border-black focus:outline-none focus:ring-2 focus:ring-[#FF90E8]"
+              className="w-full p-2 text-xs md:text-sm font-bold border-2 border-black focus:outline-none focus:ring-2 focus:ring-[#FF90E8] shadow-[2px_2px_0px_#000]"
               data-testid="input-search-conversations"
             />
           </div>
-          <div className="flex-1 overflow-y-auto" style={{ WebkitOverflowScrolling: "touch" }}>
+          <div className="flex-1 overflow-y-auto px-2 pb-2 md:px-3 md:pb-3 flex flex-col gap-2" style={{ WebkitOverflowScrolling: "touch" }}>
             {displayedConversations.length === 0 && !convLoading && (
               <div className="p-4 text-center text-sm font-bold text-gray-500">No conversations found.</div>
             )}
             {displayedConversations.map(c => {
               const isActive = c.id === activeThreadId;
+              const isUnread = c.unreadCount > 0;
               return (
-                <div 
-                  key={c.id} 
+                <div
+                  key={c.id}
                   onClick={() => handleSelectThread(c.id)}
-                  className="p-3 border-b-2 border-black cursor-pointer transition-colors relative"
-                  style={{ 
-                    background: isActive ? "#FF90E8" : c.unreadCount > 0 ? "#fff" : "#FAFAFA",
-                  }}
+                  className={`p-3 border-2 border-black cursor-pointer transition-all relative flex flex-col gap-1 ${
+                    isActive
+                      ? 'bg-[#FF90E8] shadow-[3px_3px_0px_#000] -translate-y-[1px] -translate-x-[1px] z-10'
+                      : isUnread
+                        ? 'bg-[#FFF9C4] shadow-[3px_3px_0px_#000] -translate-y-[1px] -translate-x-[1px]'
+                        : 'bg-white shadow-[1px_1px_0px_#000] hover:shadow-[3px_3px_0px_#000] hover:-translate-y-[1px] hover:-translate-x-[1px]'
+                  }`}
                   data-testid={`conversation-item-${c.id}`}
                 >
                   <div className="flex justify-between items-start mb-1">
@@ -464,7 +517,7 @@ export default function WhatsAppInboxPage() {
                       {formatTime(c.lastActivityAtMs)}
                     </div>
                   </div>
-                  
+
                   {c.profileName && (
                     <div className="text-[10px] font-bold text-gray-600 mb-1">{c.phone}</div>
                   )}
@@ -479,7 +532,7 @@ export default function WhatsAppInboxPage() {
                       </div>
                     )}
                   </div>
-                  
+
                   {c.botPaused && (
                     <div className="absolute top-2 right-2 flex gap-1">
                       <div className="w-2 h-2 rounded-full bg-[#FFC900] border border-black" title="Bot Paused / Staff Takeover" />
@@ -488,12 +541,12 @@ export default function WhatsAppInboxPage() {
                 </div>
               );
             })}
-            
+
             {hasMoreConv && (
-              <button 
+              <button
                 onClick={loadMoreConversations}
                 disabled={convLoading}
-                className="w-full p-4 text-xs font-black uppercase bg-[#F4F4F0] border-b-2 border-black hover:bg-[#EAEAEA] min-h-[44px]"
+                className="w-full mt-2 p-3 text-xs font-black uppercase bg-white border-2 border-black hover:bg-[#FAFAFA] hover:shadow-[3px_3px_0px_#000] hover:-translate-y-[1px] hover:-translate-x-[1px] transition-all min-h-[44px]"
                 data-testid="button-load-more-conversations"
               >
                 {convLoading ? "Loading..." : "Load More"}
@@ -527,7 +580,7 @@ export default function WhatsAppInboxPage() {
                 </div>
                 <div className="flex-shrink-0 ml-2">
                   {activeConv?.botPaused ? (
-                    <button 
+                    <button
                       onClick={handleResumeBot}
                       className="px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-black uppercase bg-[#23A094] text-white border-2 border-black hover:-translate-y-px transition-transform shadow-[2px_2px_0px_#000] active:translate-y-0 active:shadow-none"
                       data-testid="button-resume-bot"
@@ -535,7 +588,7 @@ export default function WhatsAppInboxPage() {
                       Resume
                     </button>
                   ) : (
-                    <button 
+                    <button
                       onClick={handleTakeOver}
                       className="px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-black uppercase bg-[#FFC900] text-black border-2 border-black hover:-translate-y-px transition-transform shadow-[2px_2px_0px_#000] active:translate-y-0 active:shadow-none"
                       data-testid="button-take-over"
@@ -553,7 +606,7 @@ export default function WhatsAppInboxPage() {
                 style={{ WebkitOverflowScrolling: "touch" }}
               >
                 {hasMoreMsg && (
-                  <button 
+                  <button
                     onClick={loadMoreMessages}
                     disabled={msgLoading}
                     className="mx-auto px-4 py-2 text-xs font-bold bg-white border-2 border-black min-h-[40px] shadow-[2px_2px_0px_#000]"
@@ -562,11 +615,11 @@ export default function WhatsAppInboxPage() {
                     {msgLoading ? "Loading..." : "Load Previous"}
                   </button>
                 )}
-                
+
                 {messages.map((m, i) => {
                   const isOut = m.direction === "outbound";
                   const showSender = isOut && (m.senderType === "bot" || m.senderType === "staff");
-                  
+
                   // Simple Date divider
                   const prevDate = i > 0 ? new Date(messages[i-1].createdAtMs).toDateString() : null;
                   const currDate = new Date(m.createdAtMs).toDateString();
@@ -582,14 +635,14 @@ export default function WhatsAppInboxPage() {
                         </div>
                       )}
                       <div className={`flex min-w-0 flex-col max-w-[90%] md:max-w-[75%] ${isOut ? "self-end items-end" : "self-start items-start"}`}>
-                        
+
                         {showSender && (
                           <div className="text-[10px] font-bold text-gray-500 mb-0.5 px-1 uppercase">
                             {m.senderType === "bot" ? "HOD BOT" : `${m.staffName || "Staff"}`}
                           </div>
                         )}
-                        
-                        <div 
+
+                        <div
                           className={`max-w-full break-words [overflow-wrap:anywhere] p-2 md:p-3 text-xs md:text-sm font-medium whitespace-pre-wrap relative ${
                             isOut ? "bg-[#DCF8C6] border-2 border-[#128C7E]" : "bg-white border-2 border-black"
                           }`}
@@ -610,29 +663,29 @@ export default function WhatsAppInboxPage() {
                             </div>
                           )}
                           {(m.text || m.caption) && <div data-testid={`text-message-${m.id}`}>{m.text || m.caption}</div>}
-                          
+
                           <div className="flex items-center gap-1 justify-end mt-1 opacity-70">
                             <span className="text-[9px] font-bold">
                               {formatTime(m.createdAtMs)}
                             </span>
                             {isOut && (
                               <span className="text-[9px] uppercase font-bold tracking-tight">
-                                {m.status === "failed" ? "FAILED" 
-                                 : m.status === "read" ? "READ" 
-                                 : m.status === "delivered" ? "DELIVERED" 
-                                 : m.status === "sent" ? "SENT" 
+                                {m.status === "failed" ? "FAILED"
+                                 : m.status === "read" ? "READ"
+                                 : m.status === "delivered" ? "DELIVERED"
+                                 : m.status === "sent" ? "SENT"
                                  : "PENDING"}
                               </span>
                             )}
                           </div>
                         </div>
-                        
+
                         {m.status === "failed" && m.errorCode && (
                           <div className="text-[10px] font-bold text-[#B83227] mt-0.5 max-w-full text-right">
                             Failed: {m.errorCode}
                           </div>
                         )}
-                        
+
                       </div>
                     </React.Fragment>
                   );
@@ -641,21 +694,21 @@ export default function WhatsAppInboxPage() {
               </div>
 
               {/* Input Area */}
-              <div className="flex-shrink-0 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:p-3 border-t-2 border-black bg-white flex flex-col gap-2">
+              <div className="flex-shrink-0 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:p-4 border-t-2 border-black bg-white flex flex-col gap-2">
                 {sendError && (
                   <div className="p-2 text-xs font-bold text-[#B83227] bg-[#FFF0F0] border-2 border-[#B83227]" data-testid="error-send">
                     {sendError}
                   </div>
                 )}
-                
+
                 {activeConv && !activeConv.botPaused && (
                   <div className="text-[10px] md:text-xs font-bold text-[#856404] bg-[#FFFBEB] p-2 border-2 border-[#F2C744]">
                     WARNING: Bot is currently active. Sending a message will automatically pause the bot (Take Over).
                   </div>
                 )}
-                
+
                 {attachment && (
-                  <div className="flex items-center justify-between gap-2 border-2 border-black bg-[#F4F4F0] p-2" data-testid="status-selected-attachment">
+                  <div className="flex items-center justify-between gap-2 border-2 border-black bg-[#F4F4F0] p-2 shadow-[2px_2px_0px_#000]" data-testid="status-selected-attachment">
                     <div className="min-w-0 text-[10px] md:text-xs font-bold">
                       <div className="truncate">{attachment.file.name}</div>
                       <div className="text-gray-600 truncate">{attachment.mimeType} · {formatBytes(attachment.file.size)}</div>
@@ -664,7 +717,7 @@ export default function WhatsAppInboxPage() {
                       type="button"
                       onClick={removeAttachment}
                       disabled={sending}
-                      className="text-[10px] md:text-xs font-black uppercase text-[#B83227] p-1"
+                      className="text-[10px] md:text-xs font-black uppercase text-[#B83227] p-1 hover:bg-[#FFF0F0] transition-colors"
                       data-testid="button-remove-attachment"
                     >
                       Remove
@@ -672,31 +725,46 @@ export default function WhatsAppInboxPage() {
                   </div>
                 )}
 
-                <div className="flex min-w-0 gap-2 items-end">
-                  <div className="relative flex gap-1 flex-shrink-0">
+                <div className="flex min-w-0 gap-2 md:gap-3 items-end">
+                  <div className="relative flex-shrink-0">
                     <button
                       type="button"
-                      onClick={() => setEmojiOpen(open => !open)}
+                      onClick={(e) => { e.stopPropagation(); setPlusMenuOpen(open => !open); }}
                       disabled={sending}
-                      aria-label="Choose emoji"
-                      className="w-10 h-10 md:h-auto border-2 border-black bg-white text-lg font-black flex items-center justify-center active:bg-gray-100"
-                      data-testid="button-emoji-picker"
+                      aria-label="Add attachment or emoji"
+                      className="w-12 h-12 md:w-14 md:h-14 border-2 border-black bg-white text-xl md:text-2xl font-black flex items-center justify-center hover:bg-[#F4F4F0] active:bg-gray-200 transition-colors shadow-[2px_2px_0px_#000] z-10"
+                      data-testid="button-plus-menu"
                     >
-                      😊
+                      +
                     </button>
-                    {emojiOpen && (
-                      <div className="absolute bottom-full left-0 z-20 mb-2 grid w-[calc(100vw-1rem)] max-w-[280px] md:w-[320px] md:max-w-none grid-cols-6 gap-1 border-2 border-black bg-white p-2 shadow-[4px_4px_0px_#000]">
-                        {EMOJIS.map((emoji, index) => (
-                          <button
-                            type="button"
-                            key={`${emoji}-${index}`}
-                            onClick={() => insertEmoji(emoji)}
-                            className="h-10 md:h-8 text-lg hover:bg-[#FF90E8] flex items-center justify-center"
-                            data-testid={`button-emoji-${index}`}
-                          >
-                            {emoji}
-                          </button>
-                        ))}
+                    {plusMenuOpen && (
+                      <div
+                        className="absolute bottom-full left-0 mb-3 w-[260px] md:w-[320px] border-2 border-black bg-white shadow-[4px_4px_0px_#000] z-30 flex flex-col"
+                        onClick={e => e.stopPropagation()}
+                      >
+                        <button
+                          className="flex items-center gap-3 p-3 md:p-4 border-b-2 border-black hover:bg-[#FF90E8] font-black text-xs md:text-sm uppercase transition-colors"
+                          onClick={() => { setPlusMenuOpen(false); fileInputRef.current?.click(); }}
+                        >
+                          <span className="text-lg">📎</span> Attach File / Image
+                        </button>
+
+                        <div className="p-3 bg-[#FAFAFA]">
+                          <div className="text-[10px] md:text-xs font-black uppercase text-gray-500 mb-2">Quick Emojis</div>
+                          <div className="grid grid-cols-6 gap-1 md:gap-2">
+                            {EMOJIS.map((emoji, index) => (
+                              <button
+                                type="button"
+                                key={`${emoji}-${index}`}
+                                onClick={() => insertEmoji(emoji)}
+                                className="h-10 md:h-12 text-xl hover:bg-white flex items-center justify-center border-2 border-transparent hover:border-black rounded transition-all hover:-translate-y-px hover:shadow-[2px_2px_0px_#000]"
+                                data-testid={`button-emoji-${index}`}
+                              >
+                                {emoji}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       </div>
                     )}
                     <input
@@ -708,16 +776,6 @@ export default function WhatsAppInboxPage() {
                       disabled={sending}
                       data-testid="input-attachment"
                     />
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={sending}
-                      aria-label="Attach a file"
-                      className="w-10 h-10 md:h-auto border-2 border-black bg-white text-lg font-black flex items-center justify-center active:bg-gray-100"
-                      data-testid="button-attachment"
-                    >
-                      +
-                    </button>
                   </div>
 
                   <textarea
@@ -735,7 +793,7 @@ export default function WhatsAppInboxPage() {
                     }}
                     disabled={sending}
                     placeholder="Type a message..."
-                    className="flex-1 min-w-0 resize-none border-2 border-black p-2 text-[13px] md:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#FF90E8] min-h-[40px] max-h-[120px]"
+                    className="flex-1 min-w-0 resize-none border-2 border-black p-3 md:p-4 text-sm md:text-base font-medium focus:outline-none focus:ring-2 focus:ring-[#FF90E8] min-h-[48px] md:min-h-[56px] max-h-[160px] shadow-[2px_2px_0px_#000]"
                     rows={1}
                     maxLength={attachment ? 1024 : 4096}
                     data-testid="input-whatsapp-message"
@@ -744,12 +802,12 @@ export default function WhatsAppInboxPage() {
                   <button
                     onClick={handleSend}
                     disabled={sending || (!draft.trim() && !attachment)}
-                    className="h-10 md:h-auto px-3 md:px-4 text-xs font-black uppercase border-2 border-black transition-all flex items-center justify-center flex-shrink-0"
+                    className="h-12 md:h-14 px-4 md:px-6 text-xs md:text-sm font-black uppercase border-2 border-black transition-all flex items-center justify-center flex-shrink-0"
                     style={{
-                      background: sending ? "#ddd" : (!draft.trim() && !attachment) ? "#F4F4F0" : "#FF90E8",
-                      boxShadow: (!draft.trim() && !attachment || sending) ? "none" : "2px 2px 0px #000",
-                      transform: (!draft.trim() && !attachment || sending) ? "none" : "translate(-2px, -2px)",
-                      color: (!draft.trim() && !attachment || sending) ? "#888" : "#000",
+                      background: sending ? "#ddd" : (!draft.trim() && !attachment) ? "#FAFAFA" : "#FF90E8",
+                      boxShadow: (!draft.trim() && !attachment || sending) ? "none" : "3px 3px 0px #000",
+                      transform: (!draft.trim() && !attachment || sending) ? "none" : "translate(-3px, -3px)",
+                      color: (!draft.trim() && !attachment || sending) ? "#aaa" : "#000",
                     }}
                     data-testid="button-send-whatsapp"
                   >

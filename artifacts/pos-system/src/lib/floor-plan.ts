@@ -34,6 +34,9 @@ export const HOD_TABLES: Record<FloorKey, FloorData> = {
       {id:'C2',seats:4,sh:'circle',cx:225,cy:165,r:34},
       {id:'C3',seats:4,sh:'circle',cx:335,cy:215,r:34},
       {id:'C4',seats:4,sh:'circle',cx:225,cy:295,r:34},
+      {id:'C5',seats:4,sh:'circle',cx:115,cy:325,r:30},
+      {id:'C6',seats:4,sh:'circle',cx:335,cy:325,r:30},
+      {id:'CSQ1',seats:8,sh:'rect',x:175,y:335,w:100,h:58},
       {id:'CVIP1',seats:8,sh:'rect',x:390,y:120,w:90,h:80,vip:true},
       {id:'CVIP2',seats:8,sh:'rect',x:390,y:260,w:90,h:80,vip:true}
     ],

@@ -841,6 +841,18 @@ export interface HodEvent {
   vvipStock?: number;      // nightly stock — resets 6AM
   _gf4Default?: number;    // snapshot for 6AM reset
   _vvipDefault?: number;
+  groundRoundWeekdayPrice?: number;
+  groundRoundWeekendPrice?: number;
+  groundSquareWeekdayPrice?: number;
+  groundSquareWeekendPrice?: number;
+  groundVvipWeekdayPrice?: number;
+  groundVvipWeekendPrice?: number;
+  squareStock?: number;
+  _squareDefault?: number;
+  groundTableRatesEnabled?: boolean;
+  groundTableRatesRedeemable?: boolean;
+  groundTablePayAtVenue?: boolean;
+  groundTableOnlinePayment?: boolean;
   sold?: number;
   description?: string;
   color?: string;          // hex
@@ -860,7 +872,7 @@ export function subscribeToHodEvents(cb: (events: HodEvent[]) => void): () => vo
   return _shareSubscription<HodEvent[]>(
     "events:all",
     (push) => onSnapshot(collection(db, EVENTS_COL), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as HodEvent));
+      const list = snap.docs.map((d) => normalizeEvent({ id: d.id, ...d.data() }));
       list.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
       push(list);
     }, () => push([])),
@@ -900,7 +912,7 @@ export function subscribeToHodEventsRecent(
     (push) => onSnapshot(
       query(collection(db, EVENTS_COL), where("date", ">=", cutoff), orderBy("date")),
       (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as HodEvent));
+        const list = snap.docs.map((d) => normalizeEvent({ id: d.id, ...d.data() }));
         push(list);
       },
       () => push([]),
@@ -915,6 +927,7 @@ export async function createHodEvent(data: Partial<HodEvent>): Promise<string> {
   const clean = normalizeEvent({ ...data, id });
   // Snapshot defaults for 6AM auto-reset
   clean._gf4Default = clean.gf4Stock;
+  clean._squareDefault = clean.squareStock;
   clean._vvipDefault = clean.vvipStock;
   await setDoc(doc(db, EVENTS_COL, id), clean);
   return id;
@@ -950,6 +963,16 @@ export async function updateHodEvent(id: string, data: Partial<HodEvent>): Promi
     entryOnlyPrice: clean.entryOnlyPrice,
     table4Price: clean.table4Price,
     vipPrice: clean.vipPrice,
+    groundRoundWeekdayPrice: clean.groundRoundWeekdayPrice,
+    groundRoundWeekendPrice: clean.groundRoundWeekendPrice,
+    groundSquareWeekdayPrice: clean.groundSquareWeekdayPrice,
+    groundSquareWeekendPrice: clean.groundSquareWeekendPrice,
+    groundVvipWeekdayPrice: clean.groundVvipWeekdayPrice,
+    groundVvipWeekendPrice: clean.groundVvipWeekendPrice,
+    groundTableRatesEnabled: clean.groundTableRatesEnabled,
+    groundTableRatesRedeemable: clean.groundTableRatesRedeemable,
+    groundTablePayAtVenue: clean.groundTablePayAtVenue,
+    groundTableOnlinePayment: clean.groundTableOnlinePayment,
     description: clean.description,
     color: clean.color,
     image: clean.image,
@@ -961,6 +984,10 @@ export async function updateHodEvent(id: string, data: Partial<HodEvent>): Promi
   if (data.gf4Stock !== undefined) {
     patch.gf4Stock = clean.gf4Stock;
     patch._gf4Default = clean.gf4Stock;
+  }
+  if (data.squareStock !== undefined) {
+    patch.squareStock = clean.squareStock;
+    patch._squareDefault = clean.squareStock;
   }
   if (data.vvipStock !== undefined) {
     patch.vvipStock = clean.vvipStock;
@@ -1113,7 +1140,7 @@ export async function deleteExpiredHodEvents(
 
 /** Coerce + default all fields the same way hodclub does, so the customer
  *  page never sees NaN/undefined and Razorpay always gets a real number. */
-function normalizeEvent(d: Partial<HodEvent>): HodEvent {
+export function normalizeEvent(d: Partial<HodEvent>): HodEvent {
   const n = (v: unknown, fb: number) => {
     const x = Number(v); return isFinite(x) && x >= 0 ? x : fb;
   };
@@ -1133,10 +1160,24 @@ function normalizeEvent(d: Partial<HodEvent>): HodEvent {
     groupPrice: n(d.groupPrice, 2999),
     groupPerHeadPrice: n(d.groupPerHeadPrice, 500),
     entryOnlyPrice: n(d.entryOnlyPrice, 599),
-    table4Price: n(d.table4Price, 5000),
-    vipPrice: n(d.vipPrice, 15000),
-    gf4Stock: n(d.gf4Stock, 4),
+    table4Price: n(d.groundRoundWeekdayPrice, 8000),
+    vipPrice: n(d.groundVvipWeekdayPrice, 15000),
+    gf4Stock: n(d.gf4Stock, 6),
     vvipStock: n(d.vvipStock, 2),
+    _gf4Default: n(d._gf4Default, n(d.gf4Stock, 6)),
+    _vvipDefault: n(d._vvipDefault, n(d.vvipStock, 2)),
+    groundRoundWeekdayPrice: n(d.groundRoundWeekdayPrice, 8000),
+    groundRoundWeekendPrice: n(d.groundRoundWeekendPrice, 10000),
+    groundSquareWeekdayPrice: n(d.groundSquareWeekdayPrice, 12000),
+    groundSquareWeekendPrice: n(d.groundSquareWeekendPrice, 15000),
+    groundVvipWeekdayPrice: n(d.groundVvipWeekdayPrice, 15000),
+    groundVvipWeekendPrice: n(d.groundVvipWeekendPrice, 20000),
+    squareStock: n(d.squareStock, 1),
+    _squareDefault: n(d._squareDefault, n(d.squareStock, 1)),
+    groundTableRatesEnabled: d.groundTableRatesEnabled !== false,
+    groundTableRatesRedeemable: d.groundTableRatesRedeemable !== false,
+    groundTablePayAtVenue: d.groundTablePayAtVenue !== false,
+    groundTableOnlinePayment: d.groundTableOnlinePayment !== false,
     sold: n(d.sold, 0),
     description: d.description || "",
     color: d.color || "#C9A84C",
@@ -8825,12 +8866,14 @@ export function filterMenuByLiveCategories<T extends { name: string; price: numb
 // Door, and Admin all stay in sync.
 // ════════════════════════════════════════════════════════════════════════════
 
-// Authoritative table capacity map — extracted from hodclub-patched/index.html
-// and corrected per Khushi 20 May 2026 (GF = only C1-C4 + 2 VVIP).
+// Authoritative table capacity map.
 export const TABLE_CAPACITY: Record<string, number> = {
-  // Ground Floor (dance) — Khushi confirmed: C1-C4 + 2 VVIP only
-  C1: 4, C2: 4, C3: 4, C4: 4,
+  // Ground Floor (dance)
+  C1: 4, C2: 4, C3: 4, C4: 4, C5: 4, C6: 4,
+  CSQ1: 8,
   CVIP1: 8, CVIP2: 8,
+  // Read compatibility for reservations created with the old ids.
+  VIP1: 8, VIP2: 8,
   // First Floor / Dining
   FD1: 4, FD2: 4, FD3: 3, FD4: 6, FD5: 4, FD6: 6,
   FD7: 3, FD8: 2, FD9: 2, FD10: 2, FD11: 2, FD12: 4,
@@ -9135,7 +9178,7 @@ export async function updateDoorPricingSettings(
 // 🆕 2026-05-31 v3.148 → v3.155 — TABLE COVER PRICING (Khushi-requested CRM)
 // Singleton doc at appSettings/tablePricing. Per-TIER per-head weekend cover
 // charge read by the CUSTOMER SITE (Fri/Sat/Sun, when enabled).
-// v3.155: Ground floor split into PREMIUM (C1–C4) + VVIP (VIP1/VIP2); EVERY tier
+// Ground floor split into PREMIUM (C1–C6 + CSQ1) + VVIP (CVIP1/CVIP2); EVERY tier
 // now carries its OWN per-head price AND its OWN cover start time (startMin =
 // minutes since midnight; 1260 = 9 PM, 1140 = 7 PM). Doc shape:
 //   { enabled:boolean,
@@ -9161,7 +9204,7 @@ export interface TablePricingSettings {
   dining: TierPricing;
   rooftop: TierPricing;
   // Per-table PRICE overrides (price only; start time stays per-tier). Keyed by
-  // table id (C1–C4, VIP1, VIP2). A value of 0 or a missing key means "no override
+  // canonical Ground table id. A value of 0 or a missing key means "no override
   // → use the tier price". Customer site reads this first, falls back to tier price.
   tableOverrides?: Record<string, number>;
   updatedAt?: any;
@@ -9175,8 +9218,11 @@ export const TABLE_PRICING_OVERRIDE_TABLES: { key: string; label: string; tier: 
   { key: "C2", label: "C2", tier: "groundPremium" },
   { key: "C3", label: "C3", tier: "groundPremium" },
   { key: "C4", label: "C4", tier: "groundPremium" },
-  { key: "VIP1", label: "VIP 1", tier: "groundVvip" },
-  { key: "VIP2", label: "VIP 2", tier: "groundVvip" },
+  { key: "C5", label: "C5", tier: "groundPremium" },
+  { key: "C6", label: "C6", tier: "groundPremium" },
+  { key: "CSQ1", label: "Square Table", tier: "groundPremium" },
+  { key: "CVIP1", label: "CVIP 1", tier: "groundVvip" },
+  { key: "CVIP2", label: "CVIP 2", tier: "groundVvip" },
 ];
 
 const TABLE_PRICING_DOC = "tablePricing";
@@ -9239,7 +9285,11 @@ function _tpMerge(...parts: Array<any>): TablePricingSettings {
     if (p.tableOverrides && typeof p.tableOverrides === "object") {
       for (const k of Object.keys(p.tableOverrides)) {
         const v = (p.tableOverrides as any)[k];
-        if (typeof v === "number" && v >= 0) (out.tableOverrides as any)[k] = v;
+        const canonicalKey = k === "VIP1" ? "CVIP1" : k === "VIP2" ? "CVIP2" : k;
+        const isLegacyAlias = k === "VIP1" || k === "VIP2";
+        if (typeof v === "number" && v >= 0 && (!isLegacyAlias || (p.tableOverrides as any)[canonicalKey] === undefined)) {
+          (out.tableOverrides as any)[canonicalKey] = v;
+        }
       }
     }
   }

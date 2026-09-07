@@ -405,3 +405,9 @@
   input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 }
+
+@media (max-width: 767px) {
+  .mobile-thread-open .global-messaging-header {
+    display: none !important;
+  }
+}

@@ -442,8 +442,8 @@ const _fmt12 = (s: string): string => {
   return h12 + (r ? ":" + String(r).padStart(2, "0") : "") + " " + ap;
 };
 const TP_TIERS: { key: TablePricingTierKey; label: string; hint: string }[] = [
-  { key: "groundPremium", label: "🎧 Ground Premium", hint: "C1–C4" },
-  { key: "groundVvip", label: "👑 Ground VVIP", hint: "VIP1 / VIP2" },
+  { key: "groundPremium", label: "🎧 Ground Premium", hint: "C1–C6 / CSQ1" },
+  { key: "groundVvip", label: "👑 Ground VVIP", hint: "CVIP1 / CVIP2" },
   { key: "dining", label: "🍽 Dining", hint: "" },
   { key: "rooftop", label: "🌳 Rooftop", hint: "" },
 ];
@@ -1562,7 +1562,7 @@ export default function AdminPage() {
             <div className="p-5" style={{ background: "#fff", border: "2px solid #000" }}>
               <h3 className="text-base font-black uppercase mb-2">🎟️ Table Cover Pricing</h3>
               <p className="text-xs leading-relaxed mb-4 font-medium" style={{ color: "#555" }}>
-                Sets the <b>per-head cover charge</b> and <b>start time</b> for each table tier on hodclub.in. <b>Ground Premium</b> = C1–C4; <b>Ground VVIP</b> = VIP1 / VIP2. When <b>OFF</b>, all table bookings are free.
+                Legacy per-head cover settings. Event-specific Ground Floor table minimum spends are managed in <b>Events → Ground Floor Dance Table Rates</b> and the event document is authoritative. <b>Ground Premium</b> = C1–C6 / CSQ1; <b>Ground VVIP</b> = CVIP1 / CVIP2.
               </p>
               <div className="flex items-center justify-between p-4 mb-4" style={{ background: "#F4F4F0", border: "2px solid #000" }}>
                 <div>

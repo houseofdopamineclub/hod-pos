@@ -5441,7 +5441,7 @@ type WalkInChoice = "guestlist" | "cover" | "onlyentry" | "group" | "agg";
 // Fallback: leave table blank if customer hasn't picked one; Captain can
 // assign it from Captain Mode later. Date defaults to operational night.
 // 🔴 2026-05-20 (Khushi LIVE-NIGHT) — authoritative floor layout per Khushi
-// GF: C1-C4 + 2 VVIP only. FF/DINING: all FD* + SMK*. ROOFTOP: T1-T11 +
+// GF: C1-C6 + CSQ1 + 2 VVIP. FF/DINING: all FD* + SMK*. ROOFTOP: T1-T11 +
 // TVIP* + TEX1. Removed phantom FD13 + SMK3 which don't exist on venue.
 // 🆕 2026-06-02 (Khushi) — 4 distinct floors in the door picker:
 // GROUND · FIRST/DINING · SMOKING ZONE · ROOFTOP. Smoking is now its own
