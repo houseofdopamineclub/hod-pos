@@ -1,5 +1,5 @@
 import {
-  collection, doc, getDoc, getDocs, getDocsFromServer, setDoc, updateDoc, addDoc, deleteDoc,
+  collection, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, setDoc, updateDoc, addDoc, deleteDoc,
   onSnapshot, query, where, orderBy, limit, increment, arrayUnion, startAfter,
   serverTimestamp, runTransaction, Timestamp, deleteField, writeBatch, type Unsubscribe,
 } from "firebase/firestore";
@@ -5029,6 +5029,10 @@ export interface BillAuditRow {
   reprintedAt?: string;
   /** 🆕 2026-07-25 — customer VIEW copy printed before settle (badge only). */
   prePayment?: boolean;
+  /** Audit-only disposition for prints with no tender on the print doc. Derived
+   * from paid/void/NC/owner records when available; otherwise an explicit
+   * unclassified-release warning replaces the old blank/Unknown state. */
+  paymentStatusLabel?: string;
 }
 /** Latest round's placedBy with a REAL staff name — skips the legacy generic
  *  literals ("Captain"/"Staff"/…) and customer self-orders (no placedBy).
@@ -7056,6 +7060,39 @@ export async function addRoundToTable(
 export async function releaseTable(
   docId: string, reservation: HodTableReservation, captainName: string
 ): Promise<void> {
+  // 🔴 2026-09-07 — release is the last point at which a printed/ordered table
+  // can still be forced into an auditable terminal classification. Verify the
+  // live server document (not the potentially stale card props) and fail closed
+  // if money/order evidence exists without Paid, Void, NC/Bill Due, or Owner.
+  // This prevents another HOD262722451: a real ₹3,238 invoice archived and
+  // deleted with no payment/disposition record.
+  let liveReservation = reservation;
+  try {
+    const liveSnap = await getDocFromServer(doc(db, TABLE_RES_COL, docId));
+    if (!liveSnap.exists()) throw new Error("Table is no longer active. Refresh the floor.");
+    liveReservation = { ...(liveSnap.data() as HodTableReservation), _docId: liveSnap.id };
+  } catch (e: any) {
+    throw new Error(e?.message?.includes("no longer active")
+      ? e.message
+      : "Cannot verify the live payment status. Check the connection and try Release again.");
+  }
+  const hasOrderOrBillEvidence =
+    Number(liveReservation.tabTotal || 0) > 0 ||
+    (Array.isArray(liveReservation.tabRounds) && liveReservation.tabRounds.length > 0) ||
+    Number(liveReservation.billPrintCount || 0) > 0 ||
+    Boolean((liveReservation as any).invoiceNumber || (liveReservation as any).billNumber);
+  const hasTerminalClassification =
+    isTableBillSettled(liveReservation) ||
+    liveReservation.status === "voided" ||
+    Boolean((liveReservation as any).complimentary) ||
+    Boolean((liveReservation as any).movedToBillDue) ||
+    Boolean((liveReservation as any).ownerTab);
+  if (hasOrderOrBillEvidence && !hasTerminalClassification) {
+    throw new Error(
+      "UNSETTLED · PAYMENT NOT RECORDED. Record payment, Void, NC/Bill Due, or Owner before releasing this table."
+    );
+  }
+  reservation = liveReservation;
   const walletRedemptionTotal = (reservation.walletRedemptions || [])
     .reduce((sum, entry) => sum + Math.max(0, Number(entry.amount || 0)), 0);
   const amountPaid = Math.max(0, Number(reservation.amountPaid || 0));

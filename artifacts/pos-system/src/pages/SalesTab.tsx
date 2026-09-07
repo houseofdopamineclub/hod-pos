@@ -1044,7 +1044,8 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
             <Tile label="Total Guests" value={String(t.guests)} />
             <Tile label="Cover Charges at Door" value={inr(t.coverChargesAtDoor)} />
             <Tile label="Recharges Made" value={inr(t.recharges)} />
-            <Tile label="Redeemed" value={inr(t.redeemed)} sub="wallet money actually spent" />
+            <Tile label="Redeemed" value={recon ? inr(Math.round(recon.sum.byMode.Prepaid || 0)) : "…"}
+              sub={recon ? "matches GST report Prepaid exactly" : "computing from the GST-report engine…"} />
             {/* 🆕 2026-06-29 (Khushi) — Not Redeemed card now carries a 2nd
                 section, PAID ENTRY = the door dashboard "ENTRY COLLECTED" value
                 (entry-only passes paid + entry fees on cover walk-ins), so the

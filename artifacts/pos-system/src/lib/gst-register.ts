@@ -56,6 +56,17 @@ export type SettledPayInfo = {
   amount?: number;
 };
 
+/** True when a payment-less print has an authoritative VOID key. Kept pure so
+ * the Audit UI can show "VOIDED" using the exact same safety gate as GST. */
+export function isVoidedBill(b: RangeBillRow, voided: Set<string>): boolean {
+  if (b.paymentMethod || (b.tenders && b.tenders.length > 0)) return false;
+  const inv = b.billNumber || "";
+  return Boolean(
+    (inv && (voided.has(`inv|${inv}`) || voided.has(`inv|${baseRef(inv)}`))) ||
+    voided.has(`amt|${(b.tableId || "").toUpperCase()}|${regNight(b)}|${Math.round(b.total || 0)}`)
+  );
+}
+
 /** Remove register rows for VOIDED bills. Safety gate: only rows that STILL
  *  have no payment info after the settled-pay healing pass are eligible — a
  *  row with a recorded/healed mode is real money and is NEVER dropped, even if
@@ -65,12 +76,7 @@ export function dropVoidedBills(invoices: RangeBillRow[], voided: Set<string>): 
   let dropped = 0;
   for (let i = invoices.length - 1; i >= 0; i--) {
     const b = invoices[i];
-    if (b.paymentMethod || (b.tenders && b.tenders.length > 0)) continue;
-    const inv = b.billNumber || "";
-    const hit =
-      (inv && (voided.has(`inv|${inv}`) || voided.has(`inv|${baseRef(inv)}`))) ||
-      voided.has(`amt|${(b.tableId || "").toUpperCase()}|${regNight(b)}|${Math.round(b.total || 0)}`);
-    if (!hit) continue;
+    if (!isVoidedBill(b, voided)) continue;
     invoices.splice(i, 1);
     dropped++;
   }
@@ -353,6 +359,13 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
       ncCrossRefCount++;
       continue;
     }
+    // 🆕 2026-09-07 — CASH & CARRY round invoices may share an ordinary first
+    // name with an unrelated NC guest. Exact source-invoice matching above is
+    // authoritative for these modern rows; the legacy night+name fallback is
+    // not. Live 06-Sep: NC guest "Ganesh" wrongly removed three valid Ganesh
+    // wallet rounds (₹950 + ₹636 + ₹39 = ₹1,625) while the tendered fourth
+    // round survived only because of the money-safety gate.
+    if (b.roundBill) continue;
     const nm = normName(b.customerName);
     if (nm && ncNightNames.has(`${regNight(b)}|${nm}`)) {
       finalByRef.delete(key);
