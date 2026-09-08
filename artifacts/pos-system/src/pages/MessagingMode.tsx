@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import { canAccessBossMode } from "@/lib/mode-access";
@@ -11,6 +11,7 @@ export default function MessagingMode() {
   const { currentStaff, logout } = useStaff();
   const [, setLocation] = useLocation();
   const [tab, setTab] = useState<"whatsapp-inbox" | "dm-enquiries">("whatsapp-inbox");
+  const shellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (currentStaff && !canAccessBossMode(currentStaff)) {
@@ -18,11 +19,117 @@ export default function MessagingMode() {
     }
   }, [currentStaff, setLocation]);
 
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+
+    // Phones can exceed Tailwind's md breakpoint in landscape. Limit this
+    // viewport ownership to touch-first devices so desktop mouse layouts keep
+    // their normal 100dvh behavior.
+    const mobileQuery = window.matchMedia("(max-width: 767px), (hover: none) and (pointer: coarse)");
+    const viewport = window.visualViewport;
+    const html = document.documentElement;
+    const body = document.body;
+    const originalHtmlOverflow = html.style.overflow;
+    const originalHtmlOverscroll = html.style.overscrollBehavior;
+    const originalBodyOverflow = body.style.overflow;
+    const originalBodyOverscroll = body.style.overscrollBehavior;
+    let mobileStylesApplied = false;
+    let animationFrame = 0;
+    const retryTimers = new Set<number>();
+
+    const restoreMobileStyles = () => {
+      if (!mobileStylesApplied) return;
+      shell.style.removeProperty("position");
+      shell.style.removeProperty("top");
+      shell.style.removeProperty("left");
+      shell.style.removeProperty("width");
+      shell.style.removeProperty("height");
+      shell.style.removeProperty("--messaging-visible-height");
+      html.style.overflow = originalHtmlOverflow;
+      html.style.overscrollBehavior = originalHtmlOverscroll;
+      body.style.overflow = originalBodyOverflow;
+      body.style.overscrollBehavior = originalBodyOverscroll;
+      mobileStylesApplied = false;
+    };
+
+    const updateVisibleViewport = () => {
+      animationFrame = 0;
+      if (!mobileQuery.matches) {
+        restoreMobileStyles();
+        return;
+      }
+
+      // 100dvh can continue to describe Chrome's layout viewport while the
+      // keyboard covers part of it. Anchor this absolute shell to the actual
+      // visual viewport instead, so the document cannot pan the composer away.
+      const visibleHeight = viewport?.height || window.innerHeight;
+      const visibleWidth = viewport?.width || window.innerWidth;
+      const documentTop = window.scrollY + (viewport?.offsetTop || 0);
+      const documentLeft = window.scrollX + (viewport?.offsetLeft || 0);
+
+      if (!Number.isFinite(visibleHeight) || visibleHeight <= 0) return;
+
+      if (!mobileStylesApplied) {
+        html.style.overflow = "hidden";
+        html.style.overscrollBehavior = "none";
+        body.style.overflow = "hidden";
+        body.style.overscrollBehavior = "none";
+        mobileStylesApplied = true;
+      }
+
+      shell.style.position = "absolute";
+      shell.style.top = `${documentTop}px`;
+      shell.style.left = `${documentLeft}px`;
+      shell.style.width = `${visibleWidth}px`;
+      shell.style.height = `${visibleHeight}px`;
+      shell.style.setProperty("--messaging-visible-height", `${visibleHeight}px`);
+    };
+
+    const scheduleViewportUpdate = () => {
+      if (animationFrame) cancelAnimationFrame(animationFrame);
+      animationFrame = requestAnimationFrame(updateVisibleViewport);
+    };
+
+    const retryDuringKeyboardTransition = () => {
+      scheduleViewportUpdate();
+      for (const delay of [100, 300, 600]) {
+        const timer = window.setTimeout(() => {
+          retryTimers.delete(timer);
+          scheduleViewportUpdate();
+        }, delay);
+        retryTimers.add(timer);
+      }
+    };
+
+    viewport?.addEventListener("resize", scheduleViewportUpdate);
+    viewport?.addEventListener("scroll", scheduleViewportUpdate);
+    window.addEventListener("resize", scheduleViewportUpdate);
+    window.addEventListener("scroll", scheduleViewportUpdate, { passive: true });
+    document.addEventListener("focusin", retryDuringKeyboardTransition);
+    document.addEventListener("focusout", retryDuringKeyboardTransition);
+    mobileQuery.addEventListener("change", scheduleViewportUpdate);
+    updateVisibleViewport();
+
+    return () => {
+      viewport?.removeEventListener("resize", scheduleViewportUpdate);
+      viewport?.removeEventListener("scroll", scheduleViewportUpdate);
+      window.removeEventListener("resize", scheduleViewportUpdate);
+      window.removeEventListener("scroll", scheduleViewportUpdate);
+      document.removeEventListener("focusin", retryDuringKeyboardTransition);
+      document.removeEventListener("focusout", retryDuringKeyboardTransition);
+      mobileQuery.removeEventListener("change", scheduleViewportUpdate);
+      if (animationFrame) cancelAnimationFrame(animationFrame);
+      retryTimers.forEach(timer => window.clearTimeout(timer));
+      restoreMobileStyles();
+    };
+  }, [currentStaff]);
+
   if (!currentStaff) return null;
   if (!canAccessBossMode(currentStaff)) return null;
 
   return (
-    <div className="h-[100dvh] min-h-0 min-w-0 w-full overflow-hidden bg-[#F4F4F0] text-black flex flex-col font-sans">
+    <div ref={shellRef} className="h-[100dvh] min-h-0 min-w-0 w-full overflow-hidden bg-[#F4F4F0] text-black flex flex-col font-sans">
       <div className="global-messaging-header flex-none p-3 md:p-4 pb-0 bg-[#F4F4F0] border-b-2 border-black sticky top-0 z-40">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3 md:mb-4">
           <div className="flex items-center gap-3">

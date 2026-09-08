@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { UserRound } from "lucide-react";
 import {
   serverFetchWhatsAppConversations,
@@ -129,6 +129,49 @@ export default function WhatsAppInboxPage() {
     else document.body.classList.remove("mobile-thread-open");
     return () => document.body.classList.remove("mobile-thread-open");
   }, [activeThreadId]);
+
+  // Android Chrome's keyboard can leave only a short visual viewport. Grow a
+  // touch composer to show a few draft lines, then let the textarea itself
+  // scroll instead of pushing the Send control below that viewport.
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+
+    const touchQuery = window.matchMedia("(max-width: 767px), (hover: none) and (pointer: coarse)");
+    const viewport = window.visualViewport;
+
+    const resizeDraft = () => {
+      if (!touchQuery.matches) {
+        textarea.style.removeProperty("height");
+        textarea.style.removeProperty("max-height");
+        textarea.style.removeProperty("overflow-y");
+        return;
+      }
+
+      const visibleHeight = viewport?.height || window.innerHeight;
+      // 96px fits roughly three text-sm lines. On a very short landscape
+      // viewport, reserve room for the thread header and composer controls.
+      const maxHeight = Math.max(48, Math.min(96, visibleHeight - 180));
+      textarea.style.height = "auto";
+      const nextHeight = Math.min(Math.max(48, textarea.scrollHeight), maxHeight);
+      textarea.style.height = `${nextHeight}px`;
+      textarea.style.maxHeight = `${maxHeight}px`;
+      textarea.style.overflowY = textarea.scrollHeight > maxHeight ? "auto" : "hidden";
+    };
+
+    resizeDraft();
+    viewport?.addEventListener("resize", resizeDraft);
+    window.addEventListener("resize", resizeDraft);
+    touchQuery.addEventListener("change", resizeDraft);
+    return () => {
+      viewport?.removeEventListener("resize", resizeDraft);
+      window.removeEventListener("resize", resizeDraft);
+      touchQuery.removeEventListener("change", resizeDraft);
+      textarea.style.removeProperty("height");
+      textarea.style.removeProperty("max-height");
+      textarea.style.removeProperty("overflow-y");
+    };
+  }, [draft, activeThreadId]);
 
   const loadConvs = async (cursor: WhatsAppInboxCursor | null, append: boolean) => {
     try {
@@ -579,7 +622,7 @@ export default function WhatsAppInboxPage() {
           ) : (
             <>
               {/* Thread Header */}
-              <div className="p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] flex justify-between items-center z-10 shadow-sm min-h-[56px]">
+              <div className="flex-none p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] flex justify-between items-center z-10 shadow-sm min-h-[56px]">
                 <div className="flex items-center gap-2 md:gap-3 flex-1 min-w-0">
                   <button
                     onClick={handleBackToList}
@@ -618,7 +661,7 @@ export default function WhatsAppInboxPage() {
               <div
                 className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto p-3 md:p-4 flex flex-col gap-3 bg-[#FAFAFA]"
                 ref={messagesContainerRef}
-                style={{ WebkitOverflowScrolling: "touch" }}
+                style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "none" }}
               >
                 {hasMoreMsg && (
                   <button
@@ -709,36 +752,38 @@ export default function WhatsAppInboxPage() {
               </div>
 
               {/* Input Area */}
-              <div className="flex-shrink-0 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:p-4 border-t-2 border-black bg-white flex flex-col gap-2">
-                {sendError && (
-                  <div className="p-2 text-xs font-bold text-[#B83227] bg-[#FFF0F0] border-2 border-[#B83227]" data-testid="error-send">
-                    {sendError}
-                  </div>
-                )}
-
-                {activeConv && !activeConv.botPaused && (
-                  <div className="text-[10px] md:text-xs font-bold text-[#856404] bg-[#FFFBEB] p-2 border-2 border-[#F2C744]">
-                    WARNING: Bot is currently active. Sending a message will automatically pause the bot (Take Over).
-                  </div>
-                )}
-
-                {attachment && (
-                  <div className="flex items-center justify-between gap-2 border-2 border-black bg-[#F4F4F0] p-2 shadow-[2px_2px_0px_#000]" data-testid="status-selected-attachment">
-                    <div className="min-w-0 text-[10px] md:text-xs font-bold">
-                      <div className="truncate">{attachment.file.name}</div>
-                      <div className="text-gray-600 truncate">{attachment.mimeType} · {formatBytes(attachment.file.size)}</div>
+              <div className="flex-shrink-0 max-h-[calc(var(--messaging-visible-height,100dvh)-56px)] overflow-visible p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:p-4 border-t-2 border-black bg-white flex flex-col gap-2">
+                <div className="max-h-20 shrink overflow-y-auto flex flex-col gap-2">
+                  {sendError && (
+                    <div className="p-2 text-xs font-bold text-[#B83227] bg-[#FFF0F0] border-2 border-[#B83227]" data-testid="error-send">
+                      {sendError}
                     </div>
-                    <button
-                      type="button"
-                      onClick={removeAttachment}
-                      disabled={sending}
-                      className="text-[10px] md:text-xs font-black uppercase text-[#B83227] p-1 hover:bg-[#FFF0F0] transition-colors"
-                      data-testid="button-remove-attachment"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                )}
+                  )}
+
+                  {activeConv && !activeConv.botPaused && (
+                    <div className="text-[10px] md:text-xs font-bold text-[#856404] bg-[#FFFBEB] p-2 border-2 border-[#F2C744]">
+                      WARNING: Bot is currently active. Sending a message will automatically pause the bot (Take Over).
+                    </div>
+                  )}
+
+                  {attachment && (
+                    <div className="flex items-center justify-between gap-2 border-2 border-black bg-[#F4F4F0] p-2 shadow-[2px_2px_0px_#000]" data-testid="status-selected-attachment">
+                      <div className="min-w-0 text-[10px] md:text-xs font-bold">
+                        <div className="truncate">{attachment.file.name}</div>
+                        <div className="text-gray-600 truncate">{attachment.mimeType} · {formatBytes(attachment.file.size)}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={removeAttachment}
+                        disabled={sending}
+                        className="text-[10px] md:text-xs font-black uppercase text-[#B83227] p-1 hover:bg-[#FFF0F0] transition-colors"
+                        data-testid="button-remove-attachment"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                </div>
 
                 <div className="flex min-w-0 gap-2 md:gap-3 items-end">
                   <div className="relative flex-shrink-0">
