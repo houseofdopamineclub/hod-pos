@@ -22,7 +22,7 @@ export default function MessagingMode() {
   if (!canAccessBossMode(currentStaff)) return null;
 
   return (
-    <div className="h-[100dvh] min-h-0 overflow-hidden bg-[#F4F4F0] text-black flex flex-col font-sans">
+    <div className="h-[100dvh] min-h-0 min-w-0 w-full overflow-hidden bg-[#F4F4F0] text-black flex flex-col font-sans">
       <div className="global-messaging-header flex-none p-3 md:p-4 pb-0 bg-[#F4F4F0] border-b-2 border-black sticky top-0 z-40">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3 md:mb-4">
           <div className="flex items-center gap-3">
@@ -62,7 +62,7 @@ export default function MessagingMode() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 flex flex-col p-0 md:p-4 lg:p-6 overflow-hidden">
+      <div className="flex-1 min-h-0 min-w-0 flex flex-col p-0 md:p-4 lg:p-6 overflow-hidden">
         {tab === "whatsapp-inbox" && <WhatsAppInboxPage />}
         {tab === "dm-enquiries" && <DmEnquiriesPage />}
       </div>

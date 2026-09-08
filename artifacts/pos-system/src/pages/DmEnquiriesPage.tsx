@@ -114,7 +114,7 @@ export default function DmEnquiriesPage() {
   const STAT_FILTERS: Array<"all" | HodBusinessEnquiryStatus> = ["all", "incomplete", "new", "reviewing", "contacted", "approved", "declined", "spam"];
 
   return (
-    <div className="max-w-7xl mx-auto pb-20">
+    <div className="flex-1 min-h-0 min-w-0 max-w-7xl mx-auto pb-20 w-full overflow-y-auto overflow-x-hidden p-2 md:p-0" style={{ WebkitOverflowScrolling: "touch" }} data-testid="dm-enquiries-page">
       <div className="p-4 mb-4 flex flex-wrap items-center gap-3" style={{ ...BOX, background: "#F4F4F0", boxShadow: SHADOW }}>
         <div>
           <div className="text-lg font-black uppercase">Inbox Leads</div>
@@ -122,20 +122,21 @@ export default function DmEnquiriesPage() {
             Triage real Instagram and WhatsApp partnership/DJ leads directly inside POS.
           </div>
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex min-w-0 w-full sm:w-auto items-center gap-2">
           <input
             type="text"
             placeholder="Search name, phone, handle..."
             value={search}
             onChange={e => setSearch(e.target.value)}
-            className="px-3 py-1.5 text-sm font-bold w-64"
+            className="px-3 py-2 md:py-1.5 text-sm font-bold min-w-0 w-full sm:w-64"
+            aria-label="Search DM enquiries"
             style={{ ...BOX, boxShadow: "2px 2px 0px #000", outline: "none" }}
           />
         </div>
       </div>
 
       <div className="flex flex-wrap gap-4 mb-4 items-center">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {CAT_FILTERS.map(c => (
             <button
               key={c}
@@ -184,8 +185,16 @@ export default function DmEnquiriesPage() {
         </div>
       )}
 
-      <div style={{ ...BOX, boxShadow: SHADOW, overflowX: "auto" }}>
-        <table className="w-full text-sm" style={{ borderCollapse: "collapse" }}>
+      <p className="md:hidden mb-2 text-xs font-bold text-gray-600" id="dm-swipe-hint">Swipe the table left or right to see all columns and actions.</p>
+      <div
+        className="w-full min-w-0 max-w-full overflow-x-auto overscroll-x-contain focus-visible:outline focus-visible:outline-2 focus-visible:outline-black"
+        style={{ ...BOX, boxShadow: SHADOW, WebkitOverflowScrolling: "touch" }}
+        role="region"
+        aria-label="DM enquiries table, scroll horizontally for all columns"
+        tabIndex={0}
+        data-testid="dm-enquiries-table-scroll"
+      >
+        <table className="w-full min-w-[900px] text-sm" style={{ borderCollapse: "collapse", color: "#000" }}>
           <thead>
             <tr style={{ background: "#000", color: "#fff" }}>
               <th className="text-left px-3 py-2 font-black uppercase">Date</th>
@@ -216,7 +225,7 @@ export default function DmEnquiriesPage() {
                       {r.category === "dj" ? "DJ" : "Collab"}
                     </td>
                     <td className="px-3 py-2">
-                      <div className="font-black text-base">{r.artistName || r.instagramUsername || "—"}</div>
+                      <div className="font-black text-base max-w-sm break-words [overflow-wrap:anywhere]">{r.artistName || r.instagramUsername || "—"}</div>
                       {r.followerCount ? <div className="text-xs font-bold text-gray-500">{r.followerCount.toLocaleString("en-IN")} followers</div> : null}
                       {r.phone ? <div className="text-xs font-black text-gray-700">📱 {r.phone}</div> : null}
                     </td>
@@ -258,13 +267,13 @@ export default function DmEnquiriesPage() {
                   {isExp && (
                     <tr style={{ background: "#FAFAFA", borderBottom: "4px solid #000" }}>
                       <td colSpan={7} className="p-4">
-                        <div className="flex flex-col md:flex-row gap-6">
+                        <div className="flex flex-col md:flex-row gap-6 max-md:w-[calc(100vw-4.5rem)]">
                           
                           {/* Left: Details */}
-                          <div className="flex-1 space-y-4">
+                          <div className="flex-1 min-w-0 space-y-4">
                             <div>
                               <div className="text-xs font-black text-gray-500 uppercase mb-1">Proposal / Pitch</div>
-                              <div className="text-sm font-medium whitespace-pre-wrap p-3 border-2 border-black bg-white">
+                              <div className="text-sm font-medium whitespace-pre-wrap break-words [overflow-wrap:anywhere] p-3 border-2 border-black bg-white">
                                 {r.proposal || r.originalMessage || "No proposal provided."}
                               </div>
                             </div>

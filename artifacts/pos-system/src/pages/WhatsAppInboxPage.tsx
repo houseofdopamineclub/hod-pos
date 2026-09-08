@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
+import { UserRound } from "lucide-react";
 import {
   serverFetchWhatsAppConversations,
   serverFetchWhatsAppMessages,
@@ -448,7 +449,7 @@ export default function WhatsAppInboxPage() {
   });
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 w-full max-w-7xl mx-auto overflow-hidden bg-white md:border-2 md:border-black md:shadow-[4px_4px_0px_#000]">
+    <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full max-w-7xl mx-auto overflow-hidden bg-white md:border-2 md:border-black md:shadow-[4px_4px_0px_#000]">
 
       {/* Header Diagnostics */}
       <div className={`items-center justify-between p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] ${activeThreadId ? 'hidden md:flex' : 'flex'}`}>
@@ -478,7 +479,7 @@ export default function WhatsAppInboxPage() {
 
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
         {/* Left Sidebar - Conversations */}
-        <div className={`w-full min-h-0 md:w-80 flex-col border-black bg-[#F4F4F0] ${activeThreadId ? 'hidden md:flex md:border-r-2' : 'flex'}`}>
+        <div className={`w-full min-w-0 min-h-0 md:w-80 md:shrink-0 flex-col border-black bg-[#F4F4F0] ${activeThreadId ? 'hidden md:flex md:border-r-2' : 'flex'}`}>
           <div className="p-2 md:p-3 bg-[#F4F4F0] sticky top-0 z-10">
             <input
               type="text"
@@ -489,7 +490,7 @@ export default function WhatsAppInboxPage() {
               data-testid="input-search-conversations"
             />
           </div>
-          <div className="flex-1 overflow-y-auto px-2 pb-2 md:px-3 md:pb-3 flex flex-col gap-2" style={{ WebkitOverflowScrolling: "touch" }}>
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-2 md:px-3 md:pb-3 flex flex-col gap-2" style={{ WebkitOverflowScrolling: "touch" }}>
             {displayedConversations.length === 0 && !convLoading && (
               <div className="p-4 text-center text-sm font-bold text-gray-500">No conversations found.</div>
             )}
@@ -500,7 +501,16 @@ export default function WhatsAppInboxPage() {
                 <div
                   key={c.id}
                   onClick={() => handleSelectThread(c.id)}
-                  className={`p-3 border-2 border-black cursor-pointer transition-all relative flex flex-col gap-1 ${
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isActive}
+                  onKeyDown={event => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      handleSelectThread(c.id);
+                    }
+                  }}
+                  className={`p-3 border-2 border-black cursor-pointer transition-all relative flex items-start gap-2.5 shrink-0 min-w-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black ${
                     isActive
                       ? 'bg-[#FF90E8] shadow-[3px_3px_0px_#000] -translate-y-[1px] -translate-x-[1px] z-10'
                       : isUnread
@@ -509,6 +519,10 @@ export default function WhatsAppInboxPage() {
                   }`}
                   data-testid={`conversation-item-${c.id}`}
                 >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-black bg-white/70" aria-hidden="true" data-testid="conversation-avatar">
+                    <UserRound className="h-5 w-5" strokeWidth={2} />
+                  </span>
+                  <div className="min-w-0 flex-1 flex flex-col gap-1">
                   <div className="flex justify-between items-start mb-1">
                     <div className="font-black text-sm truncate flex-1 pr-2">
                       {c.profileName || c.phone}
@@ -531,6 +545,7 @@ export default function WhatsAppInboxPage() {
                         {c.unreadCount}
                       </div>
                     )}
+                  </div>
                   </div>
 
                   {c.botPaused && (
