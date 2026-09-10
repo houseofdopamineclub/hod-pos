@@ -16,6 +16,7 @@ import {
   // 2026-06-14 — Live menu categories (admin Menu CRM): filter Bar picker to live-cat items (with category discount); fail-open when none live.
   subscribeToLiveMenuCategories, filterMenuByLiveCategories, type MenuCategory,
 } from "@/lib/firestore-hod";
+import { normalizeBarPrintFloor } from "@/lib/kot-routing";
 import { db } from "@/lib/firebase";
 import { doc as fsDoc, getDoc as fsGetDoc, collection as fsCollection, query as fsQuery, where as fsWhere, limit as fsLimit, getDocs as fsGetDocs } from "firebase/firestore";
 import { getOperationalNightStr, effectiveExpiryMs, zeroTenderMix, tenderMixTotal, addCoverTender, addCoverDirectTender, bucketTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
@@ -1249,7 +1250,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
     // match the original round bill (mixed-SC nights stay correct).
     const amts = computeCumulativeBreakdownFromRounds([lastRound] as any, barDiscPct, scOn);
     const finalAmount = amts.total;
-    const floor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId) || getTabletFloor();
+    const floor: TabletFloor = tableFloorForIdOrNull(cv.tableId) || normalizeBarPrintFloor(getTabletFloor());
     const tokenForPrint = getNextToken();
     setLastToken(tokenForPrint);
     setBillBusy(true);
@@ -1460,16 +1461,18 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
       // 🆕 2026-05-26 — pairing token. SAME token rides the matching Bill
       // chit below (alsoBill path) so cashier/runner can pair at a glance.
       const tokenForActivate = getNextToken();
-      const servingFloor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId) || getTabletFloor();
+      const servingFloor: TabletFloor = tableFloorForIdOrNull(cv.tableId) || normalizeBarPrintFloor(getTabletFloor());
       setLastToken(tokenForActivate);
       printKOT({
-        tableId: cv.tableId || cv.ref || "", floorLabel: cv.floorLabel || "",
+        tableId: cv.tableId || cv.ref || "",
+        floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: servingFloor }) || "Unknown",
         customerName: cv.name || "", staff: staffName,
         bookingRef: cv.ref || "", reservationId: cover.id,
         customerPhone: (cv as any).phone || (cv as any).customerPhone || "",
         roundNum: (cv.transactions || []).filter((t) => t.type === "activate").length + 1,
         items: allItems, roundTotal: total,
         token: tokenForActivate, roundNote: roundNote.trim(), kdsFoodOnly: true,
+        tabletFloor: servingFloor,
       }).catch(() => {});
 
 
@@ -3185,7 +3188,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
         const billable = (cv.tabRounds || []).filter((r) => r && (r.status === "activated" || r.status === "served"));
         const refundAmt = billable.reduce((s, r) => s + Number(r.roundTotal || 0), 0);
         // Floor for void slip routing — same logic as handleThermalBill.
-        const voidFloor: TabletFloor | null = tableFloorForIdOrNull(cv.tableId) || getTabletFloor();
+        const voidFloor: TabletFloor = tableFloorForIdOrNull(cv.tableId) || normalizeBarPrintFloor(getTabletFloor());
         return (
           <VoidWalletBillModal
             tableId={cv.tableId || cv.ref || ""}
@@ -3259,14 +3262,14 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
             if (result.voidedItems.length > 0) {
               printKOTVoid({
                 tableId: cv.tableId || cv.ref || "WALLET",
-                floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: tableFloorForIdOrNull(cv.tableId) || getTabletFloor() }) || "Unknown",
+                floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: tableFloorForIdOrNull(cv.tableId) || normalizeBarPrintFloor(getTabletFloor()) }) || "Unknown",
                 customerName: cv.name || "",
                 staff: staffName,
                 roundNum: Number(voidRoundTarget.roundNum || 0),
                 voidedItems: result.voidedItems,
                 valueLost: Number(voidRoundTarget.roundTotal || 0),
                 reason,
-                tabletFloor: tableFloorForIdOrNull(cv.tableId) || getTabletFloor(),
+                tabletFloor: tableFloorForIdOrNull(cv.tableId) || normalizeBarPrintFloor(getTabletFloor()),
               }).catch(() => {});
             }
             setVoidRoundTarget(null);
@@ -3616,9 +3619,13 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
   // back to getTabletFloor() when the cover has no table, so flipping this
   // is all that's needed to send the chit to the right bar's printer.
   const [printFloor, setPrintFloor] = useState<TabletFloor>(() =>
-    getTabletFloor() === "first" ? "first" : "ground",
+    normalizeBarPrintFloor(getTabletFloor()),
   );
-  const setBarPrintFloor = (f: TabletFloor) => { setTabletFloor(f); setPrintFloor(f); };
+  const setBarPrintFloor = (f: TabletFloor) => {
+    const next = normalizeBarPrintFloor(f);
+    setTabletFloor(next);
+    setPrintFloor(next);
+  };
   // Normalize ONLY a never-set (null) tablet floor: the print helper silently
   // defaults a null floor to "ff" (first), which would NOT match the "GROUND"
   // the toggle shows on first load. Persist the displayed default once so what
@@ -3627,7 +3634,9 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
   // modes (Captain/Admin) share via the same key; only an explicit toggle tap
   // changes it.
   useEffect(() => {
-    if (getTabletFloor() === null) setTabletFloor(printFloor);
+    const saved = getTabletFloor();
+    if (saved === null) setTabletFloor(printFloor);
+    else if (saved !== printFloor) setPrintFloor(saved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -3959,11 +3968,11 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
           same modal Boss Mode → Sales renders embedded. Self-subscribing. */}
       {barReportsOpen && <BarReportsModal onClose={() => setBarReportsOpen(false)} />}
 
-      {/* 🆕 2026-06-24 (Khushi) — PRINT FLOOR selector. Two bars (ground + first);
-          captains share tablets & move between floors. Pick the bar you're at
-          BEFORE printing so KOTs + bills go to that bar's printer. Persists in
-          localStorage (zero reads); every bar print path reads getTabletFloor()
-          live, so flipping here instantly re-routes the next chit. */}
+      {/* 🆕 2026-06-24 (Khushi) — PRINT FLOOR selector. Cashiers share tablets
+          & move between floors. Pick the bar you're at BEFORE printing so KOTs
+          + bills go to that floor's printer. Persists in localStorage (zero
+          reads); every bar print path reads getTabletFloor() live, so flipping
+          here instantly re-routes the next chit. */}
       <div style={{
         background: "#FBF3D6", borderBottom: "2px solid #000",
         padding: "10px 16px", display: "flex", alignItems: "center",
@@ -3972,17 +3981,18 @@ function BarMain({ staffName, onLogout }: { staffName: string; onLogout: () => v
         <div style={{ fontSize: 12, fontWeight: 900, color: "#000", letterSpacing: 0.4, whiteSpace: "nowrap" }}>
           🖨 PRINT KOTs &amp; BILLS TO:
         </div>
-        <div style={{ display: "flex", gap: 8, flex: 1, minWidth: 200 }}>
+        <div style={{ display: "flex", gap: 8, flex: 1, minWidth: 200, flexWrap: "wrap" }}>
           {([
             { key: "ground", label: "🍸 GROUND FLOOR BAR" },
             { key: "first", label: "🍸 FIRST FLOOR BAR" },
+            { key: "rooftop", label: "🌳 ROOFTOP BAR" },
           ] as { key: TabletFloor; label: string }[]).map((b) => {
             const on = printFloor === b.key;
             return (
               <button key={b.key}
                 onClick={() => setBarPrintFloor(b.key)}
                 style={{
-                  flex: 1, padding: "9px 8px", borderRadius: 10,
+                  flex: "1 1 140px", padding: "9px 8px", borderRadius: 10,
                   background: on ? "#FF90E8" : "#fff",
                   border: "2px solid #000",
                   color: "#000", fontSize: 12, fontWeight: 900, letterSpacing: 0.3,
@@ -5354,6 +5364,10 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
     setBusy(true);
     try {
       const token = getNextToken();
+      // NC has no table id, so pin every paper path to the cashier's current
+      // validated selector instead of letting the print helper's legacy
+      // null-floor fallback choose First/Dining.
+      const ncPrintFloor: TabletFloor = normalizeBarPrintFloor(getTabletFloor());
       const docItems: BillDueItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t }));
       // 1) KOT — print THIS round's items (kitchen prep ticket, raw prices).
       const kotItems: HodOrderItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t, cat: "" }));
@@ -5366,6 +5380,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
         roundTotal: subtotalRaw,
         token,
         roundNote: ncNote.trim(),
+        tabletFloor: ncPrintFloor,
       }).catch(() => {});
 
       // 🆕 2026-07-02 (Khushi LIVE) — NC BILL PRINT. Bill items carry t + alc
@@ -5419,6 +5434,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           // 🆕 2026-07-16 (CA) — print the NC register number on the paper.
           billNumber: ncInvNum || undefined,
           token,
+          tabletFloor: ncPrintFloor,
         }));
         due = 0; label = "COMP (FREE)";
       } else if (kind === "ladies") {
@@ -5451,6 +5467,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           // 🆕 2026-07-16 (CA) — print the NC register number on the paper.
           billNumber: ncInvNum || undefined,
           token,
+          tabletFloor: ncPrintFloor,
         }));
         due = 0; label = "LADIES FREE DRINKS";
       } else if (kind === "owner") {
@@ -5478,6 +5495,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           // allocation ever failed (fail-open), the slip prints token-only.
           billNumber: res.ncInvoiceNumber || undefined,
           token,
+          tabletFloor: ncPrintFloor,
         }));
         due = res.amountDue; label = "OWNER — OWED";
       } else {
@@ -5515,6 +5533,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
             approvedBy: approvedBy.trim() || undefined,
             notes: ncNote.trim() || undefined,
             token,
+            tabletFloor: ncPrintFloor,
           });
           // Serial stamped on the tab doc ONLY after a confirmed print — a
           // failed print must not look "invoiced" (audit trail; the round
@@ -5980,6 +5999,10 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
 // ─────────────────────────────────────────────────────────────────────
 function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffName: string; onClose: () => void }) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  // NC tabs have no table id. Capture the selector's validated floor so every
+  // interim and settlement bill stays on the cashier's chosen printer instead
+  // of relying on printBill's legacy null-floor fallback.
+  const ncPrintFloor: TabletFloor = normalizeBarPrintFloor(getTabletFloor());
   // 🔴 v3.117 — clean comps (₹0 due) NEVER need settlement, so they don't
   // belong in BILL DUE at all. Filter them out at the view layer (the
   // ledger row still exists for audit, just not surfaced as "to clear").
@@ -6210,6 +6233,7 @@ function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffN
                 tenders,
                 billNumber: gstSerial || `NC-${r.token || (r.customerName || "GUEST").slice(0, 4).toUpperCase()}`,
                 token: r.token || undefined,
+                tabletFloor: ncPrintFloor,
               });
             }
           } catch { /* fail-open — payment already recorded */ }
@@ -6318,6 +6342,7 @@ function BillDueModal({ rows, staffName, onClose }: { rows: BillDueDoc[]; staffN
           paymentMethod: method === "waived" ? "WAIVED" : method.toUpperCase(),
           billNumber: gstSerial || `NC-${g.tokens[0] || g.customerName.slice(0, 4).toUpperCase()}`,
           token: g.tokens[0],
+          tabletFloor: ncPrintFloor,
         });
       } catch { /* fail-open — the settle already succeeded; don't surface a print error as a settle failure */ }
       const msg = method === "waived"

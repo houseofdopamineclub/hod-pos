@@ -22,7 +22,7 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 // the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
 // Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
 import { isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
-import { drinkDestinationForFloor } from "./kot-routing";
+import { drinkDestinationForFloor, parseBarPrintFloor, printerDestinationForFloor } from "./kot-routing";
 import { durableWritePosBill, mintPosKotDocId } from "./pos-bill-journal";
 
 // 🆕 2026-05-27 v3.94 — SHARED SUBSCRIPTION CACHE (Khushi LIVE-NIGHT: 13M
@@ -712,11 +712,18 @@ export function tableFloorForId(tableId: string | null | undefined): TabletFloor
 }
 const TABLET_FLOOR_KEY = "hod_tablet_floor";
 export function getTabletFloor(): TabletFloor | null {
-  const v = localStorage.getItem(TABLET_FLOOR_KEY);
-  return v === "ground" || v === "first" || v === "rooftop" ? v : null;
+  try {
+    return parseBarPrintFloor(localStorage.getItem(TABLET_FLOOR_KEY));
+  } catch {
+    return null;
+  }
 }
 export function setTabletFloor(f: TabletFloor): void {
-  localStorage.setItem(TABLET_FLOOR_KEY, f);
+  const normalized = parseBarPrintFloor(f);
+  if (!normalized) return;
+  try {
+    localStorage.setItem(TABLET_FLOOR_KEY, normalized);
+  } catch { /* fail-open — the in-memory selector still works for this session */ }
 }
 // 🆕 2026-07-03 (Khushi — SECOND GF BILL COUNTER for Friday nights).
 // A tablet/PC set to bill counter 2 sends its BILL papers to `gf_bill2`
@@ -740,12 +747,11 @@ export function setBillCounter(c: 1 | 2): void {
   } catch { /* fail-open — stays counter 1 */ }
 }
 function floorTag(f: TabletFloor | null, kind: "bar" | "bill"): string {
-  const map: Record<TabletFloor, string> = { ground: "gf", first: "ff", rooftop: "rt" };
-  const prefix = f ? map[f] : "ff"; // safe default — FF has confirmed working printer
+  const destination = printerDestinationForFloor(f, kind);
   // Second GF bill counter: this DEVICE's opt-in redirects only its own
   // ground-floor bills. Bar/kitchen tags and other floors never change.
-  if (kind === "bill" && prefix === "gf" && getBillCounter() === 2) return "gf_bill2";
-  return `${prefix}_${kind}`;
+  if (kind === "bill" && destination === "gf_bill" && getBillCounter() === 2) return "gf_bill2";
+  return destination;
 }
 /** Derive cloud-print destination for a KOT line item.
  *  Food's rtKitchen flag is global. Drink's rtBar flag is conditional: only a
@@ -7156,7 +7162,40 @@ export async function releaseTable(
     && !reservation.paidAt
     && !reservation.paymentMode
     && reservation.status !== "voided";
-  if (STAFF_AUTH_ENABLED && (unusedAllocation || settledByWalletOnly)) {
+  // Strict production rules deny Captain-side tableHistory/tableReservations
+  // writes. Route the supported release classes through the server transaction,
+  // including ordinary cash/card/UPI/split settlements. Keep manager-owned
+  // NC/Owner/Bill-Due dispositions on their existing path; this endpoint must
+  // not silently turn those separate ledgers into a new Captain operation.
+  const settlementMode = String((reservation as any).paymentMode || "").trim().toLowerCase();
+  // Only ordinary in-house tenders belong to the settlement-release endpoint.
+  // Aggregator labels (including wallet+zomato/eazydiner) and manager-owned
+  // dispositions must remain on their existing release path.
+  const supportedOrdinarySettlementMode =
+    /^(?:wallet\+)?(?:cash|card|upi|split:(?:cash|card|upi)(?:\+(?:cash|card|upi))*)$/.test(settlementMode);
+  const serverOrdinarySettlement =
+    isTableBillSettled(reservation)
+    && String(reservation.paymentStatus || "").toLowerCase() === "paid"
+    && !((reservation as any).movedToBillDue)
+    && !((reservation as any).billDuePartial)
+    && !((reservation as any).complimentary)
+    && !((reservation as any).ownerTab)
+    && supportedOrdinarySettlementMode;
+  const fullyVoidedZeroBalance =
+    (!Array.isArray(reservation.tabRounds) || reservation.tabRounds.length === 0
+      || reservation.tabRounds.every((round: any) =>
+        !Array.isArray(round?.items) || round.items.every((item: any) => Number(item?.qty || 0) <= 0)))
+    && Number(reservation.tabTotal || 0) <= 0
+    && !(reservation as any).paidAt
+    && !(reservation as any).paymentMode
+    && !(reservation as any).amountPaid
+    && !(reservation as any).walletPaidAmount
+    && !(reservation as any).ownerTab
+    && !(reservation as any).complimentary
+    && !(reservation as any).movedToBillDue
+    && !(reservation as any).billDuePartial
+    && String((reservation as any).paymentStatus || "").toLowerCase() !== "paid";
+  if (STAFF_AUTH_ENABLED && (unusedAllocation || settledByWalletOnly || serverOrdinarySettlement || fullyVoidedZeroBalance)) {
     await serverReleaseUnusedAllocatedTable(docId);
     return;
   }
@@ -7166,7 +7205,12 @@ export async function releaseTable(
   archive.releasedAt = releasedAtIso;
   archive.sessionDuration = reservation.bookedAt
     ? Math.round((Date.now() - new Date(reservation.bookedAt).getTime()) / 60000) : null;
-  archive.captainName = captainName;
+  // Releaser and settling/financial captain are different actors: venue
+  // captains can release each other's tables. Preserve the original
+  // attribution and record the operator separately.
+  archive.captainName = (reservation as any).captainName || captainName;
+  archive.originalCaptainName = (reservation as any).captainName || null;
+  archive.releasedBy = captainName;
   await addDoc(collection(db, TABLE_HISTORY_COL), archive);
   // 🔴 2026-05-13 (Khushi spec) — leave a tiny marker doc keyed by the
   // bookingRef so the customer's wallet can render the "🙏 Thank you for
