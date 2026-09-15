@@ -3,10 +3,12 @@ import {
   onSnapshot, query, where, orderBy, limit, increment, arrayUnion, startAfter,
   serverTimestamp, runTransaction, Timestamp, deleteField, writeBatch, type Unsubscribe,
 } from "firebase/firestore";
-import { db, authReady, storage } from "./firebase";
+import { db, auth, authReady, storage } from "./firebase";
+import { onIdTokenChanged } from "firebase/auth";
 import { ref as _storageRef, uploadString as _uploadString, getDownloadURL as _getDownloadURL } from "firebase/storage";
 import { getOperationalNightStr, getCoverExpiryFor, effectiveExpiryMs } from "./utils-pos";
 import { STAFF_AUTH_ENABLED, serverRedeemTableWallet, serverReleaseUnusedAllocatedTable, serverSearchPrintedBills } from "./staff-auth";
+import { createRecentEventsFeed, type RecentEventsFeedStatus } from "./hod-events-recent";
 // 🆕 2026-05-26 v3.10 (Fix #1 Listener Scoping) — floor lookup for the scoped
 // reservations listener. getFloorFromTableId() returns null for off-map IDs;
 // the scoped subscriber MUST fail-open and keep those rows visible.
@@ -870,6 +872,30 @@ export interface HodEvent {
   startTime?: string;
 }
 
+export type { RecentEventsFeedStatus };
+
+// The Door/Captain/Bar event surfaces share only this bounded, date-scoped
+// feed.  Auth is observed here rather than making a new sign-in decision:
+// production must never issue an anonymous event read, and a token/user
+// transition must fence the old listener before the new one starts.
+const _eventAuthIdentity = () => {
+  const user = auth.currentUser;
+  if (!user) return null;
+  // The legacy dev build may intentionally use anonymous auth.  Production
+  // event reads, however, must wait for the existing staff session.
+  if (import.meta.env.PROD && user.isAnonymous) return null;
+  return user.uid;
+};
+const _recentEventsFeed = createRecentEventsFeed<HodEvent[]>({
+  getAuthIdentity: _eventAuthIdentity,
+  subscribeAuth: (listener) => onIdTokenChanged(auth, (user) => {
+    listener(user && !(import.meta.env.PROD && user.isAnonymous) ? user.uid : null);
+  }),
+  waitForAuth: () => authReady,
+  emptyValue: () => [],
+  isEmpty: (events) => events.length === 0,
+});
+
 export function subscribeToHodEvents(cb: (events: HodEvent[]) => void): () => void {
   // v3.94 shared listener — collapses N callers to 1 Firestore phone line.
   // UNFILTERED — returns entire events collection. KEPT for EventsAdmin only
@@ -902,28 +928,36 @@ export function subscribeToHodEvents(cb: (events: HodEvent[]) => void): () => vo
 // windows don't collide. Single-field index on `date` is auto-created by
 // Firestore (no composite index needed).
 //
-// 🛟 FAIL-OPEN: error callback pushes [] — caller treats as "no events", same
-// as the unfiltered variant. Calling code already tolerates empty events
-// arrays (renders cached/localStorage fallback).
+// 🛟 RESILIENT: the shared feed clears mounted subscribers on an error, stops
+// the failed listener, retries transient failures with a bounded backoff, and
+// reports a sanitized loading/live/error status.  Permission/auth failures
+// stop automatic retries until staff explicitly signs in again or taps retry.
 export function subscribeToHodEventsRecent(
   daysBack: number,
   cb: (events: HodEvent[]) => void,
+  onStatus?: (status: RecentEventsFeedStatus) => void,
 ): () => void {
   const cutoff = (() => {
     const d = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000);
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
   })();
-  return _shareSubscription<HodEvent[]>(
+  return _recentEventsFeed.subscribe(
     `events:recent:${cutoff}`,
-    (push) => onSnapshot(
+    (_key, push, fail) => onSnapshot(
       query(collection(db, EVENTS_COL), where("date", ">=", cutoff), orderBy("date")),
+      { includeMetadataChanges: true },
       (snap) => {
+        // A memory/offline cache snapshot is not a confirmed event schedule.
+        // Keep the feed loading until Firestore reports a server snapshot so
+        // cached [] cannot masquerade as a real empty night.
+        if (snap.metadata.fromCache) return;
         const list = snap.docs.map((d) => normalizeEvent({ id: d.id, ...d.data() }));
         push(list);
       },
-      () => push([]),
+      fail,
     ),
     cb,
+    onStatus,
   );
 }
 

@@ -10,6 +10,7 @@ import {
   updateReservationDetails,
   ensureZeroBalanceCoverForGuest,
   subscribeToHodEvents, subscribeToHodEventsRecent, type HodEvent,
+  type RecentEventsFeedStatus,
   getCoverForBooking, getCoverByRef, activateCoverForBooking, editCoverAmount, voidActivatedCover,
   ensureCoverForAggregatorArrival, createAggregatorTableBooking,
   createWalkInTicketBooking, createWalkInGuestlistEntry, createWalkInTableReservation,
@@ -8365,6 +8366,12 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
   const [events, setEvents] = useState<HodEvent[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string>("all");
   const [allPickerOpen, setAllPickerOpen] = useState(false);
+  const [eventFeedStatus, setEventFeedStatus] = useState<RecentEventsFeedStatus>({
+    state: "loading",
+    message: "Loading events…",
+    retry: () => {},
+  });
+  const eventRetryRef = useRef<(() => void) | null>(null);
   // 🆕 2026-06-18 v3.317 (Khushi) — eventId → event date map so the EVENT DATE
   // row in the guestlist/scan modals can resolve a guest's own event date even
   // when ALL is selected (eventDate prop empty). Read-only; events is small.
@@ -8394,7 +8401,14 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
   useEffect(() => {
     // v3.96 — scoped to last 7 days + future (was unfiltered). Renders the
     // tonight + upcoming chips below; never needs historical events.
-    const unsub = subscribeToHodEventsRecent(7, (all) => setEvents(all));
+    const unsub = subscribeToHodEventsRecent(
+      7,
+      (all) => setEvents(all),
+      (status) => {
+        eventRetryRef.current = status.retry;
+        setEventFeedStatus(status);
+      },
+    );
     return unsub;
   }, []);
 
@@ -8403,26 +8417,70 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
   const tonight = events.filter((e) => (e.date || "") === today);
   const upcoming = events.filter((e) => (e.date || "") > today).slice(0, Math.max(0, 5 - tonight.length));
   const eventChips = [...tonight, ...upcoming];
+  const eventIdentitySignature = events.map((event) => `${event.id}:${event.date || ""}`).join("|");
   // 🆕 2026-06-02 v3.171 — the selected event's DATE drives the per-event view
   // scope (passed to every tab + used by the counters). Empty for "all".
   const selectedEventDate = selectedEventId === "all"
     ? ""
     : (events.find((e) => e.id === selectedEventId)?.date || "");
 
-  // Auto-select tonight's event if exactly one — only on first load, not on
-  // every Firestore refresh, so user can explicitly click ALL to see the picker.
-  const hasAutoSelected = useRef(false);
+  // Auto-select tonight's event if exactly one, while preserving any manual
+  // ALL/event choice across refreshes.  The key includes id + date so a
+  // replacement/rescheduled event is not hidden by an unchanged array length.
+  const lastAutoEventKey = useRef("");
+  const manualEventSelection = useRef(false);
   useEffect(() => {
-    if (!hasAutoSelected.current && selectedEventId === "all" && tonight.length === 1) {
+    if (eventFeedStatus.state !== "live") {
+      lastAutoEventKey.current = "";
+      if (selectedEventId !== "all" && !events.some((event) => event.id === selectedEventId)) {
+        setSelectedEventId("all");
+        setAllPickerOpen(false);
+      }
+      return;
+    }
+    const tonightKey = tonight.length === 1 ? `${tonight[0].id}:${tonight[0].date || ""}` : "";
+    if (!manualEventSelection.current && selectedEventId === "all" && tonight.length === 1 && lastAutoEventKey.current !== tonightKey) {
       setSelectedEventId(tonight[0].id);
-      hasAutoSelected.current = true;
+      lastAutoEventKey.current = tonightKey;
     }
     // If selected event no longer in chip list (e.g. data refreshed), reset to all
-    if (selectedEventId !== "all" && eventChips.length && !eventChips.find((e) => e.id === selectedEventId)) {
+    if (selectedEventId !== "all" && !eventChips.find((e) => e.id === selectedEventId)) {
       setSelectedEventId("all");
+      setAllPickerOpen(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events.length]);
+  }, [eventFeedStatus.state, eventIdentitySignature, selectedEventId, today]);
+
+  const eventFeedReady = eventFeedStatus.state === "live";
+  const eventActionsAvailable = eventFeedReady && eventChips.length > 0;
+  const selectedEventReady =
+    eventFeedReady &&
+    selectedEventId !== "all" &&
+    !!selectedEventDate &&
+    !!events.find((event) => event.id === selectedEventId && event.date === selectedEventDate);
+  // A transient event-query failure/token refresh must not unmount an already
+  // open scan/activation/payment flow.  Only a confirmed auth-required state
+  // is allowed to clear those operations.
+  const keepOpenOperations = !(
+    (eventFeedStatus.state === "error" && eventFeedStatus.authRequired) ||
+    (eventFeedStatus.state === "loading" && eventFeedStatus.authTransition)
+  );
+  useEffect(() => {
+    // Lookup results are not an in-flight payment/activation operation. Do not
+    // let an old interactive booking panel reappear after the event feed has
+    // been refreshed.
+    if (!eventFeedReady) setLookupResult(null);
+  }, [eventFeedReady]);
+  useEffect(() => {
+    if (keepOpenOperations) return;
+    setScanning(false);
+    setScanDetail(null);
+    setWalkInOpen(false);
+    setTableBookingOpen(false);
+    setCoverTableCtx(null);
+    setCoverFor(null);
+    setQrModal(null);
+    setLookupResult(null);
+  }, [keepOpenOperations]);
 
   // 2026-05-12 (Khushi spec) — QR scans now open the full BookingDetailModal
   // (Check-In · Activate Cover · WhatsApp · Show QR · Call) instead of the
@@ -8664,8 +8722,49 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
             {capacityInfo.near ? "⚠ NEAR CAPACITY — " : "👥 CAPACITY — "}{capacityInfo.heads} / {capacityInfo.cap} CHECKED IN ({capacityInfo.pct}%)
           </div>
         )}
+        {!eventFeedReady && (
+          <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: "14px 16px", marginBottom: 12, textAlign: "center" }}>
+            <div style={{ fontSize: 14, fontWeight: 900, textTransform: "uppercase", letterSpacing: .5 }}>
+              {eventFeedStatus.state === "error" ? "EVENTS UNAVAILABLE" : "LOADING EVENTS…"}
+            </div>
+            <div style={{ fontSize: 12, color: "#6B6B6B", marginTop: 6, lineHeight: 1.45 }}>
+              {eventFeedStatus.state === "error"
+                ? eventFeedStatus.message
+                : (eventFeedStatus.message || "Checking the current event schedule…")}
+            </div>
+            {(eventFeedStatus.state === "error" || eventFeedStatus.state === "loading") && (
+              <div style={{ display: "flex", justifyContent: "center", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+                <button
+                  onClick={() => eventRetryRef.current?.()}
+                  style={{ padding: "9px 14px", borderRadius: 6, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, cursor: "pointer" }}>
+                  RETRY EVENTS
+                </button>
+                {eventFeedStatus.state === "error" && eventFeedStatus.authRequired && (
+                  <button
+                    onClick={onLogout}
+                    style={{ padding: "9px 14px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, cursor: "pointer" }}>
+                    SIGN IN AGAIN
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {eventFeedReady && eventChips.length === 0 && (
+          <div style={{ background: "#fff", border: "2px dashed #000", borderRadius: 8, padding: "14px 16px", marginBottom: 12, textAlign: "center" }}>
+            <div style={{ fontSize: 14, fontWeight: 900, textTransform: "uppercase", letterSpacing: .5 }}>NO EVENTS AVAILABLE</div>
+            <div style={{ fontSize: 12, color: "#6B6B6B", marginTop: 6, lineHeight: 1.45 }}>
+              There are no events in the current door schedule window.
+            </div>
+            <button
+              onClick={() => eventRetryRef.current?.()}
+              style={{ marginTop: 10, padding: "9px 14px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, cursor: "pointer" }}>
+              REFRESH EVENTS
+            </button>
+          </div>
+        )}
         {/* Search bar */}
-        <div style={{ position: "relative", marginBottom: 10 }}>
+        {selectedEventReady && <div style={{ position: "relative", marginBottom: 10 }}>
           <input
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
@@ -8678,26 +8777,31 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
               ✕ Clear
             </button>
           )}
-        </div>
+        </div>}
 
         {/* Action row: Scan + New Walk-in + (below) New Table Booking */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
-          <button onClick={() => setScanning(true)}
-            style={{ padding: 14, borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, textTransform: "uppercase", letterSpacing: "0.5px", cursor: "pointer" }}>
-            Scan QR
-          </button>
-          <button onClick={() => setWalkInOpen(true)}
-            style={{ padding: 14, borderRadius: 8, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, textTransform: "uppercase", letterSpacing: "0.5px", cursor: "pointer" }}>
-            New Walk-in
-          </button>
-        </div>
-        {/* 🔴 2026-05-19 (Khushi LIVE-NIGHT) — NEW TABLE BOOKING button, full
-            width, sits directly under NEW WALK IN per door staff request. */}
-        <button onClick={() => setTableBookingOpen(true)}
-          style={{ width: "100%", padding: 14, borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, textTransform: "uppercase", letterSpacing: "0.5px", cursor: "pointer", marginBottom: 14 }}>
-          🍽 New Table Booking
-        </button>
+        {eventActionsAvailable && (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+              <button onClick={() => setScanning(true)}
+                style={{ padding: 14, borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, textTransform: "uppercase", letterSpacing: "0.5px", cursor: "pointer" }}>
+                Scan QR
+              </button>
+              <button onClick={() => setWalkInOpen(true)}
+                style={{ padding: 14, borderRadius: 8, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, textTransform: "uppercase", letterSpacing: "0.5px", cursor: "pointer" }}>
+                New Walk-in
+              </button>
+            </div>
+            {/* 🔴 2026-05-19 (Khushi LIVE-NIGHT) — NEW TABLE BOOKING button, full
+                width, sits directly under NEW WALK IN per door staff request. */}
+            <button onClick={() => setTableBookingOpen(true)}
+              style={{ width: "100%", padding: 14, borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, textTransform: "uppercase", letterSpacing: "0.5px", cursor: "pointer", marginBottom: 14 }}>
+              🍽 New Table Booking
+            </button>
+          </>
+        )}
 
+        {selectedEventReady && <>
         {lookupResult && (
           <LookupResult booking={lookupResult} agentName={agentName} onDone={() => setLookupResult(null)} eventDate={selectedEventDate} eventDateById={eventDateById} />
         )}
@@ -8946,6 +9050,7 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
             </div>
           );
         })()}
+        </>}
 
         {/* Event selector chips
             🆕 v3.25 — label 10→12, chips 11→13, padding 7→9. Horizontal scroll
@@ -8955,6 +9060,9 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
             <div style={{ fontSize: 12, fontWeight: 900, color: "#000", letterSpacing: "1.2px", textTransform: "uppercase", marginBottom: 8, fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" }}>EVENT</div>
             <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, scrollbarWidth: "none" }}>
               <button onClick={() => {
+                  // A deliberate ALL/event tap is a manual choice. Keep the
+                  // auto-select effect from overriding it on a refresh.
+                  manualEventSelection.current = true;
                   if (selectedEventId !== "all") { setSelectedEventId("all"); setAllPickerOpen(false); }
                   else { setAllPickerOpen(p => !p); }
                 }}
@@ -8973,7 +9081,7 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
                 const dateLabel = isTonight ? "Tonight" : (d ? d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }) : "");
                 const title = (ev.title || "Event").length > 18 ? (ev.title || "").slice(0, 18) + "…" : (ev.title || "Event");
                 return (
-                  <button key={ev.id} onClick={() => { setSelectedEventId(ev.id); setAllPickerOpen(false); }}
+                  <button key={ev.id} onClick={() => { manualEventSelection.current = true; setSelectedEventId(ev.id); setAllPickerOpen(false); }}
                     style={{ flexShrink: 0, padding: "9px 14px", borderRadius: 6, fontSize: 13, fontWeight: 900, cursor: "pointer", whiteSpace: "nowrap",
                       textTransform: "uppercase", letterSpacing: "0.5px", fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif",
                       background: on ? "#FF90E8" : "#fff",
@@ -9001,7 +9109,7 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
               const dateLabel = isTonight ? "TONIGHT" : (d ? d.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }).toUpperCase() : "");
               return (
                 <button key={ev.id}
-                  onClick={() => { setSelectedEventId(ev.id); setAllPickerOpen(false); }}
+                  onClick={() => { manualEventSelection.current = true; setSelectedEventId(ev.id); setAllPickerOpen(false); }}
                   style={{ textAlign: "left", padding: "14px 16px", borderRadius: 8, background: "#fff",
                     border: "2px solid #000", color: "#000", cursor: "pointer",
                     display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -9016,6 +9124,20 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {eventFeedReady && events.length > 0 && selectedEventId === "all" && !allPickerOpen && (
+          <div style={{ background: "#fff", border: "2px dashed #000", borderRadius: 8, padding: "16px", marginBottom: 14, textAlign: "center" }}>
+            <div style={{ fontSize: 14, fontWeight: 900, textTransform: "uppercase", letterSpacing: .5 }}>CHOOSE AN EVENT TO CONTINUE</div>
+            <div style={{ fontSize: 12, color: "#6B6B6B", marginTop: 6, lineHeight: 1.45 }}>
+              Select an event above to load its door bookings and enable scans and new entries.
+            </div>
+            <button
+              onClick={() => setAllPickerOpen(true)}
+              style={{ marginTop: 10, padding: "9px 14px", borderRadius: 6, background: "#FF90E8", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, cursor: "pointer" }}>
+              CHOOSE EVENT
+            </button>
           </div>
         )}
 
@@ -9073,10 +9195,10 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
 
       {/* 🔴 2026-05-20 (Khushi LIVE-NIGHT) — auto-match popup mounted at
           dashboard level so it fires regardless of which tab is active. */}
-      <WaitlistAutoMatch date={CALENDAR_TODAY_STR()} />
+      {eventActionsAvailable && <WaitlistAutoMatch date={CALENDAR_TODAY_STR()} />}
 
-      {scanning && <QrScanner onResult={handleQrResult} onClose={() => setScanning(false)} brutalist />}
-      {scanDetail && (
+      {keepOpenOperations && scanning && <QrScanner onResult={handleQrResult} onClose={() => setScanning(false)} brutalist />}
+      {keepOpenOperations && scanDetail && (
         <BookingDetailModal
           booking={scanDetail}
           agentName={agentName}
@@ -9088,15 +9210,15 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
           eventDateById={eventDateById}
         />
       )}
-      {walkInOpen && <NewWalkInModal agentName={agentName} onClose={() => setWalkInOpen(false)} onActivateCover={(b) => setCoverFor(b)} />}
-      {tableBookingOpen && <NewTableBookingModal
+      {keepOpenOperations && walkInOpen && <NewWalkInModal agentName={agentName} onClose={() => setWalkInOpen(false)} onActivateCover={(b) => setCoverFor(b)} />}
+      {keepOpenOperations && tableBookingOpen && <NewTableBookingModal
         agentName={agentName}
         onClose={() => setTableBookingOpen(false)}
         onActivateCoverTable={(ctx) => setCoverTableCtx(ctx)}
         events={events}
         selectedEventId={selectedEventId}
       />}
-      {coverTableCtx && <UnifiedWalkInModal
+      {keepOpenOperations && coverTableCtx && <UnifiedWalkInModal
         agentName={agentName}
         onClose={() => setCoverTableCtx(null)}
         onAggregator={() => { /* not used in cover+table flow */ }}
@@ -9111,8 +9233,8 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
           amenitiesLabel: coverTableCtx.tableInfo.amenitiesLabel,
         }}
       />}
-      {coverFor && <CoverActivationModal booking={coverFor} agentName={agentName} onClose={() => setCoverFor(null)} />}
-      {qrModal && (
+      {keepOpenOperations && coverFor && <CoverActivationModal booking={coverFor} agentName={agentName} onClose={() => setCoverFor(null)} />}
+      {keepOpenOperations && qrModal && (
         <WalletQrModal
           bookingRef={qrModal.bookingRef} walletUrl={qrModal.walletUrl}
           customerName={qrModal.customerName} reason={qrModal.reason}

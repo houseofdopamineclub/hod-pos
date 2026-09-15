@@ -863,12 +863,9 @@ function releaseOrdinarySettlement(reservation, selectedBill) {
     );
   }
   const rounds = Array.isArray(reservation.tabRounds) ? reservation.tabRounds : [];
-  if (rounds.some((round) => String(round && round.status || "").toLowerCase() === "preparing")) {
-    throw Object.assign(
-      new Error("This table has a newly ordered round. Serve/settle the final round before Release."),
-      { status: 409, reason: "new_round" },
-    );
-  }
+  // Preparing/served is fulfillment status, not financial proof. The exact
+  // invoice remains authoritative: its chronology, item fingerprint,
+  // billStale guard, amount, tender, and wallet-ledger checks still gate Release.
   const currentItems = releaseRoundItems(rounds);
   if (currentItems.length === 0
       || releaseItemFingerprint(currentItems) !== releaseItemFingerprint(selectedBill.data.items)) {

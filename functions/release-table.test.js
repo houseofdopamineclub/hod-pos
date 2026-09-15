@@ -276,7 +276,18 @@ async function testTenderMatrix() {
     ] }],
   ];
   for (const [mode, tenders, extra] of cases) {
-    const db = seedSettled(mode, tenders, extra);
+    const db = seedSettled(mode, tenders, {
+      ...extra,
+      // A confirmed final invoice settles fulfillment even when POS has not
+      // yet advanced the round's display status beyond preparing.
+      tabRounds: [{
+        roundNum: 1,
+        status: "preparing",
+        placedAt: "2026-09-10T19:00:00.000Z",
+        items: [{ n: "Cola", p: 100, qty: 1 }],
+        roundTotal: 110,
+      }],
+    });
     const res = await invoke(db, { reservationDocId: "RESV1" });
     assert.equal(res.statusCode, 200, `${mode}: ${JSON.stringify(res.body)}`);
     assert.equal(db.collections.get("tableHistory").get("RESV1").amountPaid, 110);
@@ -314,12 +325,41 @@ async function testWalletTenderMatrix() {
     walletPaidAmount: 50,
     walletRedemptions: [{ walletRef: "W1", amount: 50, redeemedAt: "2026-09-10T19:45:00.000Z" }],
     paymentSplits: [{ method: "cash", amount: 20 }, { method: "upi", amount: 40 }],
+    tabRounds: [{
+      roundNum: 1,
+      status: "preparing",
+      placedAt: "2026-09-10T19:00:00.000Z",
+      items: [{ n: "Cola", p: 100, qty: 1 }],
+      roundTotal: 110,
+    }],
   });
   const res = await invoke(db, { reservationDocId: "RESV1" });
   assert.equal(res.statusCode, 200, JSON.stringify(res.body));
   const archive = db.collections.get("tableHistory").get("RESV1");
   assert.deepEqual(archive.paymentSplits, [{ method: "cash", amount: 20 }, { method: "upi", amount: 40 }]);
   assert.equal(archive.walletPaidAmount, 50);
+}
+
+async function testAttributionArchiveAndEvidence() {
+  const db = seedSettled("cash", [{ method: "CASH", amount: 110 }], {
+    captainName: "Original Captain",
+    settledBy: "Original Captain",
+  });
+  const res = await invoke(db, { reservationDocId: "RESV1" });
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  const archive = db.collections.get("tableHistory").get("RESV1");
+  const evidence = db.collections.get("posSettlementEvidence").get(archive.settlementEvidenceId);
+  assert.equal(archive.captainName, "Original Captain");
+  assert.equal(archive.originalCaptainName, "Original Captain");
+  assert.equal(archive.releasedBy, "Releaser Captain");
+  assert.equal(archive.releasedByStaffId, CALLER.staffId);
+  assert(evidence, "settlement evidence must be archived");
+  assert.equal(evidence.captainName, "Original Captain");
+  assert.equal(evidence.settledBy, "Original Captain");
+  assert.equal(evidence.releasedBy, "Releaser Captain");
+  assert.equal(evidence.releasedByStaffId, CALLER.staffId);
+  assert.equal(evidence.sourceTableReservationPath, "tableReservations/RESV1");
+  assert.equal(evidence.finalBillPath, "posKOTs/BILL1");
 }
 
 async function testSafetyBlocks() {
@@ -332,14 +372,51 @@ async function testSafetyBlocks() {
   assert.equal(res.statusCode, 409);
   assert.equal(unsettled.collections.get("tableReservations").has("RESV1"), true);
 
-  const newRound = seedSettled("cash", [{ method: "CASH", amount: 110 }], {
-    tabRounds: [{
-      roundNum: 1, status: "preparing", items: [{ n: "Cola", p: 100, qty: 1 }], roundTotal: 110,
-    }],
+  const preparingAdditionalItems = seedSettled("cash", [{ method: "CASH", amount: 110 }], {
+    tabRounds: [
+      reservation().tabRounds[0],
+      {
+        roundNum: 2,
+        status: "preparing",
+        items: [{ n: "New order", p: 20, qty: 1 }],
+        roundTotal: 20,
+      },
+    ],
   });
-  res = await invoke(newRound, { reservationDocId: "RESV1" });
+  res = await invoke(preparingAdditionalItems, { reservationDocId: "RESV1" });
   assert.equal(res.statusCode, 409);
-  assert.equal(res.body.reason, "new_round");
+  assert.equal(res.body.reason, "order_changed");
+
+  const preparingStaleBill = seedSettled("cash", [{ method: "CASH", amount: 110 }], {
+    billStale: true,
+    tabRounds: [
+      reservation().tabRounds[0],
+      {
+        roundNum: 2,
+        status: "preparing",
+        items: [{ n: "New order", p: 20, qty: 1 }],
+        roundTotal: 20,
+      },
+    ],
+  });
+  res = await invoke(preparingStaleBill, { reservationDocId: "RESV1" });
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.reason, "bill_stale");
+
+  const servedAdditionalItems = seedSettled("cash", [{ method: "CASH", amount: 110 }], {
+    tabRounds: [
+      reservation().tabRounds[0],
+      {
+        roundNum: 2,
+        status: "served",
+        items: [{ n: "New order", p: 20, qty: 1 }],
+        roundTotal: 20,
+      },
+    ],
+  });
+  res = await invoke(servedAdditionalItems, { reservationDocId: "RESV1" });
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.reason, "order_changed");
 
   const incomplete = makeDb({
     posStaff: { [CALLER.staffId]: { canSettle: true, authVersion: 4 } },
@@ -523,6 +600,7 @@ async function main() {
   await testTenderMatrix();
   await testUnsupportedServerTendersAreRejected();
   await testWalletTenderMatrix();
+  await testAttributionArchiveAndEvidence();
   await testSafetyBlocks();
   await testBillQuerySaturationFailsClosed();
   await testMarkerValidationAndCollision();
