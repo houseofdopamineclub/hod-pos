@@ -41,6 +41,7 @@ import ReviewsPage from "./ReviewsPage";
 import DoorCoversPage from "./DoorCoversPage";
 import BillReprintTab from "./BillReprintTab";
 import OwnerSalesLinkCard from "@/components/OwnerSalesLinkCard";
+import OwnerDailyWhatsAppCard from "@/components/OwnerDailyWhatsAppCard";
 import KitchenPreparationReport from "./KitchenPreparationReport";
 
 // ROTATING Manager PIN (owner-settable in Boss → Staff —
@@ -891,7 +892,12 @@ export default function AdminPage() {
         {tab === "kitchen-report" && <KitchenPreparationReport />}
         {tab === "sales"        && (
           <>
-            {hasRole("admin") && (STAFF_AUTH_ENABLED ? <OwnerSalesLinkCard /> : (
+            {hasRole("admin") && (STAFF_AUTH_ENABLED ? (
+              <>
+                <OwnerSalesLinkCard />
+                <OwnerDailyWhatsAppCard />
+              </>
+            ) : (
               <section
                 data-testid="status-owner-sales-link-unavailable"
                 style={{ background: "#FFF4D6", border: "2px solid #000", borderRadius: 14, padding: 16, marginBottom: 18, boxShadow: "3px 3px 0 #000", fontWeight: 800, fontSize: 12.5 }}
