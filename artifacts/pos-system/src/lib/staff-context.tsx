@@ -12,6 +12,8 @@ import {
   type ServerLoginResult,
 } from "./staff-auth";
 import { auth, authReady, resetToAnonymous } from "./firebase";
+import { onAuthStateChanged } from "firebase/auth";
+import { clearAllInboxPerformanceCaches } from "./inbox-performance-cache";
 
 // 🆕 2026-05-25 (Khushi) — Per-staff login v2:
 //   • 10-hour absolute session (was 9hr) — auto-logout 10h after first login.
@@ -153,13 +155,35 @@ export function StaffProvider({ children }: { children: ReactNode }) {
   const [firestoreStaff, setFirestoreStaff] = useState<StaffMember[]>([]);
   const [firestoreFailed, setFirestoreFailed] = useState(false);
   const [isIdleLocked, setIsIdleLocked] = useState(false);
+  const [, setFirebaseSessionUid] = useState<string | null>(auth.currentUser?.uid || null);
   const fallbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const firebaseSessionUidRef = useRef<string | null>(auth.currentUser?.uid || null);
   // 🆕 v3.227 — latest staff in a ref so logout()/idle timers can read WHO is
   // logged in without re-creating their identity on every staff change.
   const currentStaffRef = useRef<StaffMember | null>(null);
   const logoutRef = useRef<() => void>(() => {});
   useEffect(() => { currentStaffRef.current = currentStaff; }, [currentStaff]);
+
+  // Inbox data is private to a Firebase staff session, not merely to the
+  // roster's staff id. Observe the session at provider scope so logout still
+  // clears inbox caches after MessagingMode has unmounted.
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      const nextUid = user?.uid || null;
+      if (
+        firebaseSessionUidRef.current !== null &&
+        firebaseSessionUidRef.current !== nextUid
+      ) {
+        clearAllInboxPerformanceCaches();
+      }
+      firebaseSessionUidRef.current = nextUid;
+      // Keep consumers subscribed to the provider's context in sync with a
+      // Firebase UID transition even when the roster staff id is unchanged.
+      setFirebaseSessionUid(nextUid);
+    });
+    return unsubscribe;
+  }, []);
   const auditAuth = useCallback((action: string, s: StaffMember | null, extra?: Record<string, unknown>) => {
     if (!s) return;
     logAudit({ action, staffId: s.id || "", staffName: s.name, staffRole: s.role, details: { ...(extra || {}) } }).catch(() => {});
@@ -321,8 +345,9 @@ export function StaffProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!sessionExpiresAt) return;
     const ms = sessionExpiresAt - Date.now();
-    if (ms <= 0) { setCurrentStaff(null); setSessionExpiresAt(null); setActiveModeState(null); clearSession(); return; }
+    if (ms <= 0) { clearAllInboxPerformanceCaches(); setCurrentStaff(null); setSessionExpiresAt(null); setActiveModeState(null); clearSession(); return; }
     const t = setTimeout(() => {
+      clearAllInboxPerformanceCaches();
       setCurrentStaff(null);
       setSessionExpiresAt(null);
       setActiveModeState(null);
@@ -426,6 +451,7 @@ export function StaffProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     auditAuth("logout", currentStaffRef.current);
+    clearAllInboxPerformanceCaches();
     setCurrentStaff(null);
     setSessionExpiresAt(null);
     setActiveModeState(null);

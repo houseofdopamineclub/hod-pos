@@ -1,7 +1,12 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { type HodBusinessEnquiry, type HodBusinessEnquiryCursor, type HodBusinessEnquiryStatus } from "@/lib/firestore-hod";
 import { serverFetchBusinessEnquiriesPage, serverUpdateBusinessEnquiryStatus, serverUpdateBusinessEnquiryNotes } from "@/lib/staff-auth";
 import { useStaff } from "@/lib/staff-context";
+import { auth } from "@/lib/firebase";
+import {
+  IdentityScopedMemoryCache,
+  registerInboxPerformanceLifecycle,
+} from "@/lib/inbox-performance-cache";
 
 const SHADOW = "3px 3px 0px #000";
 const BOX: React.CSSProperties = { border: "2px solid #000", background: "#fff" };
@@ -16,13 +21,40 @@ const STATUS_COLORS: Record<string, string> = {
   incomplete: "#DDDDDD",
 };
 
+const DM_PAGE_SIZE = 40;
+const DM_FIRST_PAGE_KEY = "enquiries:first";
+
+type EnquiryPage = {
+  data: HodBusinessEnquiry[];
+  nextCursor: HodBusinessEnquiryCursor | null;
+};
+
+const enquiryCache = new IdentityScopedMemoryCache<EnquiryPage>({
+  maxEntries: 64,
+  maxAgeMs: 30_000,
+  staleWhileRevalidateMs: 120_000,
+});
+
+function enquiryCursorKey(cursor: HodBusinessEnquiryCursor | null): string {
+  return cursor ? `cursor:${cursor.createdAtMs}:${cursor.id}` : DM_FIRST_PAGE_KEY;
+}
+
+function clearEnquiryCache(): void {
+  enquiryCache.clearAll();
+}
+
 export default function DmEnquiriesPage() {
   const { currentStaff } = useStaff();
+  const staffId = currentStaff?.id || null;
+  const firebaseUid = auth.currentUser?.uid || null;
+  const sessionIdentity = staffId ? `${staffId}:${firebaseUid || "firebase-pending"}` : null;
   const [allRows, setAllRows] = useState<HodBusinessEnquiry[]>([]);
   const [cursor, setCursor] = useState<HodBusinessEnquiryCursor | null>(null);
   const [loading, setLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [updating, setUpdating] = useState(false);
 
   const [category, setCategory] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -31,31 +63,144 @@ export default function DmEnquiriesPage() {
 
   const [notesDraft, setNotesDraft] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
+  const identityRef = useRef<string | null>(sessionIdentity);
+  const identityEffectRef = useRef<string | null>(sessionIdentity);
+  const authGenerationRef = useRef(0);
+  const requestGenerationRef = useRef(0);
+  const allRowsRef = useRef<HodBusinessEnquiry[]>([]);
 
-  const loadPage = async (reset = false) => {
+  const rowMutationRef = useRef<Set<string>>(new Set());
+
+  if (identityRef.current !== sessionIdentity) {
+    identityRef.current = sessionIdentity;
+    authGenerationRef.current += 1;
+  }
+
+  useEffect(() => registerInboxPerformanceLifecycle(() => {
+    authGenerationRef.current += 1;
+    requestGenerationRef.current += 1;
+    rowMutationRef.current.clear();
+    replaceRows([]);
+    setCursor(null);
+    setHasMore(false);
+    setExpandedId(null);
+    setNotesDraft("");
+  }), []);
+
+  const replaceRows = (rows: HodBusinessEnquiry[]) => {
+    allRowsRef.current = rows;
+    setAllRows(rows);
+  };
+
+  const mergeRows = (existing: HodBusinessEnquiry[], incoming: HodBusinessEnquiry[]) => {
+    const merged = [...existing];
+    for (const row of incoming) {
+      const index = merged.findIndex(item => item.id === row.id);
+      if (index >= 0) merged[index] = row;
+      else merged.push(row);
+    }
+    return merged;
+  };
+
+  const loadPage = async (
+    reset = false,
+    options: { useCache?: boolean; retainRows?: boolean } = {},
+  ) => {
+    const identity = sessionIdentity;
+    if (!identity) return;
+    const authGeneration = authGenerationRef.current;
+    const requestGeneration = ++requestGenerationRef.current;
+    const filtered = category !== "all" || statusFilter !== "all" || !!search.trim();
+    const isCurrent = () =>
+      identityRef.current === identity &&
+      authGenerationRef.current === authGeneration &&
+      requestGenerationRef.current === requestGeneration;
+
     setLoading(true);
+    setSearching(filtered);
+    setUpdating(!!options.retainRows);
     setLoadError("");
+    if (reset && !options.retainRows) {
+      replaceRows([]);
+      setCursor(null);
+      setHasMore(false);
+    }
+
+    let nextCursor: HodBusinessEnquiryCursor | null = reset ? null : cursor;
+    let rows = reset ? (options.retainRows ? allRowsRef.current : []) : allRowsRef.current;
+
+    if (reset && options.useCache !== false) {
+      const cached = enquiryCache.read(identity, DM_FIRST_PAGE_KEY);
+      if (cached && isCurrent()) {
+        rows = cached.value.data;
+        replaceRows(rows);
+        nextCursor = cached.value.nextCursor;
+        setCursor(nextCursor);
+        setHasMore(!!nextCursor);
+      }
+    }
+
     try {
-      const res = await serverFetchBusinessEnquiriesPage(reset ? null : cursor, 200);
-      setAllRows(prev => (reset ? res.data : [...prev, ...res.data]));
-      setCursor(res.nextCursor);
-      setHasMore(!!res.nextCursor);
+      if (!isCurrent()) return;
+      // A cached first page is display data only; always revalidate it from
+      // the beginning instead of accidentally starting at its old cursor.
+      const pageCursor = reset ? null : nextCursor;
+      const res = await serverFetchBusinessEnquiriesPage(pageCursor, DM_PAGE_SIZE);
+      if (!isCurrent()) return;
+      enquiryCache.write(identity, enquiryCursorKey(pageCursor), {
+        data: [...res.data],
+        nextCursor: res.nextCursor,
+      });
+      rows = reset ? [...res.data] : mergeRows(rows, res.data);
+      replaceRows(rows);
+      nextCursor = res.nextCursor;
+      setCursor(nextCursor);
+      setHasMore(!!nextCursor);
     } catch (err) {
+      if (!isCurrent()) return;
       console.error(err);
       setLoadError("Could not load DM enquiries. Check the connection and try again.");
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        setLoading(false);
+        setSearching(false);
+        setUpdating(false);
+      }
     }
   };
 
   useEffect(() => {
-    let dead = false;
-    if (!dead) loadPage(true);
-    return () => { dead = true; };
-  }, []);
+    const identityChanged = identityEffectRef.current !== sessionIdentity;
+    identityEffectRef.current = sessionIdentity;
+    if (!sessionIdentity) {
+      requestGenerationRef.current += 1;
+      clearEnquiryCache();
+      replaceRows([]);
+      setCursor(null);
+      setHasMore(false);
+      setExpandedId(null);
+      setNotesDraft("");
+      return;
+    }
+    if (identityChanged) {
+      requestGenerationRef.current += 1;
+      clearEnquiryCache();
+      replaceRows([]);
+      setCursor(null);
+      setHasMore(false);
+      setExpandedId(null);
+      setNotesDraft("");
+    }
+  }, [sessionIdentity]);
+
+  useEffect(() => {
+    if (!sessionIdentity) return;
+    void loadPage(true);
+  }, [sessionIdentity]);
 
   const shown = useMemo(() => {
-    return allRows.filter(r => {
+    const visibleRows = sessionIdentity && identityEffectRef.current === sessionIdentity ? allRows : [];
+    return visibleRows.filter(r => {
       if (category !== "all" && r.category !== category) return false;
       if (statusFilter !== "all" && (r.status || "new") !== statusFilter) return false;
       if (search) {
@@ -67,28 +212,57 @@ export default function DmEnquiriesPage() {
       }
       return true;
     });
-  }, [allRows, category, statusFilter, search]);
+  }, [allRows, category, statusFilter, search, sessionIdentity]);
 
   const handleStatusChange = async (id: string, newStatus: HodBusinessEnquiryStatus) => {
     if (!currentStaff) return;
+    if (rowMutationRef.current.has(id)) return;
+    rowMutationRef.current.add(id);
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    setUpdating(true);
     try {
       await serverUpdateBusinessEnquiryStatus(id, newStatus);
-      setAllRows(prev => prev.map(r => r.id === id ? { ...r, status: newStatus as any } : r));
+      if (identityRef.current !== identity || authGenerationRef.current !== authGeneration) return;
+      replaceRows(allRowsRef.current.map(r => r.id === id ? { ...r, status: newStatus as any } : r));
+      enquiryCache.update(identity, page => ({
+        ...page,
+        data: page.data.map(r => r.id === id ? { ...r, status: newStatus as any } : r),
+      }));
+      enquiryCache.markStale(identity, DM_FIRST_PAGE_KEY);
     } catch (e) {
       alert("Failed to update status.");
+      if (identityRef.current === identity && authGenerationRef.current === authGeneration) setUpdating(false);
+    } finally {
+      rowMutationRef.current.delete(id);
+      if (identityRef.current === identity && authGenerationRef.current === authGeneration) setUpdating(false);
     }
   };
 
   const handleSaveNotes = async (id: string) => {
     if (!currentStaff) return;
+    if (rowMutationRef.current.has(id)) return;
+    rowMutationRef.current.add(id);
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    const notesToSave = notesDraft;
     setSavingNotes(true);
     try {
-      await serverUpdateBusinessEnquiryNotes(id, notesDraft);
-      setAllRows(prev => prev.map(r => r.id === id ? { ...r, staffNotes: notesDraft } : r));
+      await serverUpdateBusinessEnquiryNotes(id, notesToSave);
+      if (identityRef.current !== identity || authGenerationRef.current !== authGeneration) return;
+      replaceRows(allRowsRef.current.map(r => r.id === id ? { ...r, staffNotes: notesToSave } : r));
+      enquiryCache.update(identity, page => ({
+        ...page,
+        data: page.data.map(r => r.id === id ? { ...r, staffNotes: notesToSave } : r),
+      }));
+      enquiryCache.markStale(identity, DM_FIRST_PAGE_KEY);
+      // Keep notesDraft untouched: the operator may still be typing in the
+      // expanded lead and this mutation does not justify reloading page one.
     } catch (e) {
       alert("Failed to save notes.");
     } finally {
-      setSavingNotes(false);
+      rowMutationRef.current.delete(id);
+      if (identityRef.current === identity && authGenerationRef.current === authGeneration) setSavingNotes(false);
     }
   };
 
@@ -182,6 +356,24 @@ export default function DmEnquiriesPage() {
           <button type="button" onClick={() => loadPage(true)} className="px-3 py-1 text-xs font-black uppercase" style={{ ...BOX, boxShadow: "2px 2px 0px #000" }}>
             Retry
           </button>
+        </div>
+      )}
+
+      {(loading || updating || searching) && (
+        <div
+          className="mb-3 p-2 text-xs font-black uppercase bg-[#FFF9C4] border-2 border-black"
+          data-testid={searching ? "status-dm-searching" : updating ? "status-dm-updating" : "status-dm-loading"}
+        >
+          {searching
+            ? "Filtering loaded enquiries…"
+            : updating
+              ? "Updating enquiries…"
+              : "Loading enquiries…"}
+        </div>
+      )}
+      {(category !== "all" || statusFilter !== "all" || search.trim()) && hasMore && !loading && (
+        <div className="mb-3 p-2 text-xs font-bold text-[#856404] bg-[#FFF9C4] border-2 border-[#F2C744]" data-testid="status-filter-coverage">
+          Filters apply to the loaded results. Load More to search older enquiries.
         </div>
       )}
 

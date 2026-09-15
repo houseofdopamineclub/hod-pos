@@ -1,5 +1,11 @@
 import React, { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { UserRound } from "lucide-react";
+import { useStaff } from "@/lib/staff-context";
+import { auth } from "@/lib/firebase";
+import {
+  IdentityScopedMemoryCache,
+  registerInboxPerformanceLifecycle,
+} from "@/lib/inbox-performance-cache";
 import {
   serverFetchWhatsAppConversations,
   serverFetchWhatsAppMessages,
@@ -17,6 +23,40 @@ const ATTACHMENT_MIMES: Record<string, string> = {
   jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp",
 };
 const EMOJIS = ["😀", "😂", "😊", "😍", "🙏", "👍", "🎉", "❤️", "✅", "📍", "📞", "🍻", "🥂", "🔥", "✨", "👋"];
+const WHATSAPP_FIRST_PAGE_KEY = "conversations:first";
+
+type ConversationPage = {
+  data: WhatsAppInboxConversation[];
+  nextCursor: WhatsAppInboxCursor | null;
+};
+
+type MessagePage = {
+  data: WhatsAppInboxMessage[];
+  nextCursor: WhatsAppInboxCursor | null;
+};
+
+// These caches are deliberately process-local and identity-scoped. They are
+// never persisted to localStorage/sessionStorage because inbox rows contain
+// customer contact information.
+const conversationCache = new IdentityScopedMemoryCache<ConversationPage>({
+  maxEntries: 24,
+  maxAgeMs: 20_000,
+  staleWhileRevalidateMs: 90_000,
+});
+const messageCache = new IdentityScopedMemoryCache<MessagePage>({
+  maxEntries: 48,
+  maxAgeMs: 20_000,
+  staleWhileRevalidateMs: 90_000,
+});
+
+function cursorCacheKey(cursor: WhatsAppInboxCursor | null): string {
+  return cursor ? `cursor:${cursor.atMs}:${cursor.id}` : WHATSAPP_FIRST_PAGE_KEY;
+}
+
+function clearAllWhatsAppCaches(): void {
+  conversationCache.clearAll();
+  messageCache.clearAll();
+}
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -54,10 +94,15 @@ function formatTime(ms: number) {
 }
 
 export default function WhatsAppInboxPage() {
+  const { currentStaff } = useStaff();
+  const staffId = currentStaff?.id || null;
+  const firebaseUid = auth.currentUser?.uid || null;
+  const sessionIdentity = staffId ? `${staffId}:${firebaseUid || "firebase-pending"}` : null;
   const [conversations, setConversations] = useState<WhatsAppInboxConversation[]>([]);
   const [convCursor, setConvCursor] = useState<WhatsAppInboxCursor | null>(null);
   const [hasMoreConv, setHasMoreConv] = useState(false);
   const [convLoading, setConvLoading] = useState(false);
+  const [convError, setConvError] = useState("");
 
   const [search, setSearch] = useState("");
 
@@ -66,6 +111,7 @@ export default function WhatsAppInboxPage() {
   const [msgCursor, setMsgCursor] = useState<WhatsAppInboxCursor | null>(null);
   const [hasMoreMsg, setHasMoreMsg] = useState(false);
   const [msgLoading, setMsgLoading] = useState(false);
+  const [msgError, setMsgError] = useState("");
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -81,6 +127,11 @@ export default function WhatsAppInboxPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isFirstLoadRef = useRef(true);
   const pendingMarkReadRef = useRef<Set<string>>(new Set());
+  const activeThreadRef = useRef<string | null>(null);
+  const identityRef = useRef<string | null>(sessionIdentity);
+  const identityEffectRef = useRef<string | null>(sessionIdentity);
+  const authGenerationRef = useRef(0);
+  const draftByThreadRef = useRef<Map<string, string>>(new Map());
 
   // Guard against in-flight network requests overwriting a newly selected thread
   const activeThreadReqGenRef = useRef<number>(0);
@@ -90,6 +141,82 @@ export default function WhatsAppInboxPage() {
 
   // Poll suppression flag
   const isPollingRef = useRef(false);
+  const convRequestGenRef = useRef(0);
+  const convCursorRef = useRef<WhatsAppInboxCursor | null>(null);
+  const convLoadedOlderRef = useRef(false);
+
+  const updateConvCursor = (next: WhatsAppInboxCursor | null) => {
+    convCursorRef.current = next;
+    setConvCursor(next);
+  };
+
+  // A staff change is a security boundary, not a normal refresh. Incrementing
+  // the generation during render fences callbacks even before the cleanup
+  // effect runs; the effect then clears the old user's rows and cache.
+  if (identityRef.current !== sessionIdentity) {
+    identityRef.current = sessionIdentity;
+    authGenerationRef.current += 1;
+  }
+
+  useEffect(() => registerInboxPerformanceLifecycle(() => {
+    authGenerationRef.current += 1;
+    convRequestGenRef.current += 1;
+    activeThreadReqGenRef.current += 1;
+    activeThreadRef.current = null;
+    setConversations([]);
+    setMessages([]);
+    setActiveThreadId(null);
+    convLoadedOlderRef.current = false;
+    updateConvCursor(null);
+    setMsgCursor(null);
+    setHasMoreConv(false);
+    setHasMoreMsg(false);
+    draftByThreadRef.current.clear();
+    pendingMarkReadRef.current.clear();
+    setDraft("");
+    setSendError("");
+    setAttachment(null);
+  }), []);
+
+  useEffect(() => {
+    const identityChanged = identityEffectRef.current !== sessionIdentity;
+    identityEffectRef.current = sessionIdentity;
+    if (!sessionIdentity) {
+      clearAllWhatsAppCaches();
+      setConversations([]);
+      setMessages([]);
+      setActiveThreadId(null);
+      convLoadedOlderRef.current = false;
+      updateConvCursor(null);
+      setMsgCursor(null);
+      setHasMoreConv(false);
+      setHasMoreMsg(false);
+      draftByThreadRef.current.clear();
+      pendingMarkReadRef.current.clear();
+      setDraft("");
+      setSendError("");
+      setAttachment(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+    if (!identityChanged) return;
+    // A genuine user switch must not leave the previous user's private data
+    // in the component while the new identity is bootstrapping.
+    clearAllWhatsAppCaches();
+    setConversations([]);
+    setMessages([]);
+    setActiveThreadId(null);
+    updateConvCursor(null);
+    setMsgCursor(null);
+    setHasMoreConv(false);
+    setHasMoreMsg(false);
+    draftByThreadRef.current.clear();
+    pendingMarkReadRef.current.clear();
+    setDraft("");
+    setSendError("");
+    setAttachment(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }, [sessionIdentity]);
 
   // Close plus menu if clicking outside
   useEffect(() => {
@@ -173,9 +300,36 @@ export default function WhatsAppInboxPage() {
     };
   }, [draft, activeThreadId]);
 
-  const loadConvs = async (cursor: WhatsAppInboxCursor | null, append: boolean) => {
+  const loadConvs = async (
+    cursor: WhatsAppInboxCursor | null,
+    append: boolean,
+    useCached = false,
+  ) => {
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    const requestGeneration = ++convRequestGenRef.current;
+    if (!identity) return;
+    const isCurrent = () =>
+      identityRef.current === identity &&
+      authGenerationRef.current === authGeneration &&
+      convRequestGenRef.current === requestGeneration;
+
+    setConvError("");
+    if (useCached && !cursor) {
+      const cached = conversationCache.read(identity, WHATSAPP_FIRST_PAGE_KEY);
+      if (cached && isCurrent()) {
+        setConversations(cached.value.data);
+        convLoadedOlderRef.current = false;
+        updateConvCursor(cached.value.nextCursor);
+        setHasMoreConv(!!cached.value.nextCursor);
+      }
+    }
+
     try {
       const res = await serverFetchWhatsAppConversations(cursor, 30);
+      if (!isCurrent()) return;
+      const page: ConversationPage = { data: [...res.data], nextCursor: res.nextCursor };
+      conversationCache.write(identity, cursorCacheKey(cursor), page);
       setConversations(prev => {
         if (!append) return res.data;
         const merged = [...prev];
@@ -189,18 +343,33 @@ export default function WhatsAppInboxPage() {
         }
         return merged.sort((a, b) => b.lastActivityAtMs - a.lastActivityAtMs);
       });
-      setConvCursor(res.nextCursor);
-      setHasMoreConv(!!res.nextCursor);
+      const preserveDeepestCursor = append && !cursor && convLoadedOlderRef.current && !!convCursorRef.current;
+      const nextCursor = preserveDeepestCursor ? convCursorRef.current : res.nextCursor;
+      updateConvCursor(nextCursor);
+      setHasMoreConv(preserveDeepestCursor ? true : !!res.nextCursor);
+      if (!append) convLoadedOlderRef.current = false;
       setLastSync(new Date());
     } catch (e) {
+      if (isCurrent()) setConvError("Could not load WhatsApp conversations. Check the connection and retry.");
       console.error("Failed to load conversations", e);
     }
   };
 
   const loadMsgs = async (threadId: string, reqGen: number, cursor: WhatsAppInboxCursor | null, append: boolean) => {
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    if (!identity) return;
+    const isCurrent = () =>
+      identityRef.current === identity &&
+      authGenerationRef.current === authGeneration &&
+      activeThreadRef.current === threadId &&
+      activeThreadReqGenRef.current === reqGen;
+    setMsgError("");
     try {
       const res = await serverFetchWhatsAppMessages(threadId, cursor, 50);
-      if (activeThreadReqGenRef.current !== reqGen) return; // Stale request guard
+      if (!isCurrent()) return; // Stale request guard
+      const page: MessagePage = { data: [...res.data], nextCursor: res.nextCursor };
+      messageCache.write(identity, `messages:${threadId}:${cursorCacheKey(cursor)}`, page);
 
       setMessages(prev => {
         if (!append) return res.data.reverse();
@@ -220,15 +389,24 @@ export default function WhatsAppInboxPage() {
         isFirstLoadRef.current = false;
       }
     } catch (e) {
+      if (isCurrent()) setMsgError("Could not load messages. Check the connection and retry.");
       console.error("Failed to load messages", e);
     }
   };
 
   useEffect(() => {
+    activeThreadRef.current = activeThreadId;
+  }, [activeThreadId]);
+
+  // List polling is intentionally independent from the selected thread.
+  // Selecting a thread must not restart the list effect and fetch the first
+  // page again. Both resources are polled concurrently below.
+  useEffect(() => {
     let alive = true;
+    if (!sessionIdentity) return () => { alive = false; };
 
     setConvLoading(true);
-    loadConvs(null, false).finally(() => {
+    void loadConvs(null, false, true).finally(() => {
       if (alive) setConvLoading(false);
     });
 
@@ -236,11 +414,15 @@ export default function WhatsAppInboxPage() {
       if (!alive || document.hidden || isPollingRef.current) return;
       isPollingRef.current = true;
       try {
-        await loadConvs(null, true);
-        if (activeThreadId) {
-          await loadMsgs(activeThreadId, activeThreadReqGenRef.current, null, false);
-        }
+        setConvLoading(true);
+        const threadId = activeThreadRef.current;
+        const threadReqGen = activeThreadReqGenRef.current;
+        await Promise.allSettled([
+          loadConvs(null, true),
+          ...(threadId ? [loadMsgs(threadId, threadReqGen, null, false)] : []),
+        ]);
       } finally {
+        if (alive) setConvLoading(false);
         isPollingRef.current = false;
       }
     }, 30000); // 30s polling interval
@@ -249,13 +431,18 @@ export default function WhatsAppInboxPage() {
       alive = false;
       clearInterval(pollInterval);
     };
-  }, [activeThreadId]);
+  }, [sessionIdentity]);
 
   const handleManualRefresh = async () => {
+    if (!sessionIdentity) return;
+    conversationCache.invalidate(sessionIdentity, WHATSAPP_FIRST_PAGE_KEY);
     setConvLoading(true);
+    setConvError("");
     await loadConvs(null, false);
     if (activeThreadId) {
+      messageCache.invalidate(sessionIdentity, `messages:${activeThreadId}:${WHATSAPP_FIRST_PAGE_KEY}`);
       setMsgLoading(true);
+      setMsgError("");
       await loadMsgs(activeThreadId, activeThreadReqGenRef.current, null, false);
       setMsgLoading(false);
     }
@@ -276,6 +463,11 @@ export default function WhatsAppInboxPage() {
 
   const handleSelectThreadInternal = (threadId: string | null) => {
     if (activeThreadId === threadId) return;
+    if (activeThreadId) draftByThreadRef.current.set(activeThreadId, draft);
+    // Set synchronously before starting any request; the effect below is
+    // intentionally only a polling/reflection aid and cannot fence a
+    // completion that resolves in the same turn as a click.
+    activeThreadRef.current = threadId;
     activeThreadReqGenRef.current += 1;
     const reqGen = activeThreadReqGenRef.current;
 
@@ -283,7 +475,7 @@ export default function WhatsAppInboxPage() {
     setMessages([]);
     setMsgCursor(null);
     setHasMoreMsg(false);
-    setDraft("");
+    setDraft(threadId ? (draftByThreadRef.current.get(threadId) || "") : "");
     setAttachment(null);
     setPlusMenuOpen(false);
     pendingRequestKeyRef.current = null;
@@ -292,8 +484,19 @@ export default function WhatsAppInboxPage() {
 
     if (threadId) {
       isFirstLoadRef.current = true;
+      setMsgError("");
       setMsgLoading(true);
-      loadMsgs(threadId, reqGen, null, false).finally(() => {
+      const identity = sessionIdentity;
+      const cached = identity
+        ? messageCache.read(identity, `messages:${threadId}:${WHATSAPP_FIRST_PAGE_KEY}`)
+        : null;
+      if (cached && identityRef.current === identity && activeThreadReqGenRef.current === reqGen) {
+        const reload = messageReloadState(cached.value);
+        setMessages(reload.messages);
+        setMsgCursor(reload.msgCursor);
+        setHasMoreMsg(reload.hasMoreMsg);
+      }
+      void loadMsgs(threadId, reqGen, null, false).finally(() => {
         if (activeThreadReqGenRef.current === reqGen) {
           setMsgLoading(false);
         }
@@ -302,7 +505,14 @@ export default function WhatsAppInboxPage() {
       const conv = conversations.find(c => c.id === threadId);
       if (conv && conv.unreadCount > 0 && !pendingMarkReadRef.current.has(threadId)) {
         pendingMarkReadRef.current.add(threadId);
+        const authGeneration = authGenerationRef.current;
         serverMarkWhatsAppConversationRead(threadId).then(() => {
+          if (identityRef.current !== sessionIdentity || authGenerationRef.current !== authGeneration) return;
+          conversationCache.update(sessionIdentity, page => ({
+            ...page,
+            data: page.data.map(c => c.id === threadId ? { ...c, unreadCount: 0 } : c),
+          }));
+          conversationCache.markStale(sessionIdentity, WHATSAPP_FIRST_PAGE_KEY);
           setConversations(prev => prev.map(c => c.id === threadId ? { ...c, unreadCount: 0 } : c));
         }).catch(e => console.error("Failed to mark read", e));
       }
@@ -340,6 +550,8 @@ export default function WhatsAppInboxPage() {
     }
     const currentReqKey = pendingRequestKeyRef.current.key;
     const currentReqGen = activeThreadReqGenRef.current;
+    const currentIdentity = sessionIdentity;
+    const currentAuthGeneration = authGenerationRef.current;
 
     try {
       const encodedAttachment = attachment ? {
@@ -347,20 +559,49 @@ export default function WhatsAppInboxPage() {
         mimeType: attachment.mimeType,
         base64: await fileToBase64(attachment.file),
       } : undefined;
+      // FileReader can outlive a logout, Firebase UID transition, or thread
+      // switch. Re-check all fences immediately before the side-effecting
+      // send rather than relying only on the pre-encode snapshot.
+      if (
+        identityRef.current !== currentIdentity ||
+        authGenerationRef.current !== currentAuthGeneration ||
+        activeThreadRef.current !== activeThreadId ||
+        activeThreadReqGenRef.current !== currentReqGen
+      ) return;
       await serverSendWhatsAppInboxReply(activeThreadId, text, currentReqKey, encodedAttachment);
 
-      if (activeThreadReqGenRef.current !== currentReqGen) return; // Thread changed
+      if (
+        activeThreadReqGenRef.current !== currentReqGen ||
+        identityRef.current !== currentIdentity ||
+        authGenerationRef.current !== currentAuthGeneration
+      ) return; // Thread or staff changed
 
       setDraft("");
       setAttachment(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       pendingRequestKeyRef.current = null;
+      messageCache.invalidate(currentIdentity, `messages:${activeThreadId}:${WHATSAPP_FIRST_PAGE_KEY}`);
+      conversationCache.markStale(currentIdentity, WHATSAPP_FIRST_PAGE_KEY);
 
       // Optimistically reload messages after brief delay
       setTimeout(() => {
-        if (activeThreadReqGenRef.current !== currentReqGen) return;
+        if (
+          activeThreadReqGenRef.current !== currentReqGen ||
+          identityRef.current !== currentIdentity ||
+          authGenerationRef.current !== currentAuthGeneration ||
+          activeThreadRef.current !== activeThreadId
+        ) return;
         serverFetchWhatsAppMessages(activeThreadId, null, 50).then(res => {
-          if (activeThreadReqGenRef.current === currentReqGen) {
+          if (
+            activeThreadReqGenRef.current === currentReqGen &&
+            identityRef.current === currentIdentity &&
+            authGenerationRef.current === currentAuthGeneration &&
+            activeThreadRef.current === activeThreadId
+          ) {
+            messageCache.write(currentIdentity, `messages:${activeThreadId}:${WHATSAPP_FIRST_PAGE_KEY}`, {
+              data: [...res.data],
+              nextCursor: res.nextCursor,
+            });
             const reload = messageReloadState(res);
             setMessages(reload.messages);
             setMsgCursor(reload.msgCursor);
@@ -372,7 +613,9 @@ export default function WhatsAppInboxPage() {
         }).catch(e => console.error("Optimistic reload failed", e));
       }, 500);
     } catch (e: any) {
-      setSendError(e.message || "Failed to send message");
+      if (identityRef.current === currentIdentity && authGenerationRef.current === currentAuthGeneration) {
+        setSendError(e.message || "Failed to send message");
+      }
     } finally {
       setSending(false);
     }
@@ -419,9 +662,17 @@ export default function WhatsAppInboxPage() {
 
   const handleTakeOver = async () => {
     if (!activeThreadId) return;
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
     try {
       await serverTakeOverWhatsAppConversation(activeThreadId);
+      if (identityRef.current !== identity || authGenerationRef.current !== authGeneration) return;
       setConversations(prev => prev.map(c => c.id === activeThreadId ? { ...c, botPaused: true } : c));
+      conversationCache.update(identity, page => ({
+        ...page,
+        data: page.data.map(c => c.id === activeThreadId ? { ...c, botPaused: true } : c),
+      }));
+      conversationCache.markStale(identity, WHATSAPP_FIRST_PAGE_KEY);
     } catch (e: any) {
       alert(e.message || "Failed to take over");
     }
@@ -429,9 +680,17 @@ export default function WhatsAppInboxPage() {
 
   const handleResumeBot = async () => {
     if (!activeThreadId) return;
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
     try {
       await serverResumeWhatsAppBot(activeThreadId);
+      if (identityRef.current !== identity || authGenerationRef.current !== authGeneration) return;
       setConversations(prev => prev.map(c => c.id === activeThreadId ? { ...c, botPaused: false } : c));
+      conversationCache.update(identity, page => ({
+        ...page,
+        data: page.data.map(c => c.id === activeThreadId ? { ...c, botPaused: false } : c),
+      }));
+      conversationCache.markStale(identity, WHATSAPP_FIRST_PAGE_KEY);
     } catch (e: any) {
       alert(e.message || "Failed to resume bot");
     }
@@ -440,10 +699,23 @@ export default function WhatsAppInboxPage() {
   const loadMoreMessages = async () => {
     if (!activeThreadId || !msgCursor || msgLoading) return;
     const reqGen = activeThreadReqGenRef.current;
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    if (!identity) return;
     setMsgLoading(true);
+    setMsgError("");
     try {
       const res = await serverFetchWhatsAppMessages(activeThreadId, msgCursor, 50);
-      if (activeThreadReqGenRef.current !== reqGen) return; // Thread changed
+      if (
+        activeThreadReqGenRef.current !== reqGen ||
+        identityRef.current !== identity ||
+        authGenerationRef.current !== authGeneration ||
+        activeThreadRef.current !== activeThreadId
+      ) return; // Thread or staff changed
+      messageCache.write(identity, `messages:${activeThreadId}:${cursorCacheKey(msgCursor)}`, {
+        data: [...res.data],
+        nextCursor: res.nextCursor,
+      });
       setMessages(prev => {
         const merged = [...res.data.reverse(), ...prev];
         return merged.filter((m, i, self) => i === self.findIndex(x => x.id === m.id));
@@ -451,17 +723,40 @@ export default function WhatsAppInboxPage() {
       setMsgCursor(res.nextCursor);
       setHasMoreMsg(!!res.nextCursor);
     } catch (e) {
+      if (
+        activeThreadReqGenRef.current === reqGen &&
+        identityRef.current === identity &&
+        authGenerationRef.current === authGeneration
+      ) setMsgError("Could not load previous messages. Check the connection and retry.");
       console.error(e);
     } finally {
-      if (activeThreadReqGenRef.current === reqGen) setMsgLoading(false);
+      if (
+        activeThreadReqGenRef.current === reqGen &&
+        identityRef.current === identity &&
+        authGenerationRef.current === authGeneration
+      ) setMsgLoading(false);
     }
   };
 
   const loadMoreConversations = async () => {
     if (!convCursor || convLoading) return;
+    if (!sessionIdentity) return;
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    const requestGeneration = ++convRequestGenRef.current;
     setConvLoading(true);
+    setConvError("");
     try {
       const res = await serverFetchWhatsAppConversations(convCursor, 30);
+      if (
+        identityRef.current !== identity ||
+        authGenerationRef.current !== authGeneration ||
+        convRequestGenRef.current !== requestGeneration
+      ) return;
+      conversationCache.write(identity, cursorCacheKey(convCursor), {
+        data: [...res.data],
+        nextCursor: res.nextCursor,
+      });
       setConversations(prev => {
         const merged = [...prev];
         for (const c of res.data) {
@@ -474,18 +769,35 @@ export default function WhatsAppInboxPage() {
         }
         return merged.sort((a, b) => b.lastActivityAtMs - a.lastActivityAtMs);
       });
-      setConvCursor(res.nextCursor);
+      convLoadedOlderRef.current = true;
+      updateConvCursor(res.nextCursor);
       setHasMoreConv(!!res.nextCursor);
     } catch (e) {
+      if (
+        identityRef.current === identity &&
+        authGenerationRef.current === authGeneration &&
+        convRequestGenRef.current === requestGeneration
+      ) setConvError("Could not load more conversations. Check the connection and retry.");
       console.error(e);
     } finally {
-      setConvLoading(false);
+      if (
+        identityRef.current === identity &&
+        authGenerationRef.current === authGeneration &&
+        convRequestGenRef.current === requestGeneration
+      ) setConvLoading(false);
     }
   };
 
-  const activeConv = conversations.find(c => c.id === activeThreadId);
+  // During an identity transition the effect that clears state runs after
+  // render. Do not paint the previous staffer's rows or selected thread for
+  // that single transition render.
+  const identityReadyForView = !!sessionIdentity && identityEffectRef.current === sessionIdentity;
+  const viewActiveThreadId = identityReadyForView ? activeThreadId : null;
+  const viewConversations = identityReadyForView ? conversations : [];
+  const viewMessages = identityReadyForView ? messages : [];
+  const activeConv = viewConversations.find(c => c.id === viewActiveThreadId);
 
-  const displayedConversations = conversations.filter(c => {
+  const displayedConversations = viewConversations.filter(c => {
     if (!search) return true;
     const term = search.toLowerCase();
     return (c.profileName || "").toLowerCase().includes(term) || (c.phone || "").toLowerCase().includes(term);
@@ -495,15 +807,20 @@ export default function WhatsAppInboxPage() {
     <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full max-w-7xl mx-auto overflow-hidden bg-white md:border-2 md:border-black md:shadow-[4px_4px_0px_#000]">
 
       {/* Header Diagnostics */}
-      <div className={`items-center justify-between p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] ${activeThreadId ? 'hidden md:flex' : 'flex'}`}>
+          <div className={`items-center justify-between p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] ${viewActiveThreadId ? 'hidden md:flex' : 'flex'}`}>
         <div className="flex flex-wrap items-center gap-2 md:gap-3">
           <div className="font-black uppercase text-sm md:text-lg">Inbox Cockpit</div>
           <div className="text-[10px] md:text-xs font-bold bg-white px-2 py-1 border-2 border-black">
             {conversations.length} Threads
           </div>
-          {activeThreadId && (
+          {viewActiveThreadId && (
             <div className="hidden md:block text-[10px] md:text-xs font-bold bg-white px-2 py-1 border-2 border-black">
-              {messages.length} Msgs
+              {viewMessages.length} Msgs
+            </div>
+          )}
+          {convLoading && conversations.length > 0 && (
+            <div className="text-[10px] md:text-xs font-black uppercase text-[#856404]" data-testid="status-conversations-updating">
+              Updating…
             </div>
           )}
           <button
@@ -522,7 +839,7 @@ export default function WhatsAppInboxPage() {
 
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
         {/* Left Sidebar - Conversations */}
-        <div className={`w-full min-w-0 min-h-0 md:w-80 md:shrink-0 flex-col border-black bg-[#F4F4F0] ${activeThreadId ? 'hidden md:flex md:border-r-2' : 'flex'}`}>
+        <div className={`w-full min-w-0 min-h-0 md:w-80 md:shrink-0 flex-col border-black bg-[#F4F4F0] ${viewActiveThreadId ? 'hidden md:flex md:border-r-2' : 'flex'}`}>
           <div className="p-2 md:p-3 bg-[#F4F4F0] sticky top-0 z-10">
             <input
               type="text"
@@ -534,11 +851,21 @@ export default function WhatsAppInboxPage() {
             />
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-2 md:px-3 md:pb-3 flex flex-col gap-2" style={{ WebkitOverflowScrolling: "touch" }}>
+            {convError && (
+              <div className="p-2 text-xs font-bold text-[#B83227] bg-[#FFF0F0] border-2 border-[#B83227]" data-testid="error-conversations">
+                {convError}
+              </div>
+            )}
+            {search.trim() && hasMoreConv && (
+              <div className="p-2 text-[10px] font-bold text-[#856404] bg-[#FFF9C4] border-2 border-[#F2C744]" data-testid="status-search-coverage">
+                Search covers loaded threads. Load more to search older conversations.
+              </div>
+            )}
             {displayedConversations.length === 0 && !convLoading && (
               <div className="p-4 text-center text-sm font-bold text-gray-500">No conversations found.</div>
             )}
             {displayedConversations.map(c => {
-              const isActive = c.id === activeThreadId;
+              const isActive = c.id === viewActiveThreadId;
               const isUnread = c.unreadCount > 0;
               return (
                 <div
@@ -614,8 +941,8 @@ export default function WhatsAppInboxPage() {
         </div>
 
         {/* Right Pane - Messages */}
-        <div className={`flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-white relative ${!activeThreadId ? 'hidden md:flex' : 'flex'}`}>
-          {!activeThreadId ? (
+        <div className={`flex-1 min-w-0 min-h-0 flex-col overflow-hidden bg-white relative ${!viewActiveThreadId ? 'hidden md:flex' : 'flex'}`}>
+          {!viewActiveThreadId ? (
             <div className="flex-1 flex items-center justify-center text-sm font-bold text-gray-400 p-4 text-center">
               Select a conversation to view messages.
             </div>
@@ -663,6 +990,16 @@ export default function WhatsAppInboxPage() {
                 ref={messagesContainerRef}
                 style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "none" }}
               >
+                {msgError && (
+                  <div className="mx-auto p-2 text-xs font-bold text-[#B83227] bg-[#FFF0F0] border-2 border-[#B83227]" data-testid="error-messages">
+                    {msgError}
+                  </div>
+                )}
+                {msgLoading && messages.length === 0 && !msgError && (
+                  <div className="mx-auto text-xs font-bold text-gray-500" data-testid="status-messages-loading">
+                    Loading messages…
+                  </div>
+                )}
                 {hasMoreMsg && (
                   <button
                     onClick={loadMoreMessages}
@@ -674,12 +1011,12 @@ export default function WhatsAppInboxPage() {
                   </button>
                 )}
 
-                {messages.map((m, i) => {
+                {viewMessages.map((m, i) => {
                   const isOut = m.direction === "outbound";
                   const showSender = isOut && (m.senderType === "bot" || m.senderType === "staff");
 
                   // Simple Date divider
-                  const prevDate = i > 0 ? new Date(messages[i-1].createdAtMs).toDateString() : null;
+                    const prevDate = i > 0 ? new Date(viewMessages[i-1].createdAtMs).toDateString() : null;
                   const currDate = new Date(m.createdAtMs).toDateString();
                   const showDate = prevDate !== currDate;
 
