@@ -41,6 +41,7 @@ import ReviewsPage from "./ReviewsPage";
 import DoorCoversPage from "./DoorCoversPage";
 import BillReprintTab from "./BillReprintTab";
 import OwnerSalesLinkCard from "@/components/OwnerSalesLinkCard";
+import KitchenPreparationReport from "./KitchenPreparationReport";
 
 // ROTATING Manager PIN (owner-settable in Boss → Staff —
 // lib/manager-pin.ts).
@@ -456,7 +457,7 @@ const SHADOW_SM = "2px 2px 0px #000";
 export default function AdminPage() {
   const { currentStaff, allStaff, hasRole, logout } = useStaff();
   const [, navigate] = useLocation();
-  const [tab, setTab] = useState<"monitor" | "reports" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
+  const [tab, setTab] = useState<"monitor" | "reports" | "kitchen-report" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
   const [doorPricing, setDoorPricing] = useState<DoorPricingSettings>({ priceOverrideEnabled: false });
   const [doorPricingSaving, setDoorPricingSaving] = useState(false);
   const [tablePricing, setTablePricing] = useState<TablePricingSettings>({
@@ -829,6 +830,7 @@ export default function AdminPage() {
             [
               { id: "monitor",      label: "🔴 Live Monitor" },
               { id: "reports",      label: "📋 Reports" },
+              { id: "kitchen-report", label: "🍳 Kitchen Report" },
               { id: "sales",        label: "💰 Sales" },
               // 🙈 2026-07-22 (owner) — Detailed Sales tab HIDDEN ("not required
               // as of now"). Re-add the line below to bring it back.
@@ -886,6 +888,7 @@ export default function AdminPage() {
       <div className="p-4">
         {tab === "monitor"      && <LiveMonitor />}
         {tab === "reports"      && <Reports embedded />}
+        {tab === "kitchen-report" && <KitchenPreparationReport />}
         {tab === "sales"        && (
           <>
             {hasRole("admin") && (STAFF_AUTH_ENABLED ? <OwnerSalesLinkCard /> : (
