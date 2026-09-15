@@ -26,6 +26,11 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 import { isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
 import { drinkDestinationForFloor, parseBarPrintFloor, printerDestinationForFloor } from "./kot-routing";
 import { durableWritePosBill, mintPosKotDocId } from "./pos-bill-journal";
+import {
+  normalizeEventMedia,
+  type EventMusicSelection,
+  type EventReel,
+} from "./event-media";
 
 // 🆕 2026-05-27 v3.94 — SHARED SUBSCRIPTION CACHE (Khushi LIVE-NIGHT: 13M
 // reads / 305 listeners observed 2026-05-27 ~2PM). DoorMode alone mounts
@@ -866,6 +871,10 @@ export interface HodEvent {
   color?: string;          // hex
   image?: string;          // primary poster (URL or base64) — = images[0]; kept for back-compat
   images?: string[];       // 🆕 2026-06-27 carousel — up to 5 poster URLs (Storage)
+  /** Optional public playback selection; null explicitly clears music. */
+  music?: EventMusicSelection | null;
+  /** Public event reels, in display order, capped at five. */
+  reels?: EventReel[];
   published?: boolean;
   // legacy single-field artist support (some old docs)
   artist?: string;
@@ -964,7 +973,10 @@ export function subscribeToHodEventsRecent(
 /** Create a new event (auto-generated id). Returns the new id. */
 export async function createHodEvent(data: Partial<HodEvent>): Promise<string> {
   const id = `ev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  const clean = normalizeEvent({ ...data, id });
+  // Validate before writing. Unlike an event read, a create/update must never
+  // silently turn malformed media into an apparently empty event.
+  const media = normalizeEventMedia({ music: data.music, reels: data.reels });
+  const clean = normalizeEvent({ ...data, ...media, id });
   // Snapshot defaults for 6AM auto-reset
   clean._gf4Default = clean.gf4Stock;
   clean._squareDefault = clean.squareStock;
@@ -982,7 +994,14 @@ export async function createHodEvent(data: Partial<HodEvent>): Promise<string> {
  *  `_vvipDefault` snapshots — only re-derived from gf4Stock/vvipStock when
  *  the admin actually edits stock numbers (handled below by whitelist). */
 export async function updateHodEvent(id: string, data: Partial<HodEvent>): Promise<void> {
-  const clean = normalizeEvent({ ...data, id });
+  const hasMusic = Object.prototype.hasOwnProperty.call(data, "music")
+    && data.music !== undefined;
+  const hasReels = Object.prototype.hasOwnProperty.call(data, "reels")
+    && data.reels !== undefined;
+  const media = (hasMusic || hasReels)
+    ? normalizeEventMedia({ music: data.music, reels: data.reels })
+    : null;
+  const clean = normalizeEvent({ ...data, ...(media || {}), id });
   // Whitelist of fields the admin form is allowed to overwrite.
   // `sold` is intentionally excluded — only Firestore txns from the booking
   // flow (increment) may touch it.
@@ -1019,6 +1038,10 @@ export async function updateHodEvent(id: string, data: Partial<HodEvent>): Promi
     images: clean.images,
     published: clean.published,
   };
+  // Undefined means "not edited"; null/[] are deliberate clearing values.
+  // In particular, unassigning a reel does not delete its Storage object.
+  if (hasMusic) patch.music = media?.music ?? null;
+  if (hasReels) patch.reels = media?.reels ?? [];
   // Stock + 6AM-reset snapshots only update if the admin actually edited
   // the stock fields. Detected by data containing the key (vs undefined).
   if (data.gf4Stock !== undefined) {
@@ -1184,6 +1207,7 @@ export function normalizeEvent(d: Partial<HodEvent>): HodEvent {
   const n = (v: unknown, fb: number) => {
     const x = Number(v); return isFinite(x) && x >= 0 ? x : fb;
   };
+  const media = readNormalizedEventMedia(d);
   return {
     id: d.id || "",
     title: (d.title || "").trim() || "Untitled Event",
@@ -1222,8 +1246,36 @@ export function normalizeEvent(d: Partial<HodEvent>): HodEvent {
     description: d.description || "",
     color: d.color || "#C9A84C",
     ...normalizeEventImages(d),
+    music: media.music,
+    reels: media.reels,
     published: d.published === true,
   };
+}
+
+function readNormalizedEventMedia(d: Partial<HodEvent>): {
+  music: EventMusicSelection | null;
+  reels: EventReel[];
+} {
+  let music: EventMusicSelection | null = null;
+  let reels: EventReel[] = [];
+  // Validate each optional field independently. A corrupt legacy `music`
+  // value must not erase a valid `reels` array (or vice versa) from every
+  // normalized read.
+  if (d.music !== undefined) {
+    try {
+      music = normalizeEventMedia({ music: d.music }).music;
+    } catch {
+      // Public/operational listeners remain live for malformed old documents.
+    }
+  }
+  if (d.reels !== undefined) {
+    try {
+      reels = normalizeEventMedia({ reels: d.reels }).reels;
+    } catch {
+      // Preserve the independently normalized music field above.
+    }
+  }
+  return { music, reels };
 }
 
 // 🆕 2026-06-27 (Khushi) — carousel poster normalization. Up to 5 poster URLs

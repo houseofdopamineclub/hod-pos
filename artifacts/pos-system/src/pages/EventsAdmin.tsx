@@ -3,6 +3,8 @@ import {
   subscribeToHodEvents, createHodEvent, updateHodEvent, updateHodEventImageOnly,
   toggleHodEventPublished, deleteHodEvent, deleteExpiredHodEvents, uploadEventPoster, type HodEvent,
 } from "../lib/firestore-hod";
+import { EventMusicEditor } from "../components/event-media/EventMusicEditor";
+import { EventReelsEditor } from "../components/event-media/EventReelsEditor";
 
 type Tab = "list" | "form";
 type StatusFilter = "upcoming" | "past" | "all";
@@ -118,6 +120,7 @@ export default function EventsAdmin() {
   const [tab, setTab] = useState<Tab>("list");
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState<Partial<HodEvent>>(emptyForm());
+  const [mediaDirty, setMediaDirty] = useState({ music: false, reels: false });
   const [busy, setBusy] = useState<string>("");
   const [filter, setFilter] = useState<StatusFilter>("upcoming");
   const [query, setQuery] = useState("");
@@ -152,9 +155,24 @@ export default function EventsAdmin() {
 
   const editing = useMemo(() => events.find((e) => e.id === editId) || null, [events, editId]);
 
-  const startEdit = (ev: HodEvent) => { setForm({ ...ev }); setEditId(ev.id); setTab("form"); };
-  const startNew = () => { setForm(emptyForm()); setEditId(null); setTab("form"); };
-  const cancelForm = () => { setTab("list"); setEditId(null); setForm(emptyForm()); };
+  const startEdit = (ev: HodEvent) => {
+    setForm({ ...ev });
+    setMediaDirty({ music: false, reels: false });
+    setEditId(ev.id);
+    setTab("form");
+  };
+  const startNew = () => {
+    setForm(emptyForm());
+    setMediaDirty({ music: false, reels: false });
+    setEditId(null);
+    setTab("form");
+  };
+  const cancelForm = () => {
+    setTab("list");
+    setEditId(null);
+    setForm(emptyForm());
+    setMediaDirty({ music: false, reels: false });
+  };
 
   const handleSave = async (publish: boolean) => {
     if (!form.title?.trim()) { notify("err", "Missing title", "Event title is required."); return; }
@@ -162,6 +180,8 @@ export default function EventsAdmin() {
     setBusy("save");
     try {
       const data = { ...form, published: publish ? true : !!form.published };
+      if (editId && !mediaDirty.music) delete (data as Partial<HodEvent>).music;
+      if (editId && !mediaDirty.reels) delete (data as Partial<HodEvent>).reels;
       if (editId) await updateHodEvent(editId, data);
       else await createHodEvent(data);
       cancelForm();
@@ -340,7 +360,8 @@ export default function EventsAdmin() {
     return (
       <>
         <FormView
-          form={form} setForm={setForm} editing={editing} busy={busy}
+          form={form} setForm={setForm} editing={editing} busy={busy} setBusy={setBusy} notify={notify}
+          onMediaDirty={(kind) => setMediaDirty((current) => ({ ...current, [kind]: true }))}
           onCancel={cancelForm} onSave={() => handleSave(false)}
           onPublish={() => handleSave(true)} onImageFiles={handleImageFiles}
         />
@@ -532,9 +553,10 @@ function Row({ children }: { children: React.ReactNode }) {
   return <div className="grid grid-cols-2 gap-3">{children}</div>;
 }
 
-function FormView({ form, setForm, editing, busy, onCancel, onSave, onPublish, onImageFiles }: {
+function FormView({ form, setForm, editing, busy, setBusy, notify, onMediaDirty, onCancel, onSave, onPublish, onImageFiles }: {
   form: Partial<HodEvent>; setForm: (f: Partial<HodEvent>) => void;
-  editing: HodEvent | null; busy: string;
+  editing: HodEvent | null; busy: string; setBusy: (b: string) => void; notify: (kind: "ok"|"err", title: string, msg: string) => void;
+  onMediaDirty: (kind: "music" | "reels") => void;
   onCancel: () => void; onSave: () => void; onPublish: () => void;
   onImageFiles: (files: File[]) => void;
 }) {
@@ -571,7 +593,7 @@ function FormView({ form, setForm, editing, busy, onCancel, onSave, onPublish, o
               : "Filled? Save as Draft to preview, or Publish to go live immediately."}
           </div>
         </div>
-        <button onClick={onCancel}
+        <button onClick={onCancel} disabled={!!busy}
           style={{ padding: "7px 14px", fontSize: 12, fontWeight: 700, cursor: "pointer", background: "#F4F4F0", color: "#000", border: "2px solid #000", boxShadow: "2px 2px 0px #000" }}>
           ← Back to list
         </button>
@@ -727,6 +749,29 @@ function FormView({ form, setForm, editing, busy, onCancel, onSave, onPublish, o
             </div>
           </Section>
         </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2" style={{ marginTop: 16 }}>
+        <EventMusicEditor
+          music={(form as any).music || null}
+          onChange={(m) => {
+            setForm({ ...form, music: m } as any);
+            onMediaDirty("music");
+          }}
+          disabled={!!busy}
+          setBusy={setBusy}
+          notify={notify}
+        />
+        <EventReelsEditor
+          reels={(form as any).reels || []}
+          onChange={(r) => {
+            setForm({ ...form, reels: r } as any);
+            onMediaDirty("reels");
+          }}
+          disabled={!!busy}
+          setBusy={setBusy}
+          notify={notify}
+        />
       </div>
 
       <div style={{ display: "flex", gap: 12, marginTop: 20, flexWrap: "wrap" }}>
