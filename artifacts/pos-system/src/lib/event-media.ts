@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDocFromServer,
   getDocsFromServer,
   limit,
   orderBy,
@@ -16,7 +17,7 @@ import {
   ref as storageRef,
   uploadBytesResumable,
 } from "firebase/storage";
-import { db, storage } from "./firebase";
+import { auth, db, storage } from "./firebase";
 import {
   EVENT_MUSIC_MAX_SECONDS,
   EVENT_MUSIC_MIN_SECONDS,
@@ -131,6 +132,72 @@ async function decodedDuration(file: File, kind: "music" | "reel"): Promise<numb
   }
 }
 
+/**
+ * Diagnostic only: never grants access, changes claims, or prints credentials.
+ * These are client observations, not proof of what Storage evaluated.
+ */
+async function describeMediaUploadDenial(uploadUid: string | null): Promise<string> {
+  const user = auth.currentUser;
+  if ((user?.uid ?? null) !== uploadUid) return "session=changed";
+  if (!user) return "session=missing";
+  if (user.isAnonymous) return "session=anonymous";
+  let claims: Record<string, unknown>;
+  try {
+    claims = (await user.getIdTokenResult()).claims;
+  } catch {
+    return "credential=unavailable";
+  }
+  const owner = claims.email === "houseofdopamineclub@gmail.com"
+    && claims.email_verified === true;
+  const identity = typeof claims.staffId === "string" && claims.staffId === user.uid;
+  const version = Number.isInteger(claims.authVersion);
+  const manager = claims.mgr === true || claims.boss === true
+    || ["admin", "manager"].includes(String(claims.role))
+    || (Array.isArray(claims.roles)
+      && claims.roles.some(role => role === "admin" || role === "manager"));
+  const facts = [
+    `sameApp=${auth.app === storage.app ? "yes" : "no"}`,
+    `owner=${owner ? "yes" : "no"}`,
+    `identity=${identity ? "match" : "mismatch"}`,
+    `version=${version ? "integer" : "invalid"}`,
+    `manager=${manager ? "yes" : "no"}`,
+  ];
+  // Only bounded, server-authoritative reads; never fetch another staff record.
+  const [roster, library] = await Promise.all([
+    identity ? getDocFromServer(doc(db, "posStaff", user.uid)).then(snapshot => {
+      if (!snapshot.exists()) return "missing";
+      const data = snapshot.data();
+      if (!Object.hasOwn(data, "active")) return "active-field-missing";
+      if (data.active === false) return "inactive";
+      return data.authVersion === claims.authVersion ? "match" : "version-mismatch";
+    }).catch(() => "unavailable") : Promise.resolve("not-checked"),
+    getDocsFromServer(query(collection(db, EVENT_MUSIC_TRACKS_COL), limit(1)))
+      .then(() => "allowed")
+      .catch(() => "unavailable"),
+  ]);
+  if ((auth.currentUser?.uid ?? null) !== uploadUid) return "session=changed";
+  return [...facts, `roster=${roster}`, `library=${library}`].join("; ");
+}
+
+async function mediaUploadError(error: unknown, uploadUid: string | null): Promise<unknown> {
+  if ((error as { code?: string } | null)?.code !== "storage/unauthorized") return error;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const summary = await Promise.race([
+      describeMediaUploadDenial(uploadUid).catch(() => "diagnostic=unavailable"),
+      new Promise<string>(resolve => {
+        timer = setTimeout(() => resolve("diagnostic=timed-out"), 6000);
+      }),
+    ]);
+    return Object.assign(
+      new Error(`Music/reel upload denied by Firebase Storage. Media check v1: ${summary}.`),
+      { code: "storage/unauthorized" },
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function uploadWithProgress(
   path: string,
   file: File,
@@ -138,6 +205,7 @@ function uploadWithProgress(
   onProgress?: (n: number) => void,
 ): Promise<void> {
   const objectRef = storageRef(storage, path);
+  const uploadUid = auth.currentUser?.uid ?? null;
   return new Promise<void>((resolve, reject) => {
     const task = uploadBytesResumable(objectRef, file, { contentType });
     task.on(
@@ -148,7 +216,7 @@ function uploadWithProgress(
           : 0;
         onProgress?.(percent);
       },
-      reject,
+      (error) => { void mediaUploadError(error, uploadUid).then(reject, reject); },
       resolve,
     );
   });
