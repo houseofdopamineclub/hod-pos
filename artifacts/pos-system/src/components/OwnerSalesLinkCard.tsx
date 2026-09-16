@@ -11,6 +11,7 @@ function sharedUrl(token: string): string {
 }
 
 export default function OwnerSalesLinkCard() {
+  const [expanded, setExpanded] = useState(false);
   const [active, setActive] = useState<boolean | null>(null);
   const [link, setLink] = useState("");
   const [busy, setBusy] = useState(false);
@@ -132,19 +133,28 @@ export default function OwnerSalesLinkCard() {
       data-testid="card-owner-sales-link"
       style={{ background: "#fff", border: "2px solid #000", borderRadius: 14, padding: 16, marginBottom: 18, boxShadow: SHADOW }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 14, flexWrap: "wrap" }}>
-        <div>
-          <div style={{ fontSize: 15, fontWeight: 950, letterSpacing: 0.5 }}>🔐 PRIVATE OWNER SALES LINK</div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: "#5F5F5F", marginTop: 5, maxWidth: 760 }}>
-            No login required. View-only Venue Sales and Sales Report summaries—no guest, staff, phone, table, or invoice data.
-          </div>
-        </div>
+      <button
+        type="button"
+        data-testid="toggle-owner-sales-link"
+        aria-expanded={expanded}
+        aria-controls="owner-sales-link-content"
+        onClick={() => setExpanded(value => !value)}
+        style={{ display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", gap: 14, flexWrap: "wrap", border: 0, padding: 0, background: "transparent", color: "#000", textAlign: "left", cursor: "pointer" }}
+      >
+        <span style={{ fontSize: 15, fontWeight: 950, letterSpacing: 0.5 }}>🔐 PRIVATE OWNER SALES LINK</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <span
           data-testid="status-owner-sales-link"
           style={{ border: "2px solid #000", borderRadius: 999, padding: "5px 10px", fontSize: 11, fontWeight: 900, background: active ? "#B7F4C0" : "#FFD6D6" }}
         >
           {active == null ? "CHECKING…" : active ? "ACTIVE" : "OFF"}
         </span>
+        <span aria-hidden="true" style={{ fontSize: 18 }}>{expanded ? "▴" : "▾"}</span>
+        </span>
+      </button>
+      <div id="owner-sales-link-content" hidden={!expanded}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: "#5F5F5F", marginTop: 9, maxWidth: 760 }}>
+        No login required. View-only Venue Sales and Sales Report summaries—no guest, staff, phone, table, or invoice data.
       </div>
       <div style={{ display: "flex", gap: 9, flexWrap: "wrap", marginTop: 14 }}>
         {!active ? (
@@ -196,6 +206,7 @@ export default function OwnerSalesLinkCard() {
         ) : null}
       </div>
       {message ? <div data-testid="status-owner-sales-link-message" style={{ marginTop: 10, fontSize: 12, fontWeight: 800 }}>{message}</div> : null}
+      </div>
     </section>
   );
 }

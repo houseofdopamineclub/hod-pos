@@ -4,20 +4,31 @@ export const OWNER_DAILY_WHATSAPP_ENDPOINT =
   "https://asia-south1-hod-tickets.cloudfunctions.net/ownerDailyWhatsAppAdmin";
 
 const TIMEOUT_MS = 15_000;
+const SETTINGS_SCHEMA_VERSION = 2;
+export const OWNER_DAILY_WHATSAPP_TEMPLATE_NAME = "hod_owner_morning_sales_v2";
+export const OWNER_DAILY_WHATSAPP_TEMPLATE_LANGUAGE = "en";
+export const LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME = "hod_owner_morning_sales";
+
+export type OwnerDailyWhatsAppRecipient = {
+  phone: string;
+  consent: boolean;
+};
 
 export type OwnerDailyWhatsAppSettings = {
   enabled: boolean;
-  recipient: string;
+  recipients: OwnerDailyWhatsAppRecipient[];
   templateName: string;
   templateLanguage: string;
-  recipientConsent: boolean;
   templateConfirmed: boolean;
+  revision: number;
 };
 
 export type OwnerDailyWhatsAppLastRun = {
   night: string;
   status: string;
   at: string;
+  reportStatus?: string;
+  recipients?: Array<{ phone: string; status: string; errorCode?: string }>;
   errorCode?: string;
 };
 
@@ -30,6 +41,13 @@ export type OwnerDailyWhatsAppPreview = {
 };
 
 export type OwnerDailyWhatsAppSettingsResponse = {
+  schemaVersion: number;
+  revision: number;
+  storageSchemaVersion: number;
+  capabilities: {
+    multiRecipient: boolean;
+    maxRecipients: number;
+  };
   settings: OwnerDailyWhatsAppSettings;
   lastRun: OwnerDailyWhatsAppLastRun | null;
 };
@@ -47,11 +65,11 @@ export class OwnerDailyWhatsAppApiError extends Error {
 
 export const DEFAULT_OWNER_DAILY_WHATSAPP_SETTINGS: OwnerDailyWhatsAppSettings = {
   enabled: false,
-  recipient: "",
+  recipients: [],
   templateName: "",
   templateLanguage: "",
-  recipientConsent: false,
   templateConfirmed: false,
+  revision: 0,
 };
 
 type JsonRecord = Record<string, unknown>;
@@ -64,23 +82,45 @@ function protocolError(message: string): OwnerDailyWhatsAppApiError {
   return new OwnerDailyWhatsAppApiError("invalid_response", 200, message);
 }
 
-function parseSettings(value: unknown): OwnerDailyWhatsAppSettings {
+function parseSettings(value: unknown, schemaVersion: number): OwnerDailyWhatsAppSettings {
   if (!isRecord(value)
       || typeof value.enabled !== "boolean"
-      || typeof value.recipient !== "string"
       || typeof value.templateName !== "string"
       || typeof value.templateLanguage !== "string"
-      || typeof value.recipientConsent !== "boolean"
       || typeof value.templateConfirmed !== "boolean") {
     throw protocolError("The owner daily WhatsApp endpoint returned invalid settings.");
   }
+  let recipients: OwnerDailyWhatsAppRecipient[];
+  if (Array.isArray(value.recipients)) {
+    recipients = value.recipients.map((row) => {
+      if (!isRecord(row) || typeof row.phone !== "string" || typeof row.consent !== "boolean") {
+        throw protocolError("The owner daily WhatsApp endpoint returned invalid owner recipients.");
+      }
+      return { phone: row.phone, consent: row.consent };
+    });
+  } else if (typeof value.recipient === "string" && typeof value.recipientConsent === "boolean") {
+    // The deployed singleton function is readable during rollout. It is
+    // projected to one row, but never sent back to that endpoint as a list.
+    recipients = [{ phone: value.recipient, consent: value.recipientConsent }];
+  } else {
+    throw protocolError("The owner daily WhatsApp endpoint returned invalid owner recipients.");
+  }
+  if (recipients.length > 20) {
+    throw protocolError("The owner daily WhatsApp endpoint returned too many owner recipients.");
+  }
+  const revision = value.revision === undefined && schemaVersion < SETTINGS_SCHEMA_VERSION
+    ? 0
+    : value.revision;
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 0) {
+    throw protocolError("The owner daily WhatsApp endpoint returned invalid settings revision.");
+  }
   return {
     enabled: value.enabled,
-    recipient: value.recipient,
+    recipients,
     templateName: value.templateName,
     templateLanguage: value.templateLanguage,
-    recipientConsent: value.recipientConsent,
     templateConfirmed: value.templateConfirmed,
+    revision,
   };
 }
 
@@ -90,6 +130,12 @@ function parseLastRun(value: unknown): OwnerDailyWhatsAppLastRun | null {
       || typeof value.night !== "string"
       || typeof value.status !== "string"
       || typeof value.at !== "string"
+      || (value.reportStatus !== undefined && typeof value.reportStatus !== "string")
+      || (value.recipients !== undefined && (!Array.isArray(value.recipients)
+        || value.recipients.some((row) => !isRecord(row)
+          || typeof row.phone !== "string"
+          || typeof row.status !== "string"
+          || (row.errorCode !== undefined && typeof row.errorCode !== "string"))))
       || (value.errorCode !== undefined && typeof value.errorCode !== "string")) {
     throw protocolError("The owner daily WhatsApp endpoint returned invalid run status.");
   }
@@ -97,6 +143,17 @@ function parseLastRun(value: unknown): OwnerDailyWhatsAppLastRun | null {
     night: value.night,
     status: value.status,
     at: value.at,
+    ...(value.reportStatus !== undefined ? { reportStatus: value.reportStatus } : {}),
+    ...(value.recipients !== undefined
+      ? {
+        recipients: value.recipients.map((row) => ({
+          phone: String((row as JsonRecord).phone),
+          status: String((row as JsonRecord).status),
+          ...((row as JsonRecord).errorCode !== undefined
+            ? { errorCode: String((row as JsonRecord).errorCode) } : {}),
+        })),
+      }
+      : {}),
     ...(value.errorCode !== undefined ? { errorCode: value.errorCode } : {}),
   };
 }
@@ -105,8 +162,37 @@ function parseSettingsResponse(value: JsonRecord): OwnerDailyWhatsAppSettingsRes
   if (!("settings" in value) || !("lastRun" in value)) {
     throw protocolError("The owner daily WhatsApp endpoint returned an incomplete settings response.");
   }
+  const schemaVersion = typeof value.schemaVersion === "number" ? value.schemaVersion : 1;
+  const responseRevision = value.revision;
+  const storageSchemaVersion = typeof value.storageSchemaVersion === "number"
+    ? value.storageSchemaVersion
+    : schemaVersion;
+  const rawCapabilities = isRecord(value.capabilities) ? value.capabilities : null;
+  const rawMaxRecipients = rawCapabilities?.maxRecipients;
+  const capabilities = schemaVersion === SETTINGS_SCHEMA_VERSION
+    && rawCapabilities?.multiRecipient === true
+    && typeof rawMaxRecipients === "number"
+    && Number.isInteger(rawMaxRecipients)
+    && rawMaxRecipients > 0
+    && rawMaxRecipients <= 20
+    ? {
+      multiRecipient: true,
+      maxRecipients: rawMaxRecipients,
+    }
+    : { multiRecipient: false, maxRecipients: 1 };
+  const settings = parseSettings(value.settings, schemaVersion);
+  const revision = typeof responseRevision === "number" && Number.isInteger(responseRevision)
+    ? responseRevision
+    : settings.revision;
+  if (revision !== settings.revision) {
+    throw protocolError("The owner daily WhatsApp endpoint returned mismatched settings revision.");
+  }
   return {
-    settings: parseSettings(value.settings),
+    schemaVersion,
+    revision,
+    storageSchemaVersion,
+    capabilities,
+    settings,
     lastRun: parseLastRun(value.lastRun),
   };
 }
@@ -130,6 +216,12 @@ function parsePreview(value: unknown): OwnerDailyWhatsAppPreview {
 }
 
 function messageForApiError(code: string, status: number): string {
+  if (code === "settings_conflict") {
+    return "These settings changed in another Boss tab. Reload the current settings, review your edits, and save again.";
+  }
+  if (code === "legacy_client_unsupported" || code === "backend_upgrade_required") {
+    return "The backend must be updated before this multi-recipient list can be saved. Update the backend first; no list was written.";
+  }
   if (
     status === 404
     || status >= 500
@@ -147,6 +239,9 @@ function messageForApiError(code: string, status: number): string {
   }
   return `The ownerDailyWhatsAppAdmin endpoint rejected the request (${code}).`;
 }
+
+let lastServerSchemaVersion = 0;
+let lastServerCapabilities = { multiRecipient: false, maxRecipients: 1 };
 
 async function post(body: Record<string, unknown>): Promise<JsonRecord> {
   const user = auth.currentUser;
@@ -199,6 +294,8 @@ async function post(body: Record<string, unknown>): Promise<JsonRecord> {
       messageForApiError(returnedCode, response.status),
     );
   }
+  // Only parsed settings responses establish capabilities. Preview has no
+  // capability payload and must not invalidate a successful GET handshake.
   return json;
 }
 
@@ -208,7 +305,11 @@ async function post(body: Record<string, unknown>): Promise<JsonRecord> {
  * disabled and saved without losing the operator's draft.
  */
 export function isE164Recipient(recipient: string): boolean {
-  return /^\+[1-9]\d{7,14}$/.test(recipient);
+  return /^\+[1-9]\d{7,14}$/.test(normalizeRecipient(recipient));
+}
+
+export function normalizeRecipient(recipient: string): string {
+  return recipient.replace(/[\s()-]/g, "");
 }
 
 export function validateOwnerDailyWhatsAppSettings(
@@ -216,11 +317,28 @@ export function validateOwnerDailyWhatsAppSettings(
 ): string[] {
   if (!settings.enabled) return [];
   const errors: string[] = [];
-  if (!isE164Recipient(settings.recipient)) {
-    errors.push("Recipient must be an E.164 number, for example +919876543210.");
+  if (settings.recipients.length === 0) {
+    errors.push("Add at least one WhatsApp owner before enabling the report.");
   }
-  if (!settings.recipientConsent) {
-    errors.push("Confirm that the WhatsApp recipient has opted in.");
+  const seen = new Set<string>();
+  settings.recipients.forEach((recipient, index) => {
+    const normalized = normalizeRecipient(recipient.phone);
+    if (!isE164Recipient(recipient.phone)) {
+      errors.push(`Owner ${index + 1} must use E.164 format, for example +919876543210.`);
+    } else if (seen.has(normalized)) {
+      errors.push(`Owner ${index + 1} duplicates another WhatsApp number.`);
+    } else {
+      seen.add(normalized);
+    }
+    if (!recipient.consent) {
+      errors.push(`Confirm WhatsApp opt-in for owner ${index + 1}.`);
+    }
+  });
+  if (settings.recipients.length > 20) {
+    errors.push("A maximum of 20 WhatsApp owners is supported.");
+  }
+  if (settings.templateName === LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME) {
+    errors.push(`Template update required: use ${OWNER_DAILY_WHATSAPP_TEMPLATE_NAME} for the 12-parameter report.`);
   }
   if (!settings.templateConfirmed) {
     errors.push("Confirm that the approved template is ready for this use.");
@@ -230,14 +348,46 @@ export function validateOwnerDailyWhatsAppSettings(
 
 export async function serverGetOwnerDailyWhatsApp(): Promise<OwnerDailyWhatsAppSettingsResponse> {
   const json = await post({ action: "get" });
-  return parseSettingsResponse(json);
+  const response = parseSettingsResponse(json);
+  lastServerSchemaVersion = response.schemaVersion;
+  lastServerCapabilities = response.capabilities;
+  return response;
 }
 
 export async function serverSaveOwnerDailyWhatsApp(
   settings: OwnerDailyWhatsAppSettings,
+  mode: "normal" | "disable" = "normal",
 ): Promise<OwnerDailyWhatsAppSettingsResponse> {
-  const json = await post({ action: "save", ...settings });
-  return parseSettingsResponse(json);
+  if (lastServerSchemaVersion < SETTINGS_SCHEMA_VERSION) {
+    throw new OwnerDailyWhatsAppApiError(
+      "backend_upgrade_required",
+      409,
+      messageForApiError("backend_upgrade_required", 409),
+    );
+  }
+  if (!lastServerCapabilities.multiRecipient || lastServerCapabilities.maxRecipients > 20) {
+    throw new OwnerDailyWhatsAppApiError(
+      "backend_upgrade_required",
+      409,
+      messageForApiError("backend_upgrade_required", 409),
+    );
+  }
+  if (mode === "normal" && settings.recipients.length > lastServerCapabilities.maxRecipients) {
+    throw new OwnerDailyWhatsAppApiError(
+      "too_many_recipients", 400,
+      `This backend supports at most ${lastServerCapabilities.maxRecipients} owners.`,
+    );
+  }
+  const json = await post({
+    action: "save",
+    ...settings,
+    ...(mode === "normal" ? { expectedRevision: settings.revision } : {}),
+    ...(mode === "disable" ? { disableOnly: true } : {}),
+  });
+  const response = parseSettingsResponse(json);
+  lastServerSchemaVersion = response.schemaVersion;
+  lastServerCapabilities = response.capabilities;
+  return response;
 }
 
 export async function serverPreviewOwnerDailyWhatsApp(
