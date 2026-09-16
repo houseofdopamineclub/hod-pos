@@ -5,9 +5,14 @@ export const OWNER_DAILY_WHATSAPP_ENDPOINT =
 
 const TIMEOUT_MS = 15_000;
 const SETTINGS_SCHEMA_VERSION = 2;
-export const OWNER_DAILY_WHATSAPP_TEMPLATE_NAME = "hod_owner_morning_sales_v2";
+export const OWNER_DAILY_WHATSAPP_TEMPLATE_NAME = "hod_owner_morning_sales_v3";
 export const OWNER_DAILY_WHATSAPP_TEMPLATE_LANGUAGE = "en";
 export const LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME = "hod_owner_morning_sales";
+export const PREVIOUS_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME = "hod_owner_morning_sales_v2";
+export const LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAMES = [
+  LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME,
+  PREVIOUS_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME,
+] as const;
 
 export type OwnerDailyWhatsAppRecipient = {
   phone: string;
@@ -337,8 +342,10 @@ export function validateOwnerDailyWhatsAppSettings(
   if (settings.recipients.length > 20) {
     errors.push("A maximum of 20 WhatsApp owners is supported.");
   }
-  if (settings.templateName === LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME) {
-    errors.push(`Template update required: use ${OWNER_DAILY_WHATSAPP_TEMPLATE_NAME} for the 12-parameter report.`);
+  if (LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAMES.includes(
+    settings.templateName as typeof LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAMES[number],
+  )) {
+    errors.push(`Template update required: use ${OWNER_DAILY_WHATSAPP_TEMPLATE_NAME} for the 16-parameter report.`);
   }
   if (!settings.templateConfirmed) {
     errors.push("Confirm that the approved template is ready for this use.");

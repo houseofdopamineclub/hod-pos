@@ -382,7 +382,7 @@ export default function OwnerDailyWhatsAppCard() {
               role="alert"
               style={{ marginBottom: 13, padding: 10, border: "2px solid #000", borderRadius: 8, background: "#FFF4D6", fontSize: 12, fontWeight: 800 }}
             >
-              Use the approved 12-parameter template {OWNER_DAILY_WHATSAPP_TEMPLATE_NAME} ({OWNER_DAILY_WHATSAPP_TEMPLATE_LANGUAGE}) before enabling. Meta approval is managed separately; this card never approves it. The old 11-parameter template cannot be enabled or sent.
+              Use the approved 16-parameter template {OWNER_DAILY_WHATSAPP_TEMPLATE_NAME} ({OWNER_DAILY_WHATSAPP_TEMPLATE_LANGUAGE}) before enabling. Meta approval is managed separately; this card never approves it. The old v1/v2 templates cannot be enabled or sent.
             </div>
             {legacyBackend ? (
               <div

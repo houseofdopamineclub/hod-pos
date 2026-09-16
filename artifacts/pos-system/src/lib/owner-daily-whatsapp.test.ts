@@ -14,7 +14,7 @@ const adminSource = readFileSync(new URL("../pages/AdminPage.tsx", import.meta.u
 test("real client preserves capabilities through preview and enforces advertised owner limit", async () => {
   const settings = {
     revision: 3, enabled: false, recipients: [{ phone: "+919000000000", consent: true }],
-    templateName: "hod_owner_morning_sales_v2", templateLanguage: "en", templateConfirmed: true,
+    templateName: "hod_owner_morning_sales_v3", templateLanguage: "en", templateConfirmed: true,
   };
   const response = {
     ok: true, revision: 3, schemaVersion: 2, storageSchemaVersion: 2,
@@ -74,6 +74,8 @@ test("owner daily WhatsApp card protects disabled drafts and remains read-only f
   assert.match(clientSource, /schemaVersion === SETTINGS_SCHEMA_VERSION/);
   assert.match(clientSource, /expectedRevision: settings\.revision/);
   assert.match(clientSource, /LEGACY_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME/);
+  assert.match(clientSource, /PREVIOUS_OWNER_DAILY_WHATSAPP_TEMPLATE_NAME/);
+  assert.match(clientSource, /16-parameter report/);
   assert.match(clientSource, /Template update required/);
   assert.doesNotMatch(cardSource, /localStorage/);
 });
