@@ -1,3 +1,13 @@
+import { useStaff } from "../lib/staff-context";
+import { canAccessBossMode } from "../lib/mode-access";
+import { DriveImportModal } from "../components/event-media/DriveImportModal";
+import {
+  listDriveFolder,
+  extractDriveFile,
+  publishDriveItems,
+  type DriveExtractResult,
+  type DrivePublishItem,
+} from "../lib/event-drive";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   subscribeToHodEvents, createHodEvent, updateHodEvent, updateHodEventImageOnly,
@@ -124,6 +134,9 @@ export default function EventsAdmin() {
   const [busy, setBusy] = useState<string>("");
   const [filter, setFilter] = useState<StatusFilter>("upcoming");
   const [query, setQuery] = useState("");
+  const [driveImportOpen, setDriveImportOpen] = useState(false);
+  const { currentStaff } = useStaff();
+  const isBoss = canAccessBossMode(currentStaff);
   const optimizeRunning = useRef(false);
   // 🆕 2026-06-27 (Khushi) — in-app popup state. The old delete used
   // window.prompt("type DELETE") which SILENTLY failed when she typed lowercase
@@ -388,6 +401,12 @@ export default function EventsAdmin() {
             {busy.startsWith("optimize-") ? `⏳ ${busy.replace("optimize-", "")}` :
              busy === "optimize-all" ? "⏳ Starting…" : "🚀 Optimize Posters"}
           </button>
+          {isBoss && (
+            <button onClick={() => setDriveImportOpen(true)}
+              style={{ padding: "8px 16px", fontSize: 13, fontWeight: 900, cursor: "pointer", background: "#FF90E8", color: "#000", border: "2px solid #000", boxShadow: SHADOW_MD }}>
+              Upload Drive Link
+            </button>
+          )}
           <button onClick={startNew}
             style={{ padding: "8px 16px", fontSize: 13, fontWeight: 900, cursor: "pointer", background: "#F2C744", color: "#000", border: "2px solid #000", boxShadow: SHADOW_MD }}>
             + Add Event
@@ -466,6 +485,7 @@ export default function EventsAdmin() {
       )}
     </div>
     {modals}
+    {driveImportOpen && <DriveImportModal onClose={() => setDriveImportOpen(false)} onDone={() => {}} />}
     </>
   );
 }
