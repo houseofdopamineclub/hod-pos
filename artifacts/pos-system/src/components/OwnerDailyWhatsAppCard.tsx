@@ -1,3 +1,4 @@
+import MonthlyOwnerWhatsAppCard from "./MonthlyOwnerWhatsAppCard";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   DEFAULT_OWNER_DAILY_WHATSAPP_SETTINGS,
@@ -628,6 +629,7 @@ export default function OwnerDailyWhatsAppCard() {
           </div>
         ) : null}
       </div>
+      <MonthlyOwnerWhatsAppCard />
     </section>
   );
 }
