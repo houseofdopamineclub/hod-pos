@@ -418,6 +418,16 @@ export interface WhatsAppInboxCursor {
   id: string;
 }
 
+export interface BotInboundFailure {
+  id: string;
+  channel: "whatsapp" | "instagram";
+  conversationKey: string;
+  reason: string;
+  atMs: number;
+  unresolved: boolean;
+  acknowledgedAtMs?: number;
+}
+
 export interface WhatsAppInboxConversation {
   id: string;
   conversationId: string;
@@ -433,6 +443,13 @@ export interface WhatsAppInboxConversation {
   botPaused: boolean;
   takeoverBy?: string;
   takeoverByName?: string;
+  botFailure?: {
+    id: string;
+    reason: string;
+    atMs: number;
+    unresolved: boolean;
+    acknowledgedAtMs?: number;
+  };
 }
 
 export interface WhatsAppInboxMessage {
@@ -547,4 +564,21 @@ export async function serverResumeWhatsAppBot(conversationId: string): Promise<v
 
 export async function serverMarkWhatsAppConversationRead(conversationId: string): Promise<void> {
   await whatsappInboxPost({ action: "mark_read", conversationId });
+}
+
+export async function serverAcknowledgeWhatsAppBotFailure(conversationId: string, failureId: string): Promise<void> {
+  await whatsappInboxPost({ action: "ack_bot_failure", conversationId, failureId });
+}
+
+export async function serverFetchBotInboundFailures(
+  cursor: WhatsAppInboxCursor | null = null,
+  pageSize = 30,
+): Promise<{ data: BotInboundFailure[]; nextCursor: WhatsAppInboxCursor | null }> {
+  const json = await whatsappInboxPost({ action: "bot_failures", cursor, pageSize });
+  return {
+    data: Array.isArray(json.data) ? json.data as unknown as BotInboundFailure[] : [],
+    nextCursor: json.nextCursor && typeof json.nextCursor === "object"
+      ? json.nextCursor as unknown as WhatsAppInboxCursor
+      : null,
+  };
 }

@@ -13,6 +13,7 @@ import {
   serverTakeOverWhatsAppConversation,
   serverResumeWhatsAppBot,
   serverMarkWhatsAppConversationRead,
+  serverAcknowledgeWhatsAppBotFailure,
   type WhatsAppInboxConversation,
   type WhatsAppInboxMessage,
   type WhatsAppInboxCursor,
@@ -24,6 +25,19 @@ const ATTACHMENT_MIMES: Record<string, string> = {
 };
 const EMOJIS = ["😀", "😂", "😊", "😍", "🙏", "👍", "🎉", "❤️", "✅", "📍", "📞", "🍻", "🥂", "🔥", "✨", "👋"];
 const WHATSAPP_FIRST_PAGE_KEY = "conversations:first";
+
+// Only show staff-facing explanations. Server reason codes are never inserted as HTML.
+const BOT_FAILURE_REASONS: Record<string, string> = {
+  interrupted_unknown_outcome: "The bot was interrupted; the outcome of its last action is unknown.",
+  sender_not_configured: "The WhatsApp sender is not configured.",
+  processing_failed: "The bot could not process this message.",
+  send_failed_or_fenced: "The bot could not complete its response.",
+  no_reply_attempted: "The bot did not attempt a reply.",
+};
+
+function botFailureDescription(reason: string): string {
+  return BOT_FAILURE_REASONS[reason] || "The bot could not complete this message.";
+}
 
 type ConversationPage = {
   data: WhatsAppInboxConversation[];
@@ -103,6 +117,8 @@ export default function WhatsAppInboxPage() {
   const [hasMoreConv, setHasMoreConv] = useState(false);
   const [convLoading, setConvLoading] = useState(false);
   const [convError, setConvError] = useState("");
+  const [reviewingFailure, setReviewingFailure] = useState<string | null>(null);
+  const [reviewError, setReviewError] = useState<{ conversationId: string; failureId: string; message: string } | null>(null);
 
   const [search, setSearch] = useState("");
 
@@ -175,6 +191,8 @@ export default function WhatsAppInboxPage() {
     pendingMarkReadRef.current.clear();
     setDraft("");
     setSendError("");
+    setReviewError(null);
+    setReviewingFailure(null);
     setAttachment(null);
   }), []);
 
@@ -195,6 +213,8 @@ export default function WhatsAppInboxPage() {
       pendingMarkReadRef.current.clear();
       setDraft("");
       setSendError("");
+      setReviewError(null);
+      setReviewingFailure(null);
       setAttachment(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
@@ -214,6 +234,8 @@ export default function WhatsAppInboxPage() {
     pendingMarkReadRef.current.clear();
     setDraft("");
     setSendError("");
+    setReviewError(null);
+    setReviewingFailure(null);
     setAttachment(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }, [sessionIdentity]);
@@ -481,6 +503,7 @@ export default function WhatsAppInboxPage() {
     pendingRequestKeyRef.current = null;
     if (fileInputRef.current) fileInputRef.current.value = "";
     setSendError("");
+    setReviewError(null);
 
     if (threadId) {
       isFirstLoadRef.current = true;
@@ -693,6 +716,38 @@ export default function WhatsAppInboxPage() {
       conversationCache.markStale(identity, WHATSAPP_FIRST_PAGE_KEY);
     } catch (e: any) {
       alert(e.message || "Failed to resume bot");
+    }
+  };
+
+  const handleAcknowledgeFailure = async (conversationId: string, failureId: string) => {
+    if (!sessionIdentity || reviewingFailure) return;
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    setReviewingFailure(failureId);
+    setReviewError(null);
+    try {
+      await serverAcknowledgeWhatsAppBotFailure(conversationId, failureId);
+      if (identityRef.current !== identity || authGenerationRef.current !== authGeneration) return;
+      const reviewed = (c: WhatsAppInboxConversation) =>
+        c.id === conversationId && c.botFailure?.id === failureId
+          ? { ...c, botFailure: { ...c.botFailure, unresolved: false } }
+          : c;
+      setConversations(prev => prev.map(reviewed));
+      conversationCache.update(identity, page => ({ ...page, data: page.data.map(reviewed) }));
+      conversationCache.markStale(identity);
+      // Fetch the authoritative list; the acknowledgement neither replays the
+      // message nor changes the bot's paused/takeover state.
+      await loadConvs(null, true);
+    } catch (e) {
+      if (identityRef.current === identity && authGenerationRef.current === authGeneration) {
+        setReviewError({
+          conversationId,
+          failureId,
+          message: e instanceof Error ? e.message : "Could not mark bot failure reviewed. Please retry.",
+        });
+      }
+    } finally {
+      if (identityRef.current === identity && authGenerationRef.current === authGeneration) setReviewingFailure(null);
     }
   };
 
@@ -916,6 +971,11 @@ export default function WhatsAppInboxPage() {
                       </div>
                     )}
                   </div>
+                  {c.botFailure?.unresolved === true && (
+                    <div className="self-start border border-[#B83227] bg-[#FFF0F0] px-1.5 py-0.5 text-[10px] font-black text-[#B83227]" data-testid={`badge-bot-failure-${c.id}`}>
+                      Bot needs review
+                    </div>
+                  )}
                   </div>
 
                   {c.botPaused && (
@@ -983,6 +1043,29 @@ export default function WhatsAppInboxPage() {
                   )}
                 </div>
               </div>
+
+              {activeConv?.botFailure?.unresolved === true && (
+                <div className="flex-none border-b-2 border-[#B83227] bg-[#FFF0F0] p-3 text-xs text-[#82251F]" role="alert" data-testid={`alert-bot-failure-${activeConv.id}`}>
+                  <div className="font-black uppercase">Bot needs review</div>
+                  <p className="mt-1 font-semibold" data-testid={`text-bot-failure-reason-${activeConv.id}`}>
+                    {botFailureDescription(activeConv.botFailure.reason)}
+                    {activeConv.botFailure.atMs > 0 && ` · ${formatTime(activeConv.botFailure.atMs)}`}
+                  </p>
+                  <p className="mt-1">Review the customer message and booking before responding. Marking reviewed does not retry the bot or resume a staff takeover.</p>
+                  {reviewError?.conversationId === activeConv.id && reviewError.failureId === activeConv.botFailure.id && (
+                    <p className="mt-2 font-bold" data-testid={`error-bot-failure-${activeConv.id}`}>{reviewError.message}</p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleAcknowledgeFailure(activeConv.id, activeConv.botFailure!.id)}
+                    disabled={!!reviewingFailure}
+                    className="mt-2 border-2 border-black bg-white px-3 py-1.5 font-black uppercase text-black shadow-[2px_2px_0px_#000] disabled:opacity-50"
+                    data-testid={`button-ack-bot-failure-${activeConv.id}`}
+                  >
+                    {reviewingFailure === activeConv.botFailure.id ? "Marking reviewed…" : "Mark reviewed"}
+                  </button>
+                </div>
+              )}
 
               {/* Messages Area */}
               <div
