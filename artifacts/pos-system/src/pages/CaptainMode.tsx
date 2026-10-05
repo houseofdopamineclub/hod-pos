@@ -4416,6 +4416,7 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
   const MENU_ITEMS = useEffectiveMenu();
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
+  const [showAllCategories, setShowAllCategories] = useState(false);
   // 🔴 2026-05-12 — Wallet-style 4-tab layout (FOOD / LIQUOR / NAB / SMOKE)
   // mirroring rms-diner.digitory.com so captains see the same shape the
   // customer sees on hodclub.in. Tab is derived from group + isAlcohol.
@@ -4475,7 +4476,7 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
   }, [tab, MENU_ITEMS]);
 
   // Reset the sub-category pill whenever the user switches the big tab.
-  useEffect(() => { setCategory(""); }, [tab]);
+  useEffect(() => { setCategory(""); setShowAllCategories(false); }, [tab]);
 
   // Fuzzy, typo-tolerant search — same algorithm as BarMode and customer wallet.
   const filtered = useMemo(() => {
@@ -4590,7 +4591,7 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
       {/* 🔴 2026-05-12 — Wallet-style search bar + 4 big tabs (FOOD/LIQUOR/NAB/SMOKE)
           + red sub-category strip. Mirrors rms-diner.digitory.com so captains
           see the same shape the customer sees on hodclub.in. */}
-      <div style={{ padding: "10px 16px 0", background: "#fff" }}>
+      <div style={{ padding: "10px 16px 0", background: "#fff", flexShrink: 0, maxHeight: "55vh", overflowY: "auto" }}>
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search"
           style={{ width: "100%", padding: "12px 14px", borderRadius: 6, background: "transparent", border: "1px solid #000", color: "#000", fontSize: 16, outline: "none", boxSizing: "border-box", marginBottom: 10, textAlign: "center" }} />
         {/* 🆕 2026-06-03 v3.206 (Khushi) — each tab is a black-outlined Gumroad
@@ -4623,7 +4624,13 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
             Cap the chip strip to ~2 rows with its own internal scroll so the
             ITEM LIST below always gets the rest of the screen. */}
         {tabCategories.length > 1 && (
-          <div style={{ display: "flex", gap: 6, paddingBottom: 8, flexWrap: "wrap", maxHeight: 72, overflowY: "auto" }}>
+          <>
+          <button type="button" aria-expanded={showAllCategories} aria-controls="captain-order-categories"
+            onClick={() => setShowAllCategories((shown) => !shown)}
+            style={{ display: "block", marginBottom: 8, padding: "8px 12px", background: "#fff", border: "1.5px solid #000", borderRadius: 3, fontWeight: 700, color: "#000", cursor: "pointer" }}>
+            {showAllCategories ? "Show fewer categories" : "Show all categories"}
+          </button>
+          <div id="captain-order-categories" style={{ display: "flex", gap: 6, paddingBottom: 8, flexWrap: "wrap", maxHeight: showAllCategories ? "none" : 72, overflowY: showAllCategories ? "visible" : "auto" }}>
             {/* 🆕 2026-06-26 (Khushi) — chips recolored: pink looked weak. Now a
                 BLACK border on a white chip with a hard Gumroad shadow when idle;
                 the SELECTED chip fills pink and "presses" into its shadow
@@ -4645,6 +4652,7 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
                   color: "#000" }}>{prettyCat(c)}</button>
             ))}
           </div>
+          </>
         )}
         <div style={{ height: 1, background: "#6B6B6B" }} />
       </div>
