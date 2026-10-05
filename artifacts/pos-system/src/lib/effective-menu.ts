@@ -27,14 +27,14 @@
 // still apply downstream exactly as before — this module changes the item POOL,
 // never the money math.
 // ════════════════════════════════════════════════════════════════════════
-import { HOD_MENU_ITEMS, type HodMenuItem } from "./hod-menu";
+import { HOD_MENU_ITEMS, type HodMenuItem } from "./hod-menu.ts";
 import {
   VENUE_MENU_TAB_ORDER,
   defaultVenueMenuTab,
   type VenueMenuItem,
   type VenueMenuTab,
   type VenueMenuTabId,
-} from "./venue-menu";
+} from "./venue-menu.ts";
 import type { MenuCategoryGroup } from "./types";
 
 /** Canonical cross-surface name key (matches filterMenuByLiveCategories). */
@@ -61,13 +61,16 @@ function venueItemToHod(
   it: VenueMenuItem,
   tabId: VenueMenuTabId,
   staticBySlug: Map<string, HodMenuItem>,
+  categoryLabel: string,
 ): HodMenuItem {
   const slug = menuNameSlug(it.n);
   const base = staticBySlug.get(slug);
   return {
     id: base?.id ?? `vm-${slug || Math.random().toString(36).slice(2)}`,
     name: it.n,
-    category: base?.category ?? deriveCategory(tabId, it),
+    category: base?.category ?? (categoryLabel.trim()
+      ? `${tabId}-${categoryLabel.trim().toLowerCase().replace(/\s+/g, "-")}`
+      : deriveCategory(tabId, it)),
     group: base?.group ?? deriveGroup(tabId, it),
     price: it.p, // venueMenu price = base source of truth
     isAlcohol: it.alc,
@@ -107,7 +110,7 @@ export function buildEffectiveMenu(
         const slug = menuNameSlug(it.n);
         if (!slug || seen.has(slug)) continue; // dedupe across tabs
         seen.add(slug);
-        out.push(venueItemToHod(it, tabId, staticBySlug));
+        out.push(venueItemToHod(it, tabId, staticBySlug, cat.cat || ""));
       }
     }
   }

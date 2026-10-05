@@ -7,7 +7,7 @@
 // Why per-tab docs (not per-item)? The wallet renders one tab at a time, so
 // a single subscription per tab is the cheapest read pattern. Each tab doc
 // stays well under Firestore's 1 MiB limit (current full menu ≈ 90 KB).
-import { HOD_MENU_ITEMS, HOD_CATEGORY_LABELS, type HodMenuItem } from "./hod-menu";
+import { HOD_MENU_ITEMS, HOD_CATEGORY_LABELS, type HodMenuItem } from "./hod-menu.ts";
 
 export type VenueMenuTabId = "food" | "liquor" | "nab" | "smoke";
 
