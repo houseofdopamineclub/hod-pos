@@ -34,6 +34,20 @@ export default function MetaTestControls({ e, test, onTest }: { e: PlannedEvent;
 
   return (
     <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px dashed #000", fontSize: 13 }}>
+      {e.copy && (
+        <details style={{ marginBottom: 8 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 800 }}>Ad text</summary>
+          <div style={{ marginTop: 6, background: "#F4F4F0", border: "1.5px solid #000", borderRadius: 6, padding: 10 }}>
+            <div style={{ fontSize: 11, fontWeight: 800, color: "#555" }}>PRIMARY TEXT</div>
+            <div style={{ whiteSpace: "pre-wrap", marginBottom: 8 }}>{e.copy.primaryText}</div>
+            <div style={{ fontSize: 11, fontWeight: 800, color: "#555" }}>HEADLINE</div>
+            <div style={{ marginBottom: 8 }}>{e.copy.headline}</div>
+            <div style={{ fontSize: 11, fontWeight: 800, color: "#555" }}>DESCRIPTION</div>
+            <div>{e.copy.description}</div>
+            <div style={{ fontSize: 11, marginTop: 8, color: "#555" }}>The opening lines come from the event's Description in Events; DJ and genre come from the event too.</div>
+          </div>
+        </details>
+      )}
       {test ? (
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <b style={{ color: "#0A7A2F" }}>Paused test in Meta</b>

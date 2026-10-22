@@ -33,6 +33,7 @@ export type PlannedEvent = {
   start: string;
   end: string;
   poster: string;
+  copy: { primaryText: string; headline: string; description: string };
   post: CreativeRef | null;
   story: CreativeRef | null;
   reel: CreativeRef | null;
