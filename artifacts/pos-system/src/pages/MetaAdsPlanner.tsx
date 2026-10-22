@@ -3,10 +3,11 @@ import {
   getMetaAdsSettings, previewMetaAdsMonth, saveMetaAdsSettings,
   type MetaAdsSettings, type MonthPlan, type OverBudgetRule, type PlannedEvent, type WeekDay,
 } from "@/lib/meta-ads";
+import MetaConnectionCard from "./MetaConnectionCard";
 
 // Boss-only Meta ads planner (phase 1). It plans budgets, schedules and
-// creatives from published events + the month's Drive folder. Meta is not
-// connected yet, so nothing here can create ads or spend money.
+// creatives from published events + the month's Drive folder. The Meta
+// connection check is read-only, so nothing here can create ads or spend money.
 
 const INK = "#000";
 const PINK = "#FF90E8";
@@ -111,9 +112,11 @@ export default function MetaAdsPlanner() {
   return (
     <div>
       <div style={{ ...card, background: "#FFF6C7" }}>
-        <b>Planning only — Meta Ads isn't connected yet.</b> This page shows exactly which ads would be scheduled,
+        <b>Planning only — ads are not created automatically yet.</b> This page shows exactly which ads would be scheduled,
         with what budget and creatives. Nothing is sent to Meta and no money is spent.
       </div>
+
+      <MetaConnectionCard />
 
       <div style={card}>
         <h3 style={{ margin: "0 0 12px", fontWeight: 900 }}>Budget rules</h3>

@@ -119,3 +119,22 @@ export const saveMetaAdsSettings = (settings: MetaAdsSettings) =>
 
 export const previewMetaAdsMonth = (month: string) =>
   post<{ plan: MonthPlan; driveFolder: string; metaConnected: boolean }>({ action: "preview", month });
+
+type MetaItem<T> = ({ ok: true } & T) | { ok: false; error: string };
+
+/** Read-only Meta connection summary. The server never returns the token. */
+export type MetaConnection =
+  | { connected: false; reason: "token_missing" }
+  | {
+      connected: boolean;
+      systemUser: MetaItem<{ name: string }>;
+      adAccount: MetaItem<{
+        id: string; name: string; status: string; currency: string; timezone: string;
+        spendLimit: number | null; spentTowardsLimit: number | null; remainingUnderLimit: number | null;
+      }>;
+      page: MetaItem<{ id: string; name: string }>;
+      instagram: MetaItem<{ id: string; username: string }>;
+      pixel: MetaItem<{ id: string; name: string; lastFired: string | null }>;
+    };
+
+export const checkMetaConnection = () => post<{ meta: MetaConnection }>({ action: "metaCheck" });
