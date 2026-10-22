@@ -64,6 +64,11 @@ const MESSAGES: Record<string, string> = {
   forbidden: "Meta ads planning needs a signed-in Boss account.",
   forbidden_origin: "Use the official POS website.",
   rate_limited: "Too many requests today. Try again tomorrow.",
+  invalid_test_event: "Choose an event from the plan.",
+  test_event_not_ready: "This event isn't ready in the plan any more. Refresh the plan.",
+  test_in_progress: "A test for this event is already being created. Wait a minute.",
+  test_not_found: "No test campaign is recorded for this event.",
+  meta_token_missing: "The Meta key isn't available to the server.",
   invalid_monthly_cap: "Enter a monthly limit of at least ₹1.",
   invalid_budget: "Enter whole-rupee budgets for every day.",
   invalid_rule: "Choose an over-budget rule.",
@@ -138,3 +143,19 @@ export type MetaConnection =
     };
 
 export const checkMetaConnection = () => post<{ meta: MetaConnection }>({ action: "metaCheck" });
+
+export type TestRecord = {
+  state: "created"; eventId: string; date: string; title: string; budget: number;
+  campaignId: string; adsetId: string; ads: { kind: "post" | "reel"; id: string }[]; warnings: string[];
+  alreadyExisted?: boolean;
+};
+export type TestFailure = { state: "failed"; step: string; error: string; warnings: string[] };
+
+export const createMetaTest = (eventId: string, date: string) =>
+  post<{ test: TestRecord | TestFailure }>({ action: "testCreate", eventId, date });
+export const deleteMetaTest = (eventId: string, date: string) =>
+  post<{ deleted: boolean; error?: string }>({ action: "testDelete", eventId, date });
+export const listMetaTests = (month: string) => post<{ tests: TestRecord[] }>({ action: "testList", month });
+
+export const adsManagerLink = (campaignId: string) =>
+  `https://adsmanager.facebook.com/adsmanager/manage/ads?act=1177445106690305&selected_campaign_ids=${encodeURIComponent(campaignId)}`;

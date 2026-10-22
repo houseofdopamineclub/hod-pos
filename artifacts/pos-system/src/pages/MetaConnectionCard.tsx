@@ -52,7 +52,7 @@ export default function MetaConnectionCard() {
                 {meta.adAccount.name} · {meta.adAccount.status} · {meta.adAccount.currency}
                 <div style={{ marginTop: 2 }}>
                   {meta.adAccount.spendLimit === null
-                    ? <b style={{ color: "#B00020" }}>No account spending limit set — set ₹50,000 in Billing → Payment settings.</b>
+                    ? <>No account spending limit — spending stops when the prepaid funds run out.</>
                     : <>Spending limit {inr(meta.adAccount.spendLimit)} · spent {inr(meta.adAccount.spentTowardsLimit ?? 0)} · left {inr(meta.adAccount.remainingUnderLimit ?? 0)}</>}
                 </div>
               </>

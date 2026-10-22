@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import {
   getMetaAdsSettings, previewMetaAdsMonth, saveMetaAdsSettings,
+  listMetaTests, type TestRecord,
   type MetaAdsSettings, type MonthPlan, type OverBudgetRule, type PlannedEvent, type WeekDay,
 } from "@/lib/meta-ads";
 import MetaConnectionCard from "./MetaConnectionCard";
+import MetaTestControls from "./MetaTestControls";
 
 // Boss-only Meta ads planner (phase 1). It plans budgets, schedules and
 // creatives from published events + the month's Drive folder. The Meta
@@ -180,6 +182,16 @@ export default function MetaAdsPlanner() {
 
 function PlanView({ plan }: { plan: MonthPlan }) {
   const ready = plan.events.filter(e => e.status === "ready");
+  const [tests, setTests] = useState<Record<string, TestRecord>>({});
+  useEffect(() => {
+    let alive = true;
+    listMetaTests(plan.monthKey)
+      .then(r => { if (alive) setTests(Object.fromEntries(r.tests.map(t => [`${t.eventId}|${t.date}`, t]))); })
+      .catch(() => { /* the test list is optional; buttons still work */ });
+    return () => { alive = false; };
+  }, [plan.monthKey]);
+  const setTest = (key: string, t: TestRecord | null) =>
+    setTests(prev => { const next = { ...prev }; if (t) next[key] = t; else delete next[key]; return next; });
   return (
     <>
       <div style={{ ...card, display: "flex", gap: 24, flexWrap: "wrap" }}>
@@ -196,7 +208,10 @@ function PlanView({ plan }: { plan: MonthPlan }) {
         {plan.driveWarnings.map((w, i) => <div key={i} style={{ flexBasis: "100%", color: "#8A5A00" }}>⚠ {w.message}</div>)}
       </div>
       {plan.events.length === 0 && <div style={card}>No events found for this month.</div>}
-      {plan.events.map(e => <EventRow key={`${e.eventId}-${e.date}`} e={e} />)}
+      {plan.events.map(e => {
+        const key = `${e.eventId}|${e.date}`;
+        return <EventRow key={key} e={e} test={tests[key] ?? null} onTest={t => setTest(key, t)} />;
+      })}
     </>
   );
 }
@@ -205,7 +220,7 @@ function Stat({ label, value }: { label: string; value: string }) {
   return <div><div style={{ fontSize: 12, fontWeight: 700, color: "#555" }}>{label}</div><div style={{ fontSize: 22, fontWeight: 900 }}>{value}</div></div>;
 }
 
-function EventRow({ e }: { e: PlannedEvent }) {
+function EventRow({ e, test, onTest }: { e: PlannedEvent; test: TestRecord | null; onTest: (t: TestRecord | null) => void }) {
   const status = STATUS[e.status];
   const reel = e.ads.find(a => a.kind === "reel");
   const post = e.ads.find(a => a.kind === "post");
@@ -239,6 +254,7 @@ function EventRow({ e }: { e: PlannedEvent }) {
           </div>
         )}
         {e.warnings.map((w, i) => <div key={i} style={{ fontSize: 13, color: "#8A5A00", marginTop: 2 }}>⚠ {w}</div>)}
+        {(e.status === "ready" || test) && <MetaTestControls e={e} test={test} onTest={onTest} />}
       </div>
     </div>
   );
