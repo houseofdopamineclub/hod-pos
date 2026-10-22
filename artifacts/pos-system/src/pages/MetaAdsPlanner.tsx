@@ -208,9 +208,11 @@ function EventRow({ e }: { e: PlannedEvent }) {
   const post = e.ads.find(a => a.kind === "post");
   return (
     <div style={{ ...card, display: "flex", gap: 14, alignItems: "flex-start", flexWrap: "wrap" }}>
+      {/* Thumbnail only: Drive files are private, so the website poster is the
+          on-screen preview even when the ad itself uses the Drive original. */}
       {e.poster
         ? <img src={e.poster} alt="" width={72} height={72} style={{ border: "2px solid #000", borderRadius: 6, objectFit: "cover" }} />
-        : <div style={{ width: 72, height: 72, border: "2px dashed #000", borderRadius: 6, display: "grid", placeItems: "center", fontSize: 11 }}>No poster</div>}
+        : <div style={{ width: 72, height: 72, border: "2px dashed #000", borderRadius: 6, display: "grid", placeItems: "center", fontSize: 11, textAlign: "center" }}>{e.post ? "Drive 1:1" : "No poster"}</div>}
       <div style={{ flex: 1, minWidth: 220 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <b style={{ fontSize: 16 }}>{e.date} · {e.day.toUpperCase()}</b>
@@ -220,7 +222,14 @@ function EventRow({ e }: { e: PlannedEvent }) {
         {e.status === "ready" && (
           <div style={{ fontSize: 13, lineHeight: 1.6 }}>
             <div><b>{rupees(e.budget)}</b> lifetime{e.budget < e.baseBudget ? ` (from ${rupees(e.baseBudget)})` : ""} · {fmtWhen(e.start)} → {fmtWhen(e.end)}</div>
-            {post && post.kind === "post" && <div>Post ad: 1:1 poster{e.story ? ` + story “${e.story.name}”` : ""} · {post.placements.join(", ")}</div>}
+            {post && post.kind === "post" && (
+              <div>
+                Post ad: {post.feed.source === "drive"
+                  ? `“${post.feed.name}” from Drive${post.feed.width ? ` (${post.feed.width}×${post.feed.height})` : ""}`
+                  : "website poster"}
+                {e.story ? ` + story “${e.story.name}”` : ""} · {post.placements.join(", ")}
+              </div>
+            )}
             {reel && reel.kind === "reel" && e.reel && (
               <div>Reel ad: “{e.reel.name}” · on {reel.activeWindows.map(w => `${fmtWhen(w.start)} → ${fmtWhen(w.end)}`).join("; ")}</div>
             )}

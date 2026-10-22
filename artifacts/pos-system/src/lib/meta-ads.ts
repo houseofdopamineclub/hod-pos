@@ -18,7 +18,9 @@ export type MetaAdsSettings = {
   driveFolders: Record<string, string>;
 };
 
-export type CreativeRef = { fileId: string; name: string; mimeType: string; folderName: string };
+export type CreativeRef = {
+  fileId: string; name: string; mimeType: string; folderName: string; width?: number; height?: number;
+};
 
 export type PlannedEvent = {
   eventId: string;
@@ -31,10 +33,15 @@ export type PlannedEvent = {
   start: string;
   end: string;
   poster: string;
+  post: CreativeRef | null;
   story: CreativeRef | null;
   reel: CreativeRef | null;
   ads: Array<
-    | { kind: "post"; placements: string[] }
+    | {
+        kind: "post";
+        placements: string[];
+        feed: ({ source: "drive" } & CreativeRef) | { source: "website"; url: string };
+      }
     | { kind: "reel"; activeWindows: { start: string; end: string }[] }
   >;
   warnings: string[];
