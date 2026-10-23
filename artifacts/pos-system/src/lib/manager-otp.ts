@@ -125,6 +125,21 @@ export function clearManagerDiscountOtp(ctx: OtpContext | string): void {
   otpCache.delete(key);
 }
 
+// ════════════════════════════════════════════════════════════════════════
+// 2026-10-23 (owner) — automatic WhatsApp approval codes are OFF. Every
+// Captain/Door/Bar/Kitchen/Fix-payment approval now uses the Manager PIN only,
+// so the two manager phones stop getting a code each time the box opens.
+// Owner-initiated PIN changes in Admin still use getManagerDiscountOtp.
+// ════════════════════════════════════════════════════════════════════════
+export const MANAGER_APPROVAL_WHATSAPP_OTP = false;
+export const OTP_OFF: OtpRequestResult = { ok: false, otpId: null, sentTo: 0 };
+
+/** Approval-gate wrapper: sends nothing while MANAGER_APPROVAL_WHATSAPP_OTP is off. */
+export async function getManagerApprovalOtp(ctx: OtpContext): Promise<OtpRequestResult> {
+  if (!MANAGER_APPROVAL_WHATSAPP_OTP) return OTP_OFF;
+  return getManagerDiscountOtp(ctx);
+}
+
 /** Verify a captain-entered code against the server. Single-use + 10-min
  *  expiry are enforced server-side. Returns true ONLY on a confirmed match.
  *  Never throws — any error returns false (the PIN fallback still applies). */

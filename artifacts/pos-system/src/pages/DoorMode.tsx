@@ -22,7 +22,7 @@ import {
   type HodBooking, type HodGuestlistEntry, type HodTableReservation, type HodCover,
 } from "@/lib/firestore-hod";
 import { subscribeToEdcDefaultVendor } from "@/lib/firestore";
-import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
+import { getManagerDiscountOtp, getManagerApprovalOtp, MANAGER_APPROVAL_WHATSAPP_OTP, OTP_OFF, verifyManagerDiscountOtp, clearManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
 import { auth } from "@/lib/firebase";
 
@@ -68,20 +68,21 @@ async function requireDoorManagerPin(reason: string): Promise<boolean> {
 // Returns true only on a confirmed OTP or PIN. Fail-open: if the WhatsApp send
 // fails (weak venue wifi) the present manager approves with the PIN instead.
 async function requireDoorManagerApproval(reason: string, ctx: OtpContext): Promise<boolean> {
-  const closeSendBusy = centeredBusy(
-    "📲 Sending approval code to the manager…\n\nPlease wait — don't tap anything.",
-    true,
-  );
-  let otp: Awaited<ReturnType<typeof getManagerDiscountOtp>>;
+  let otp: Awaited<ReturnType<typeof getManagerDiscountOtp>> = OTP_OFF;
+  const closeSendBusy = MANAGER_APPROVAL_WHATSAPP_OTP
+    ? centeredBusy("📲 Sending approval code to the manager…\n\nPlease wait — don't tap anything.", true)
+    : () => {};
   try {
-    otp = await getManagerDiscountOtp(ctx);
+    otp = await getManagerApprovalOtp(ctx);
   } finally {
     closeSendBusy();
   }
   const sent = otp.ok && otp.sentTo > 0;
   const head = sent
     ? `📲 A 6-digit code was sent to the manager's WhatsApp.\nEnter the CODE below — or the Manager PIN.\n\n`
-    : `⚠️ Couldn't send the WhatsApp code (network).\nEnter the Manager PIN to approve.\n\n`;
+    : MANAGER_APPROVAL_WHATSAPP_OTP
+      ? `⚠️ Couldn't send the WhatsApp code (network).\nEnter the Manager PIN to approve.\n\n`
+      : `🔐 Enter the Manager PIN to approve.\n\n`;
   let verifiedViaOtp = false;
   const entered = await centeredPinPrompt(head + reason, true, async (val) => {
     const v = (val || "").trim();

@@ -22,7 +22,7 @@ import { logAudit } from "@/lib/firestore";
 import { getOperationalNightStr } from "@/lib/utils-pos";
 import { invalidateNightSummary } from "@/lib/venue-sales";
 import {
-  getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp,
+  getManagerApprovalOtp, MANAGER_APPROVAL_WHATSAPP_OTP, verifyManagerDiscountOtp, clearManagerDiscountOtp,
 } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
 
@@ -153,7 +153,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
   const beginApprove = async () => {
     if (!sel || !newMethod) return;
     setErr(""); setCode(""); setStep("approve"); setBusy(true);
-    const res = await getManagerDiscountOtp({ by: staffName, tableId: otpKey });
+    const res = await getManagerApprovalOtp({ by: staffName, tableId: otpKey });
     if (alive.current) {
       setOtpId(res.ok ? res.otpId : null);
       setOtpSentTo(res.ok ? res.sentTo : 0);
@@ -164,7 +164,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
   const applyFix = async () => {
     if (!sel || !newMethod || busy) return;
     const entered = code.trim();
-    if (entered.length < 4) { setErr("Enter the manager's WhatsApp code (or the Manager PIN)."); return; }
+    if (entered.length < 4) { setErr(MANAGER_APPROVAL_WHATSAPP_OTP ? "Enter the manager's WhatsApp code (or the Manager PIN)." : "Enter the Manager PIN."); return; }
     setBusy(true); setErr("");
     try {
       // PIN fallback FIRST — local, instant, always works for a present
@@ -173,7 +173,7 @@ export default function FixPaymentModal({ staffName, onClose }: {
       if (await checkManagerPin(entered)) approvedVia = "manager-pin";
       else if (otpId && await verifyManagerDiscountOtp(otpId, entered)) approvedVia = "whatsapp-otp";
       if (!approvedVia) {
-        setErr("❌ Code didn't match. Enter the WhatsApp OTP or the Manager PIN.");
+        setErr(MANAGER_APPROVAL_WHATSAPP_OTP ? "❌ Code didn't match. Enter the WhatsApp OTP or the Manager PIN." : "❌ Wrong Manager PIN.");
         setBusy(false); setCode("");
         return;
       }
@@ -399,12 +399,13 @@ export default function FixPaymentModal({ staffName, onClose }: {
               Relabel ₹{rowAmount(sel).toLocaleString("en-IN")}: {rowModeLabel(sel)} → {METHOD_LABEL[newMethod].replace(/^\S+\s/, "")}
             </div>
             <div style={{ fontSize: 12, fontWeight: 700, color: "#6B6B6B", marginBottom: 8 }}>
-              {busy && !otpId ? "Sending WhatsApp code to the managers…"
+              {!MANAGER_APPROVAL_WHATSAPP_OTP ? "🔐 A present manager approves with the Manager PIN."
+                : busy && !otpId ? "Sending WhatsApp code to the managers…"
                 : otpId && otpSentTo > 0 ? `📲 A 6-digit code was WhatsApp'd to ${otpSentTo} manager phone${otpSentTo === 1 ? "" : "s"}. Enter it below — or a present manager can type the Manager PIN instead.`
                 : "⚠️ WhatsApp code couldn't be sent right now — a present manager can approve with the Manager PIN."}
             </div>
             <input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-              inputMode="numeric" placeholder="WhatsApp code or Manager PIN" autoFocus
+              inputMode="numeric" placeholder={MANAGER_APPROVAL_WHATSAPP_OTP ? "WhatsApp code or Manager PIN" : "Manager PIN"} autoFocus
               onKeyDown={(e) => e.key === "Enter" && void applyFix()} style={S.input} />
             {err && <div style={S.err}>{err}</div>}
             <div style={{ display: "flex", gap: 8, marginTop: 14 }}>

@@ -21,7 +21,7 @@ import { db } from "@/lib/firebase";
 import { doc as fsDoc, getDoc as fsGetDoc, collection as fsCollection, query as fsQuery, where as fsWhere, limit as fsLimit, getDocs as fsGetDocs } from "firebase/firestore";
 import { getOperationalNightStr, effectiveExpiryMs, zeroTenderMix, tenderMixTotal, addCoverTender, addCoverDirectTender, bucketTender, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { centeredPinPrompt, centeredAlert, centeredConfirm, centeredTextPrompt, closeOnBackdrop, centeredBusy } from "@/lib/centered-ui";
-import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
+import { getManagerDiscountOtp, getManagerApprovalOtp, MANAGER_APPROVAL_WHATSAPP_OTP, OTP_OFF, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
 import {
   getNextToken, createBillDue, appendBillDue, subscribeBillDue, fetchBillDueForNight, clearBillDue, sendBillDueWhatsApp,
@@ -52,20 +52,21 @@ import { physicalFloorLabel } from "@/lib/itemwise-floor";
  *  Fail-open: a stalled/failed send never blocks — it shows the "use the PIN"
  *  message instead. */
 async function requireBarManagerApproval(reason: string, ctx: OtpContext): Promise<boolean> {
-  const closeSendBusy = centeredBusy(
-    "📲 Sending approval code to the manager…\n\nPlease wait — don't tap anything.",
-    true,
-  );
-  let otp: Awaited<ReturnType<typeof getManagerDiscountOtp>>;
+  let otp: Awaited<ReturnType<typeof getManagerDiscountOtp>> = OTP_OFF;
+  const closeSendBusy = MANAGER_APPROVAL_WHATSAPP_OTP
+    ? centeredBusy("📲 Sending approval code to the manager…\n\nPlease wait — don't tap anything.", true)
+    : () => {};
   try {
-    otp = await getManagerDiscountOtp(ctx); // helper has its own timeout
+    otp = await getManagerApprovalOtp(ctx); // sends nothing while OTP is off
   } finally {
     closeSendBusy();
   }
   const sent = otp.ok && otp.sentTo > 0;
   const head = sent
     ? `📲 A 6-digit code was sent to the manager's WhatsApp.\nEnter the CODE below to approve.\n\n`
-    : `⚠️ Couldn't send the WhatsApp code (network).\nEnter the Manager PIN to approve.\n\n`;
+    : MANAGER_APPROVAL_WHATSAPP_OTP
+      ? `⚠️ Couldn't send the WhatsApp code (network).\nEnter the Manager PIN to approve.\n\n`
+      : `🔐 Enter the Manager PIN to approve.\n\n`;
   let verifiedViaOtp = false;
   const entered = await centeredPinPrompt(head + reason, true, async (val) => {
     const v = (val || "").trim();

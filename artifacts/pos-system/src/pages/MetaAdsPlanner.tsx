@@ -13,6 +13,7 @@ import MetaEventCard, { cardTotal, defaultOptions, optionProblems, rupees } from
 // presses Publish. Only then is a campaign created in Meta and switched ON.
 
 import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
+import { metaConfirm } from "./meta-confirm";
 
 const DAYS: WeekDay[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const card = box();
@@ -252,13 +253,23 @@ function PlanView({ plan }: { plan: MonthPlan }) {
   async function publishSingle(key: string) {
     const e = byKey.get(key);
     if (!e) return;
-    if (!window.confirm(`Publish “${e.title}” to Meta now?\n\nAds go LIVE and can spend up to ${rupees(cardTotal(e, options[key]))}.`)) return;
+    if (!(await metaConfirm({
+      tone: "publish",
+      title: `Publish “${e.title}” to Meta now?`,
+      lines: [`Ads go LIVE immediately and can spend up to ${rupees(cardTotal(e, options[key]))}.`],
+      okLabel: "🚀 Yes, publish",
+    }))) return;
     await publishOne(key);
   }
 
   async function publishSelected() {
     if (!chosen.length) return;
-    if (!window.confirm(`Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""} to Meta now?\n\nAds go LIVE and can spend up to ${rupees(total)} in total.`)) return;
+    if (!(await metaConfirm({
+      tone: "publish",
+      title: `Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""} to Meta now?`,
+      lines: [`Ads go LIVE immediately and can spend up to ${rupees(total)} in total.`],
+      okLabel: `🚀 Publish ${chosen.length}`,
+    }))) return;
     stopRef.current = false;
     let done = 0;
     let failed = 0;

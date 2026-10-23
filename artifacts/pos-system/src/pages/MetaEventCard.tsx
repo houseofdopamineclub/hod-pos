@@ -11,6 +11,7 @@ import {
 // which only ever touch the campaign this tool recorded for this event.
 
 import { C, box, button, chip, fieldLabel, input, shadow } from "./meta-ui";
+import { metaConfirm } from "./meta-confirm";
 
 export const cardStyle = box();
 const btn = button(C.pink, "sm");
@@ -239,7 +240,12 @@ export default function MetaEventCard({
 
   async function changeStatus(status: "ACTIVE" | "PAUSED") {
     if (!live) return;
-    if (status === "PAUSED" && !window.confirm(`Pause the ads for “${e.title}”? They stop spending until you resume.`)) return;
+    if (status === "PAUSED" && !(await metaConfirm({
+      tone: "neutral",
+      title: `Pause the ads for “${e.title}”?`,
+      lines: ["They stop spending until you press Resume."],
+      okLabel: "⏸️ Pause ads",
+    }))) return;
     setBusy(status); setLocalMsg("");
     try {
       const r = await setLiveStatus(live.eventId, live.date, status);
@@ -247,7 +253,12 @@ export default function MetaEventCard({
     } catch (err: any) { setLocalMsg(err.message); } finally { setBusy(""); }
   }
   async function remove() {
-    if (!live || !window.confirm(`Delete the campaign for “${e.title}” from Meta? This cannot be undone.`)) return;
+    if (!live || !(await metaConfirm({
+      tone: "danger",
+      title: `Delete the campaign for “${e.title}”?`,
+      lines: ["It is removed from Meta and the ads stop.", "This cannot be undone."],
+      okLabel: "🗑️ Delete campaign",
+    }))) return;
     setBusy("delete"); setLocalMsg("");
     try {
       const r = await deleteLive(live.eventId, live.date);
@@ -255,7 +266,12 @@ export default function MetaEventCard({
     } catch (err: any) { setLocalMsg(err.message); } finally { setBusy(""); }
   }
   async function removeTest() {
-    if (!oldTest || !window.confirm("Delete the old paused test campaign for this event from Meta?")) return;
+    if (!oldTest || !(await metaConfirm({
+      tone: "danger",
+      title: "Delete the old paused test campaign?",
+      lines: ["Only the paused test campaign for this event is removed from Meta."],
+      okLabel: "🗑️ Delete test",
+    }))) return;
     setBusy("test");
     try {
       const r = await deleteMetaTest(oldTest.eventId, oldTest.date);

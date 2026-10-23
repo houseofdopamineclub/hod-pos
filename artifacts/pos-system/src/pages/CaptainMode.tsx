@@ -78,7 +78,7 @@ import { centeredPinPrompt, centeredAlert, centeredBusy, centeredConfirm, center
 // 🆕 2026-07-12 (Khushi) — LIVE REPORTS mirrored into Captain Mode (Manager-PIN
 // gated header button). Same component as Boss Mode → Sales → 🪩 Captain Reports.
 import LiveReports from "./LiveReports";
-import { getManagerDiscountOtp, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
+import { getManagerDiscountOtp, getManagerApprovalOtp, MANAGER_APPROVAL_WHATSAPP_OTP, OTP_OFF, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
 import { serverVerifyManagerPin } from "@/lib/staff-auth";
 import { sendWhatsAppViaMetaShared } from "@/lib/wa-send";
@@ -391,20 +391,21 @@ async function requireManagerApproval(reason: string, ctx: OtpContext): Promise<
   // session) so the captain never gets two OTPs where only one verifies.
   // 🔵 2026-06-26 (Khushi) — this server call takes ~5-6s; show a NON-DISMISSABLE
   // "sending code" spinner so the captain can't tap other buttons while waiting.
-  const closeSendBusy = centeredBusy(
-    "📲 Sending approval code to the manager…\n\nPlease wait — don't tap anything.",
-    true,
-  );
-  let otp: Awaited<ReturnType<typeof getManagerDiscountOtp>>;
+  let otp: Awaited<ReturnType<typeof getManagerDiscountOtp>> = OTP_OFF;
+  const closeSendBusy = MANAGER_APPROVAL_WHATSAPP_OTP
+    ? centeredBusy("📲 Sending approval code to the manager…\n\nPlease wait — don't tap anything.", true)
+    : () => {};
   try {
-    otp = await getManagerDiscountOtp(ctx); // helper has its own timeout
+    otp = await getManagerApprovalOtp(ctx); // sends nothing while OTP is off
   } finally {
     closeSendBusy();
   }
   const sent = otp.ok && otp.sentTo > 0;
   const head = sent
     ? `📲 A 6-digit code was sent to the manager's WhatsApp.\nEnter the CODE below — or the Manager PIN.\n\n`
-    : `⚠️ Couldn't send the WhatsApp code (network).\nEnter the Manager PIN to approve.\n\n`;
+    : MANAGER_APPROVAL_WHATSAPP_OTP
+      ? `⚠️ Couldn't send the WhatsApp code (network).\nEnter the Manager PIN to approve.\n\n`
+      : `🔐 Enter the Manager PIN to approve.\n\n`;
   // Track whether approval came via the WhatsApp OTP (vs the silent PIN fallback)
   // so we can show the OTP-specific success popup Khushi asked for.
   let verifiedViaOtp = false;

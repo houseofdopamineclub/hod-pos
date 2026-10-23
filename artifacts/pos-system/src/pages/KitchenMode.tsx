@@ -27,7 +27,7 @@ import {
 } from "@/lib/firestore-hod";
 import { centeredAlert, centeredConfirm, centeredPinPrompt } from "@/lib/centered-ui";
 import { checkManagerPin } from "@/lib/manager-pin";
-import { getManagerDiscountOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp } from "@/lib/manager-otp";
+import { getManagerApprovalOtp, verifyManagerDiscountOtp, clearManagerDiscountOtp } from "@/lib/manager-otp";
 import { StaffLogin } from "@/components/StaffLogin";
 
 // 🆕 2026-07-02 (Khushi — BAR KDS) — the KDS screen now serves FOUR stations:
@@ -405,7 +405,7 @@ export default function KitchenMode() {
     ))) return;
     // Mint/reuse a manager OTP (WhatsApp). Fail-open to the manager PIN.
     const otpCtx = { by: currentStaff.name, tableId: `BARKDS-${station}` };
-    const otp = await getManagerDiscountOtp(otpCtx);
+    const otp = await getManagerApprovalOtp(otpCtx);
     const entered = await centeredPinPrompt(
       otp.ok && otp.sentTo > 0
         ? `CLEAR ALL ×${totalQty} on ${STATION_META[station].badge}\n\nEnter the 6-digit WhatsApp code sent to the manager (or the Manager PIN).`
