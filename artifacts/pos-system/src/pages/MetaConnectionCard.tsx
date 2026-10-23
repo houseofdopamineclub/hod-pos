@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { checkMetaConnection, type MetaConnection } from "@/lib/meta-ads";
+import { C, box, button } from "./meta-ui";
 
 // Read-only Meta connection check. It only reads names and limits from Meta;
 // it cannot create ads, change settings or spend money.
 
-const card: React.CSSProperties = { background: "#fff", border: "2px solid #000", borderRadius: 8, padding: 16, marginBottom: 14 };
-const btn: React.CSSProperties = { background: "#FF90E8", border: "2px solid #000", borderRadius: 8, padding: "8px 14px", fontWeight: 900, fontSize: 13, cursor: "pointer", color: "#000", boxShadow: "2px 2px 0 #000" };
+const card = box(C.sky);
+const btn = button("#fff");
 const inr = (n: number) => `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 

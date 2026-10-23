@@ -9,13 +9,11 @@ import {
 // Once published the card shows the live campaign with Pause/Resume/Delete,
 // which only ever touch the campaign this tool recorded for this event.
 
-const INK = "#000";
-const PINK = "#FF90E8";
-export const cardStyle: React.CSSProperties = { background: "#fff", border: "2px solid #000", borderRadius: 8, padding: 16, marginBottom: 14 };
-const input: React.CSSProperties = { border: "2px solid #000", borderRadius: 6, padding: "6px 8px", fontSize: 14, background: "#fff", color: INK };
-const btn: React.CSSProperties = { background: PINK, border: "2px solid #000", borderRadius: 8, padding: "6px 12px", fontWeight: 900, fontSize: 12, cursor: "pointer", color: INK, boxShadow: "2px 2px 0 #000" };
-const plain: React.CSSProperties = { ...btn, background: "#fff" };
-const label: React.CSSProperties = { fontSize: 11, fontWeight: 800, color: "#555", letterSpacing: 0.3 };
+import { C, box, button, chip, fieldLabel, input, shadow } from "./meta-ui";
+
+export const cardStyle = box();
+const btn = button(C.pink, "sm");
+const plain = button("#fff", "sm");
 export const rupees = (n: number) => `₹${(Number.isFinite(n) ? n : 0).toLocaleString("en-IN")}`;
 const IST = 5.5 * 3600 * 1000;
 const WEEKEND = new Set([0, 5, 6]);
@@ -46,6 +44,11 @@ function windowHasWeekend(start: number, end: number) {
   return false;
 }
 
+const fmtDate = (date: string) => {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-IN", { timeZone: "UTC", day: "numeric", month: "short" });
+};
+
 const fmt = (ms: number) =>
   new Date(ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
@@ -68,9 +71,9 @@ export function optionProblems(o: EventOptions, date: string): string[] {
 
 type CopyKey = keyof EventOptions["copy"];
 const COPY_FIELDS: { key: CopyKey; title: string; max: number; soft?: number; multiline?: boolean }[] = [
-  { key: "headline", title: "HEADLINE", max: 255, soft: 40 },
-  { key: "primaryText", title: "PRIMARY TEXT", max: 2200, multiline: true },
-  { key: "description", title: "DESCRIPTION", max: 255, soft: 30 },
+  { key: "headline", title: "Headline", max: 255, soft: 40 },
+  { key: "primaryText", title: "Primary text", max: 2200, multiline: true },
+  { key: "description", title: "Description", max: 255, soft: 30 },
 ];
 
 function CopyField({ title, value, max, soft, multiline, onSave }: {
@@ -79,31 +82,70 @@ function CopyField({ title, value, max, soft, multiline, onSave }: {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(value);
   return (
-    <div style={{ marginBottom: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <span style={label}>{title}</span>
+    <div style={{ background: "#fff", border: "2px solid #000", borderRadius: 8, padding: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginBottom: 6 }}>
+        <span style={{ ...fieldLabel, marginBottom: 0 }}>{title}</span>
         {!editing && (
-          <button type="button" aria-label={`Edit ${title.toLowerCase()}`} title="Edit"
-            onClick={() => { setText(value); setEditing(true); }}
-            style={{ border: "1.5px solid #000", borderRadius: 4, background: "#fff", cursor: "pointer", padding: "0 6px", fontSize: 13 }}>✏️</button>
+          <button type="button" aria-label={`Edit ${title.toLowerCase()}`} onClick={() => { setText(value); setEditing(true); }}
+            style={button(C.yellow, "sm")}>✏️ Edit</button>
         )}
       </div>
       {editing ? (
         <div>
-          <textarea value={text} maxLength={max} rows={multiline ? 12 : 2} onChange={ev => setText(ev.target.value)}
-            style={{ ...input, width: "100%", boxSizing: "border-box", fontFamily: "inherit", marginTop: 4 }} />
-          <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4 }}>
-            <button type="button" style={btn} onClick={() => { onSave(text); setEditing(false); }}>Save</button>
+          <textarea value={text} maxLength={max} rows={multiline ? 12 : 2} onChange={ev => setText(ev.target.value)} autoFocus
+            style={{ ...input, width: "100%", fontFamily: "inherit", fontWeight: 500 }} />
+          <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 8, flexWrap: "wrap" }}>
+            <button type="button" style={button(C.green, "sm")} onClick={() => { onSave(text); setEditing(false); }}>Save</button>
             <button type="button" style={plain} onClick={() => setEditing(false)}>Cancel</button>
-            <span style={{ fontSize: 12, color: soft && text.length > soft ? "#8A5A00" : "#555" }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: soft && text.length > soft ? C.amber : "#555" }}>
               {text.length}/{max}{soft && text.length > soft ? ` · over ${soft} may get cut off on phones` : ""}
             </span>
           </div>
         </div>
       ) : (
-        <div style={{ whiteSpace: multiline ? "pre-wrap" : "normal", marginTop: 2 }}>{value || <i style={{ color: "#888" }}>(empty)</i>}</div>
+        <div style={{ whiteSpace: multiline ? "pre-wrap" : "normal", fontSize: 14, lineHeight: 1.5 }}>{value || <i style={{ color: "#888" }}>(empty)</i>}</div>
       )}
     </div>
+  );
+}
+
+/** Collapsed by default so a long month list stays short; the headline peeks through. */
+function AdText({ e, options, onCommit }: { e: PlannedEvent; options: EventOptions; onCommit: (o: EventOptions) => void }) {
+  const [open, setOpen] = useState(false);
+  const edited = JSON.stringify(options.copy) !== JSON.stringify(e.copy);
+  return (
+    <div style={{ border: "2px solid #000", borderRadius: 10, background: C.sky, overflow: "hidden" }}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(o => !o)}
+        style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: "transparent", border: 0, cursor: "pointer", textAlign: "left", color: "#000" }}>
+        <span style={{ fontSize: 18 }}>📝</span>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: "block", fontWeight: 900, fontSize: 13 }}>AD TEXT {edited && <span style={{ ...chip(C.yellow), fontSize: 10, padding: "0 6px", marginLeft: 6 }}>EDITED</span>}</span>
+          <span style={{ display: "block", fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{options.copy.headline || "(no headline)"}</span>
+        </span>
+        <span style={{ ...button("#fff", "sm"), boxShadow: shadow(2) }}>{open ? "Hide ▲" : "Show & edit ▼"}</span>
+      </button>
+      {open && (
+        <div style={{ display: "grid", gap: 10, padding: "0 14px 14px" }}>
+          {COPY_FIELDS.map(f => (
+            <CopyField key={f.key + e.eventId} title={f.title} value={options.copy[f.key]} max={f.max} soft={f.soft} multiline={f.multiline}
+              onSave={v => onCommit({ ...options, copy: { ...options.copy, [f.key]: v } })} />
+          ))}
+          {edited && (
+            <div><button type="button" style={plain} onClick={() => onCommit({ ...options, copy: e.copy })}>↺ Reset text to original</button></div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Tile({ bg, title, hint, children }: { bg: string; title: string; hint?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <label style={{ background: bg, border: "2px solid #000", borderRadius: 10, padding: 12, boxShadow: shadow(3), display: "block" }}>
+      <span style={fieldLabel}>{title}</span>
+      {children}
+      {hint && <span style={{ display: "block", fontSize: 11, fontWeight: 700, marginTop: 6 }}>{hint}</span>}
+    </label>
   );
 }
 
@@ -160,114 +202,124 @@ export default function MetaEventCard({
     } catch (err: any) { setLocalMsg(err.message); } finally { setBusy(""); }
   }
 
-  const tone = live ? (live.status === "PAUSED" ? "#FFF6C7" : "#E4FBEA") : ready ? (selected ? "#fff" : "#F4F4F0") : "#EDEDED";
+  const tone = live ? (live.status === "PAUSED" ? C.cream : C.mint) : ready ? "#fff" : "#E8E8E4";
+  const dim = ready && !live && !selected;
+  const fileChip = (ok: boolean, text: string) => (
+    <span style={{ ...chip(ok ? "#fff" : "#EDEDED"), fontSize: 11, color: ok ? "#000" : "#777" }}>{ok ? "✓" : "✗"} {text}</span>
+  );
+
   return (
-    <div style={{ ...cardStyle, background: tone, opacity: ready || live ? 1 : 0.75 }}>
-      <div style={{ display: "flex", gap: 14, alignItems: "flex-start", flexWrap: "wrap" }}>
+    <div style={{ ...box(tone, selected || live ? 5 : 3), opacity: ready || live ? (dim ? 0.7 : 1) : 0.75, transition: "opacity .15s" }}>
+      <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
         {ready && !live && (
           <input type="checkbox" aria-label={`Include ${e.title}`} checked={selected} onChange={ev => onSelect(ev.target.checked)}
-            style={{ width: 22, height: 22, marginTop: 4, accentColor: "#000", cursor: "pointer" }} />
+            style={{ width: 26, height: 26, marginTop: 6, accentColor: "#000", cursor: "pointer", flexShrink: 0 }} />
         )}
         {/* Drive files are private, so the website poster is the on-screen preview;
-            the ad itself uses the Drive 1:1 / story / reel files listed below. */}
+            the ad itself uses the Drive 1:1 / story / reel files. */}
         {e.poster
-          ? <img src={e.poster} alt="" width={120} height={120} style={{ border: "2px solid #000", borderRadius: 6, objectFit: "cover" }} />
-          : <div style={{ width: 120, height: 120, border: "2px dashed #000", borderRadius: 6, display: "grid", placeItems: "center", fontSize: 12, textAlign: "center" }}>{e.post ? "Drive 1:1" : "No poster"}</div>}
-        <div style={{ flex: 1, minWidth: 260 }}>
+          ? <img src={e.poster} alt="" width={104} height={104} style={{ border: "2px solid #000", borderRadius: 8, objectFit: "cover", boxShadow: shadow(3), flexShrink: 0 }} />
+          : <div style={{ width: 104, height: 104, border: "2px dashed #000", borderRadius: 8, display: "grid", placeItems: "center", fontSize: 12, fontWeight: 800, textAlign: "center", flexShrink: 0 }}>{e.post ? "Drive 1:1" : "No poster"}</div>}
+        <div style={{ flex: 1, minWidth: 220 }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <b style={{ fontSize: 16 }}>{e.date} · {e.day.toUpperCase()}</b>
-            {live && <span style={{ background: live.status === "PAUSED" ? "#FFE08A" : "#B8F5C8", border: "1.5px solid #000", borderRadius: 4, padding: "1px 8px", fontSize: 12, fontWeight: 800 }}>{live.status === "PAUSED" ? "Paused in Meta" : "Live in Meta"}</span>}
-            {!ready && !live && <span style={{ background: e.status === "finished" ? "#E5E5E5" : "#FFB3B3", border: "1.5px solid #000", borderRadius: 4, padding: "1px 8px", fontSize: 12, fontWeight: 800 }}>{e.status === "finished" ? "Finished" : "No poster"}</span>}
+            <span style={chip(C.yellow)}>{e.day.toUpperCase()} · {fmtDate(e.date)}</span>
+            {live && <span style={chip(live.status === "PAUSED" ? C.yellow : C.green)}>{live.status === "PAUSED" ? "⏸ Paused in Meta" : "● Live in Meta"}</span>}
+            {!ready && !live && <span style={chip(e.status === "finished" ? "#ddd" : "#FFB3B3")}>{e.status === "finished" ? "Finished" : "No poster"}</span>}
           </div>
-          <div style={{ fontWeight: 700, margin: "2px 0 6px" }}>{e.title}</div>
-          <div style={{ fontSize: 12, color: "#333", lineHeight: 1.5 }}>
-            {e.post ? `1:1 “${e.post.name}”` : e.poster ? "1:1 from website poster" : ""}
-            {e.story ? ` · story “${e.story.name}”` : ""}
-            {e.reel ? ` · reel “${e.reel.name}”` : " · no reel in Drive"}
+          <div style={{ fontWeight: 900, fontSize: 19, margin: "8px 0", lineHeight: 1.2 }}>{e.title}</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {fileChip(!!(e.post || e.poster), e.post ? "1:1 post" : "1:1 (website)")}
+            {fileChip(!!e.story, "Story")}
+            {fileChip(!!e.reel, "Reel")}
           </div>
-          {e.warnings.map((w, i) => <div key={i} style={{ fontSize: 13, color: "#8A5A00", marginTop: 2 }}>⚠ {w}</div>)}
+          {e.warnings.map((w, i) => <div key={i} style={{ fontSize: 13, fontWeight: 700, color: C.amber, marginTop: 6 }}>⚠ {w}</div>)}
         </div>
+        {ready && !live && (
+          <div style={{ background: C.pink, border: "2px solid #000", borderRadius: 10, padding: "10px 14px", boxShadow: shadow(3), textAlign: "right" }}>
+            <div style={{ fontSize: 11, fontWeight: 900 }}>SPENDS UP TO</div>
+            <div style={{ fontSize: 24, fontWeight: 900 }}>{rupees(cardTotal(e, options))}</div>
+          </div>
+        )}
       </div>
 
       {live ? (
-        <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px dashed #000", fontSize: 13 }}>
-          <div style={{ lineHeight: 1.6 }}>
-            <b>Post ad set {rupees(live.budget)}</b>
-            {live.reelAdsetId ? <> · <b>Reel ad set {rupees(live.reelBudget)}</b> ({live.reelDays.length === 7 ? "every day" : live.reelDays.map(d => d.toUpperCase()).join("/") + " only"})</> : " · no reel ad"}
-            <div>{fmt(Date.parse(live.start))} → {fmt(Date.parse(live.end))}</div>
+        <div style={{ marginTop: 16, display: "grid", gap: 10 }}>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <span style={chip(C.pink)}>Post {rupees(live.budget)}</span>
+            {live.reelAdsetId
+              ? <span style={chip(C.blue)}>Reel {rupees(live.reelBudget)} · {live.reelDays.length === 7 ? "every day" : live.reelDays.map(d => d.toUpperCase()).join("/")}</span>
+              : <span style={chip("#fff")}>No reel ad</span>}
+            <span style={chip("#fff")}>{fmt(Date.parse(live.start))} → {fmt(Date.parse(live.end))}</span>
           </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-            <a href={adsManagerLink(live.campaignId)} target="_blank" rel="noreferrer" style={{ ...plain, textDecoration: "none" }}>Open in Ads Manager ↗</a>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <a href={adsManagerLink(live.campaignId)} target="_blank" rel="noreferrer" style={button(C.blue)}>Open in Ads Manager ↗</a>
             {live.status === "PAUSED"
-              ? <button type="button" style={btn} disabled={!!busy} onClick={() => changeStatus("ACTIVE")}>{busy === "ACTIVE" ? "Resuming…" : "Resume"}</button>
-              : <button type="button" style={plain} disabled={!!busy} onClick={() => changeStatus("PAUSED")}>{busy === "PAUSED" ? "Pausing…" : "Pause"}</button>}
-            <button type="button" style={plain} disabled={!!busy} onClick={remove}>{busy === "delete" ? "Deleting…" : "Delete"}</button>
+              ? <button type="button" style={button(C.green)} disabled={!!busy} onClick={() => changeStatus("ACTIVE")}>{busy === "ACTIVE" ? "Resuming…" : "▶ Resume"}</button>
+              : <button type="button" style={button(C.yellow)} disabled={!!busy} onClick={() => changeStatus("PAUSED")}>{busy === "PAUSED" ? "Pausing…" : "⏸ Pause"}</button>}
+            <button type="button" style={button("#fff")} disabled={!!busy} onClick={remove}>{busy === "delete" ? "Deleting…" : "🗑 Delete"}</button>
           </div>
-          {live.warnings.map((w, i) => <div key={i} style={{ color: "#8A5A00", marginTop: 4 }}>⚠ {w}</div>)}
+          {live.warnings.map((w, i) => <div key={i} style={{ color: C.amber, fontWeight: 700, fontSize: 13 }}>⚠ {w}</div>)}
         </div>
       ) : ready && (
-        <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px dashed #000", fontSize: 13 }}>
-          <div style={{ background: "#F4F4F0", border: "1.5px solid #000", borderRadius: 6, padding: 10 }}>
-            {COPY_FIELDS.map(f => (
-              <CopyField key={f.key + e.eventId} title={f.title} value={options.copy[f.key]} max={f.max} soft={f.soft} multiline={f.multiline}
-                onSave={v => onCommit({ ...options, copy: { ...options.copy, [f.key]: v } })} />
-            ))}
-            {JSON.stringify(options.copy) !== JSON.stringify(e.copy) ? (
-              <button type="button" style={{ ...plain, fontSize: 11, padding: "3px 8px" }} onClick={() => onCommit({ ...options, copy: e.copy })}>Reset text to original</button>
-            ) : null}
+        <div style={{ marginTop: 16, display: "grid", gap: 14 }}>
+          <AdText e={e} options={options} onCommit={onCommit} />
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
+            <Tile bg={C.pink} title="Post budget ₹">
+              <input type="number" min={100} step={100} style={{ ...input, width: "100%" }} value={options.postBudget}
+                onChange={setNum("postBudget")} onBlur={() => onCommit(options)} />
+            </Tile>
+            <Tile bg={C.blue} title="Reel budget ₹"
+              hint={e.reel ? (options.reelAllDays ? "Runs every day" : "Runs Fri/Sat/Sun only") : "No reel video in this day's Drive folder"}>
+              <input type="number" min={0} step={100} style={{ ...input, width: "100%", opacity: e.reel ? 1 : 0.5 }} value={e.reel ? options.reelBudget : 0}
+                disabled={!e.reel} onChange={setNum("reelBudget")} onBlur={() => onCommit(options)} />
+            </Tile>
+            <Tile bg={C.yellow} title="Start ads (days before)">
+              <input type="number" min={0} max={21} style={{ ...input, width: "100%" }} value={options.startDaysBefore}
+                onChange={setNum("startDaysBefore")} onBlur={() => onCommit(options)} />
+            </Tile>
+            <Tile bg="#fff" title="Stop ads at (event night)">
+              <input type="time" style={{ ...input, width: "100%" }} value={options.endTime}
+                onChange={ev => onOptions({ ...options, endTime: ev.target.value })} onBlur={() => onCommit(options)} />
+            </Tile>
           </div>
 
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "end", marginTop: 12 }}>
-            <label>Post budget (lifetime) ₹<br />
-              <input type="number" min={100} step={100} style={{ ...input, width: 110 }} value={options.postBudget}
-                onChange={setNum("postBudget")} onBlur={() => onCommit(options)} /></label>
-            {e.reel && (
-              <label>Reel budget (lifetime) ₹<br />
-                <input type="number" min={0} step={100} style={{ ...input, width: 110 }} value={options.reelBudget}
-                  onChange={setNum("reelBudget")} onBlur={() => onCommit(options)} /></label>
-            )}
-            <label>Start ads (days before event)<br />
-              <input type="number" min={0} max={21} style={{ ...input, width: 80 }} value={options.startDaysBefore}
-                onChange={setNum("startDaysBefore")} onBlur={() => onCommit(options)} /></label>
-            <label>Stop ads at (event night)<br />
-              <input type="time" style={input} value={options.endTime}
-                onChange={ev => onOptions({ ...options, endTime: ev.target.value })} onBlur={() => onCommit(options)} /></label>
-          </div>
           {e.reel && (
-            <label style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, cursor: "pointer" }}>
-              <input type="checkbox" checked={options.reelAllDays} style={{ width: 18, height: 18, accentColor: "#000" }}
+            <label style={{ display: "flex", gap: 10, alignItems: "center", cursor: "pointer", background: options.reelAllDays ? C.blue : "#fff", border: "2px solid #000", borderRadius: 10, padding: "10px 12px", boxShadow: shadow(2) }}>
+              <input type="checkbox" checked={options.reelAllDays} style={{ width: 20, height: 20, accentColor: "#000" }}
                 onChange={ev => onCommit({ ...options, reelAllDays: ev.target.checked })} />
-              <span><b>Reel every day</b> (big artist) — otherwise the reel runs Fri/Sat/Sun only</span>
+              <span style={{ fontSize: 14 }}><b>🔥 Reel every day</b> — for big-artist nights. Otherwise the reel runs Fri/Sat/Sun only.</span>
             </label>
           )}
-          <div style={{ marginTop: 8, lineHeight: 1.6 }}>
-            Runs {fmt(start)} → {fmt(end)}
-            {e.reel && options.reelBudget > 0 && !options.reelAllDays && !weekend && (
-              <div style={{ color: "#8A5A00" }}>⚠ No Fri/Sat/Sun in this window — the reel will be skipped unless you tick “Reel every day”.</div>
-            )}
-            <div>This event spends up to <b>{rupees(cardTotal(e, options))}</b>.</div>
-          </div>
-          {problems.map((p, i) => <div key={i} style={{ color: "#B00020", fontWeight: 700 }}>{p}</div>)}
-          <div style={{ marginTop: 10 }}>
-            <button type="button" style={btn} disabled={publishing || problems.length > 0} onClick={onPublish}>
-              {publishing ? "Publishing… (up to 3 min with a reel)" : "Publish this event"}
+
+          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
+            <div style={{ fontSize: 14, fontWeight: 700 }}>
+              🗓 {fmt(start)} → {fmt(end)}
+              {e.reel && options.reelBudget > 0 && !options.reelAllDays && !weekend && (
+                <div style={{ color: C.amber }}>⚠ No Fri/Sat/Sun in this window — the reel will be skipped unless you tick “Reel every day”.</div>
+              )}
+              {problems.map((p, i) => <div key={i} style={{ color: C.red }}>{p}</div>)}
+            </div>
+            <button type="button" style={button(C.green, "lg")} disabled={publishing || problems.length > 0} onClick={onPublish}>
+              {publishing ? "Publishing… (up to 3 min)" : "🚀 Publish this event"}
             </button>
           </div>
         </div>
       )}
       {oldTest && (
-        <div style={{ marginTop: 8, fontSize: 12 }}>
-          Old paused test campaign from earlier still exists ·{" "}
-          <button type="button" style={{ ...plain, fontSize: 11, padding: "2px 8px" }} disabled={!!busy} onClick={removeTest}>{busy === "test" ? "Deleting…" : "Delete test"}</button>
+        <div style={{ marginTop: 12, fontSize: 13, fontWeight: 700, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          Old paused test campaign from earlier still exists
+          <button type="button" style={plain} disabled={!!busy} onClick={removeTest}>{busy === "test" ? "Deleting…" : "Delete test"}</button>
         </div>
       )}
       {message.map((m, i) => (
         <div key={i} role={m.kind === "error" ? "alert" : undefined}
-          style={{ marginTop: 6, fontWeight: 700, color: m.kind === "error" ? "#B00020" : m.kind === "warn" ? "#8A5A00" : "#0A7A2F" }}>
-          {m.kind === "warn" ? "⚠ " : ""}{m.text}
+          style={{ marginTop: 10, fontWeight: 800, padding: "8px 12px", border: "2px solid #000", borderRadius: 8,
+            background: m.kind === "error" ? "#FFD6DC" : m.kind === "warn" ? C.cream : C.mint }}>
+          {m.kind === "warn" ? "⚠ " : m.kind === "ok" ? "✅ " : "❌ "}{m.text}
         </div>
       ))}
-      {localMsg && <div role="alert" style={{ marginTop: 6, color: "#B00020", fontWeight: 700 }}>{localMsg}</div>}
+      {localMsg && <div role="alert" style={{ marginTop: 10, color: C.red, fontWeight: 800 }}>{localMsg}</div>}
     </div>
   );
 }

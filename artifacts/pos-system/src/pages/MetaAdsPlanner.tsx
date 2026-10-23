@@ -12,13 +12,10 @@ import MetaEventCard, { cardTotal, defaultOptions, optionProblems, rupees } from
 // events with their ad text, budgets and ad window; the owner fixes, ticks and
 // presses Publish. Only then is a campaign created in Meta and switched ON.
 
-const INK = "#000";
-const PINK = "#FF90E8";
-const DAYS: WeekDay[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 
-const card: React.CSSProperties = { background: "#fff", border: "2px solid #000", borderRadius: 8, padding: 16, marginBottom: 14 };
-const input: React.CSSProperties = { border: "2px solid #000", borderRadius: 6, padding: "6px 8px", fontSize: 14, background: "#fff", color: INK };
-const btn: React.CSSProperties = { background: PINK, border: "2px solid #000", borderRadius: 8, padding: "8px 14px", fontWeight: 900, fontSize: 13, cursor: "pointer", color: INK, boxShadow: "2px 2px 0 #000" };
+const DAYS: WeekDay[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const card = box();
 
 function nextMonthKey() {
   const now = new Date(Date.now() + 5.5 * 3600 * 1000);
@@ -94,65 +91,80 @@ export default function MetaAdsPlanner() {
     patch({ reelDays: list.includes(day) ? list.filter(d => d !== day) : [...list, day] });
   };
 
-  if (busy === "load") return <div style={card}>Loading Meta ads planner…</div>;
+  if (busy === "load") return <div style={card}>Loading Meta ads…</div>;
   if (!settings) {
-    return <div style={{ ...card, background: "#FFE0E0" }}><b>Meta ads planner unavailable.</b><div style={{ marginTop: 6 }}>{error}</div></div>;
+    return <div style={box("#FFD6DC")}><b>Meta ads unavailable.</b><div style={{ marginTop: 6 }}>{error}</div></div>;
   }
 
   return (
-    <div>
-      <MetaConnectionCard />
-
-      <div style={card}>
-        <h3 style={{ margin: "0 0 4px", fontWeight: 900 }}>Defaults for new cards</h3>
-        <div style={{ fontSize: 13, color: "#555", marginBottom: 12 }}>These only prefill each event card. You can change any event before publishing.</div>
-        <div style={{ fontWeight: 800, marginBottom: 6 }}>Post budget by day (₹ lifetime)</div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "end" }}>
-          {DAYS.map(d => (
-            <label key={d}>{d.toUpperCase()}<br />
-              <input type="number" min={0} style={{ ...input, width: 84 }} value={settings.budgets[d]}
-                onChange={e => patch({ budgets: { ...settings.budgets, [d]: Math.trunc(Number(e.target.value)) } })} /></label>
-          ))}
-        </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 14, marginTop: 14, alignItems: "end" }}>
-          <label>Reel budget (₹ lifetime)<br />
-            <input type="number" min={0} style={{ ...input, width: 100 }} value={settings.reelBudget}
-              onChange={e => patch({ reelBudget: Math.trunc(Number(e.target.value)) })} /></label>
-          <label>Start ads (days before event)<br />
-            <input type="number" min={0} max={21} style={{ ...input, width: 80 }} value={settings.startDaysBefore}
-              onChange={e => patch({ startDaysBefore: Math.trunc(Number(e.target.value)) })} /></label>
-          <label>Stop ads at (event night)<br />
-            <input type="time" style={input} value={settings.endTime} onChange={e => patch({ endTime: e.target.value })} /></label>
-          <label>Monthly limit (warning only)<br />
-            <input type="number" min={1} style={{ ...input, width: 120 }} value={settings.monthlyCap}
-              onChange={e => patch({ monthlyCap: Math.trunc(Number(e.target.value)) })} /></label>
-        </div>
-        <div style={{ marginTop: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <b style={{ minWidth: 150 }}>Reel ads run on</b>
-          {DAYS.map(d => {
-            const on = settings.reelDays.includes(d);
-            return (
-              <button key={d} type="button" aria-pressed={on} onClick={() => toggleReelDay(d)}
-                style={{ ...input, cursor: "pointer", fontWeight: 800, background: on ? PINK : "#fff" }}>{d.toUpperCase()}</button>
-            );
-          })}
-          <span style={{ fontSize: 12, color: "#555" }}>Tick “Reel every day” on a card for big-artist weekday nights.</span>
+    <div style={{ maxWidth: 1000, margin: "0 auto" }}>
+      <div style={{ ...box(C.pink, 6), display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", padding: "20px 22px" }}>
+        <div style={{ fontSize: 40, lineHeight: 1 }}>📣</div>
+        <div style={{ flex: 1, minWidth: 220 }}>
+          <div style={{ fontWeight: 900, fontSize: 28, letterSpacing: -0.6, lineHeight: 1.1 }}>Meta Ads</div>
+          <div style={{ fontWeight: 700, fontSize: 14, marginTop: 4 }}>Pick a month → Preview → check each event → Publish. Nothing goes live until you press Publish.</div>
         </div>
       </div>
 
-      <div style={card}>
-        <h3 style={{ margin: "0 0 12px", fontWeight: 900 }}>Month plan</h3>
+      <div style={box(C.yellow)}>
+        <h3 style={{ ...sectionTitle, marginBottom: 14 }}>1 · Choose the month</h3>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "end" }}>
-          <label>Month<br /><input type="month" style={input} value={month} onChange={e => setMonth(e.target.value)} /></label>
-          <label style={{ flex: 1, minWidth: 260 }}>Drive folder for this month (story + reel files)<br />
-            <input style={{ ...input, width: "100%", boxSizing: "border-box" }} placeholder="https://drive.google.com/drive/folders/…"
+          <label><span style={fieldLabel}>Month</span><input type="month" style={input} value={month} onChange={e => setMonth(e.target.value)} /></label>
+          <label style={{ flex: 1, minWidth: 260 }}><span style={fieldLabel}>Drive folder for this month (story + reel files)</span>
+            <input style={{ ...input, width: "100%" }} placeholder="https://drive.google.com/drive/folders/…"
               value={folder} onChange={e => setFolder(e.target.value)} /></label>
-          <button type="button" style={btn} disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save settings"}</button>
-          <button type="button" style={btn} disabled={!!busy} onClick={preview}>{busy === "preview" ? "Loading…" : "Preview"}</button>
         </div>
-        {error && <div role="alert" style={{ marginTop: 10, color: "#B00020", fontWeight: 700 }}>{error}</div>}
-        {notice && !error && <div style={{ marginTop: 10, fontWeight: 700 }}>{notice}</div>}
+        <div style={{ display: "flex", gap: 12, marginTop: 16, flexWrap: "wrap" }}>
+          <button type="button" style={button("#fff")} disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "💾 Save settings"}</button>
+          <button type="button" style={button(C.blue, "lg")} disabled={!!busy} onClick={preview}>{busy === "preview" ? "Loading…" : "👀 Preview events"}</button>
+        </div>
+        {error && <div role="alert" style={{ marginTop: 12, color: C.red, fontWeight: 800 }}>{error}</div>}
+        {notice && !error && <div style={{ marginTop: 12, fontWeight: 800 }}>✅ {notice}</div>}
       </div>
+
+      <details style={{ ...box("#fff"), padding: 0 }}>
+        <summary style={{ cursor: "pointer", padding: "16px 18px", fontWeight: 900, fontSize: 17, listStyle: "none", display: "flex", alignItems: "center", gap: 10 }}>
+          ⚙️ Default budgets &amp; timing <span style={{ fontSize: 13, fontWeight: 700, color: "#555" }}>— prefills new cards · tap to open</span>
+        </summary>
+        <div style={{ padding: "0 18px 18px" }}>
+          <span style={fieldLabel}>Post budget by day (₹ lifetime)</span>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(88px, 1fr))", gap: 10 }}>
+            {DAYS.map(d => (
+              <label key={d} style={{ background: ["fri", "sat", "sun"].includes(d) ? C.pink : "#fff", border: "2px solid #000", borderRadius: 8, padding: 8, boxShadow: shadow(2) }}>
+                <span style={{ ...fieldLabel, marginBottom: 4 }}>{d}</span>
+                <input type="number" min={0} style={{ ...input, width: "100%", padding: "6px 8px" }} value={settings.budgets[d]}
+                  onChange={e => patch({ budgets: { ...settings.budgets, [d]: Math.trunc(Number(e.target.value)) } })} />
+              </label>
+            ))}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginTop: 16 }}>
+            <label><span style={fieldLabel}>Reel budget (₹ lifetime)</span>
+              <input type="number" min={0} style={{ ...input, width: "100%", background: C.sky }} value={settings.reelBudget}
+                onChange={e => patch({ reelBudget: Math.trunc(Number(e.target.value)) })} /></label>
+            <label><span style={fieldLabel}>Start ads (days before)</span>
+              <input type="number" min={0} max={21} style={{ ...input, width: "100%" }} value={settings.startDaysBefore}
+                onChange={e => patch({ startDaysBefore: Math.trunc(Number(e.target.value)) })} /></label>
+            <label><span style={fieldLabel}>Stop ads at (event night)</span>
+              <input type="time" style={{ ...input, width: "100%" }} value={settings.endTime} onChange={e => patch({ endTime: e.target.value })} /></label>
+            <label><span style={fieldLabel}>Monthly limit (warning only)</span>
+              <input type="number" min={1} style={{ ...input, width: "100%" }} value={settings.monthlyCap}
+                onChange={e => patch({ monthlyCap: Math.trunc(Number(e.target.value)) })} /></label>
+          </div>
+          <span style={{ ...fieldLabel, marginTop: 16 }}>Reel ads run on</span>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            {DAYS.map(d => {
+              const on = settings.reelDays.includes(d);
+              return (
+                <button key={d} type="button" aria-pressed={on} onClick={() => toggleReelDay(d)}
+                  style={{ ...button(on ? C.blue : "#fff", "sm"), boxShadow: on ? shadow(2) : "none" }}>{d.toUpperCase()}</button>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#555", marginTop: 8 }}>Tick “Reel every day” on a card for big-artist weekday nights. Press Save settings after changing these.</div>
+        </div>
+      </details>
+
+      <MetaConnectionCard />
 
       {plan && <PlanView key={planVersion} plan={plan} />}
     </div>
@@ -247,18 +259,21 @@ function PlanView({ plan }: { plan: MonthPlan }) {
   const allOn = pickable.length > 0 && pickable.every(e => selected[keyOf(e)]);
   return (
     <>
-      <div style={{ ...card, display: "flex", gap: 24, flexWrap: "wrap", alignItems: "center" }}>
-        <Stat label="Events this month" value={String(plan.events.length)} />
-        <Stat label="Ready to publish" value={String(pickable.length)} />
-        <Stat label="Already live" value={`${Object.keys(live).length} · ${rupees(liveTotal)}`} />
+      <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>2 · Check each event, then publish</h3>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
+        <Stat bg={C.yellow} label="Events this month" value={String(plan.events.length)} />
+        <Stat bg={C.blue} label="Ready to publish" value={String(pickable.length)} />
+        <Stat bg={C.mint} label="Already live" value={`${Object.keys(live).length} · ${rupees(liveTotal)}`} />
+      </div>
+      <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", marginBottom: 18 }}>
         {pickable.length > 0 && (
-          <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 800, cursor: "pointer" }}>
-            <input type="checkbox" checked={allOn} style={{ width: 20, height: 20, accentColor: "#000" }}
+          <label style={{ ...button("#fff"), cursor: "pointer" }}>
+            <input type="checkbox" checked={allOn} style={{ width: 18, height: 18, accentColor: "#000" }}
               onChange={ev => setSelected(prev => ({ ...prev, ...Object.fromEntries(pickable.map(e => [keyOf(e), ev.target.checked])) }))} />
             Select all
           </label>
         )}
-        {plan.driveWarnings.map((w, i) => <div key={i} style={{ flexBasis: "100%", color: "#8A5A00" }}>⚠ {w.message}</div>)}
+        {plan.driveWarnings.map((w, i) => <div key={i} style={{ flexBasis: "100%", color: C.amber, fontWeight: 700 }}>⚠ {w.message}</div>)}
       </div>
       {plan.events.length === 0 && <div style={card}>No events found for this month.</div>}
       {plan.events.map(e => {
@@ -275,30 +290,38 @@ function PlanView({ plan }: { plan: MonthPlan }) {
         );
       })}
       {pickable.length > 0 && (
-        <div style={{ ...card, position: "sticky", bottom: 8, zIndex: 5, background: "#FFF6C7", boxShadow: "4px 4px 0 #000" }}>
-          <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
-            <div style={{ fontWeight: 900, fontSize: 16 }}>
-              {chosen.length} selected · {rupees(total)}
+        <div style={{ ...box(C.yellow, 6), position: "sticky", bottom: 10, zIndex: 5 }}>
+          <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6 }}>{chosen.length} EVENT{chosen.length === 1 ? "" : "S"} SELECTED</div>
+              <div style={{ fontWeight: 900, fontSize: 26, lineHeight: 1.1 }}>{rupees(total)}</div>
             </div>
-            <button type="button" style={btn} disabled={!chosen.length || blocked.length > 0 || Object.values(publishing).some(Boolean)}
-              onClick={publishSelected}>Publish selected ({chosen.length})</button>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button type="button" style={button(C.green, "lg")} disabled={!chosen.length || blocked.length > 0 || Object.values(publishing).some(Boolean)}
+              onClick={publishSelected}>🚀 Publish selected ({chosen.length})</button>
             {Object.values(publishing).some(Boolean) && (
-              <button type="button" style={{ ...btn, background: "#fff" }} onClick={() => { stopRef.current = true; }}>Stop after this one</button>
+              <button type="button" style={button("#fff")} onClick={() => { stopRef.current = true; }}>Stop after this one</button>
             )}
+            </div>
           </div>
           {total + liveTotal > plan.monthlyCap && (
-            <div style={{ marginTop: 6, color: "#8A5A00", fontWeight: 700 }}>
+            <div style={{ marginTop: 8, color: C.amber, fontWeight: 800 }}>
               ⚠ Live {rupees(liveTotal)} + selected {rupees(total)} is over your monthly limit of {rupees(plan.monthlyCap)}. Make sure the ad account has enough prepaid funds.
             </div>
           )}
-          {blocked.length > 0 && <div style={{ marginTop: 6, color: "#B00020", fontWeight: 700 }}>Fix the red notes on {blocked.length} selected card{blocked.length > 1 ? "s" : ""} first.</div>}
-          {batch && <div style={{ marginTop: 6, fontWeight: 700 }}>{batch}</div>}
+          {blocked.length > 0 && <div style={{ marginTop: 8, color: C.red, fontWeight: 800 }}>Fix the red notes on {blocked.length} selected card{blocked.length > 1 ? "s" : ""} first.</div>}
+          {batch && <div style={{ marginTop: 8, fontWeight: 800 }}>{batch}</div>}
         </div>
       )}
     </>
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
-  return <div><div style={{ fontSize: 12, fontWeight: 700, color: "#555" }}>{label}</div><div style={{ fontSize: 22, fontWeight: 900 }}>{value}</div></div>;
+function Stat({ bg, label, value }: { bg: string; label: string; value: string }) {
+  return (
+    <div style={{ background: bg, border: "2px solid #000", borderRadius: 10, padding: "12px 14px", boxShadow: shadow(4) }}>
+      <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</div>
+      <div style={{ fontSize: 26, fontWeight: 900, lineHeight: 1.15 }}>{value}</div>
+    </div>
+  );
 }
