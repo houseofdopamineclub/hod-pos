@@ -1,38 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getMetaAdsSettings, previewMetaAdsMonth, saveMetaAdsSettings,
-  listMetaTests, type TestRecord,
-  type MetaAdsSettings, type MonthPlan, type OverBudgetRule, type PlannedEvent, type WeekDay,
+  listLive, publishEvent, saveEventDraft,
+  type EventOptions, type LiveRecord, type TestRecord,
+  type MetaAdsSettings, type MonthPlan, type WeekDay,
 } from "@/lib/meta-ads";
 import MetaConnectionCard from "./MetaConnectionCard";
-import MetaTestControls from "./MetaTestControls";
+import MetaEventCard, { cardTotal, defaultOptions, optionProblems, rupees } from "./MetaEventCard";
 
-// Boss-only Meta ads planner (phase 1). It plans budgets, schedules and
-// creatives from published events + the month's Drive folder. The Meta
-// connection check is read-only, so nothing here can create ads or spend money.
+// Boss-only Meta ads page. Nothing is automatic: Preview lists the month's
+// events with their ad text, budgets and ad window; the owner fixes, ticks and
+// presses Publish. Only then is a campaign created in Meta and switched ON.
 
 const INK = "#000";
 const PINK = "#FF90E8";
 const DAYS: WeekDay[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
-const RULES: { value: OverBudgetRule; label: string }[] = [
-  { value: "weekends_first", label: "Keep priority days full, reduce the rest" },
-  { value: "scale_equal", label: "Reduce every event equally" },
-  { value: "date_order", label: "Fund in date order until money runs out" },
-];
-const STATUS: Record<PlannedEvent["status"], { label: string; bg: string }> = {
-  ready: { label: "Ready", bg: "#B8F5C8" },
-  finished: { label: "Finished", bg: "#E5E5E5" },
-  missing_poster: { label: "No poster", bg: "#FFB3B3" },
-  no_budget: { label: "₹0 budget", bg: "#FFE08A" },
-  skipped_budget: { label: "Skipped — over limit", bg: "#FFB3B3" },
-};
 
 const card: React.CSSProperties = { background: "#fff", border: "2px solid #000", borderRadius: 8, padding: 16, marginBottom: 14 };
 const input: React.CSSProperties = { border: "2px solid #000", borderRadius: 6, padding: "6px 8px", fontSize: 14, background: "#fff", color: INK };
 const btn: React.CSSProperties = { background: PINK, border: "2px solid #000", borderRadius: 8, padding: "8px 14px", fontWeight: 900, fontSize: 13, cursor: "pointer", color: INK, boxShadow: "2px 2px 0 #000" };
-const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
-const fmtWhen = (iso: string) =>
-  new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", weekday: "short", hour: "numeric", minute: "2-digit" });
 
 function nextMonthKey() {
   const now = new Date(Date.now() + 5.5 * 3600 * 1000);
@@ -47,6 +33,7 @@ export default function MetaAdsPlanner() {
   const [busy, setBusy] = useState<"" | "load" | "save" | "preview">("load");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [planVersion, setPlanVersion] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -95,15 +82,16 @@ export default function MetaAdsPlanner() {
     try {
       const r = await previewMetaAdsMonth(month);
       setPlan(r.plan);
+      setPlanVersion(v => v + 1);
     } catch (e: any) {
       setError(e.message);
     } finally { setBusy(""); }
   }
 
-  const toggleDay = (key: "reelDays" | "priorityDays", day: WeekDay) => {
+  const toggleReelDay = (day: WeekDay) => {
     if (!settings) return;
-    const list = settings[key];
-    patch({ [key]: list.includes(day) ? list.filter(d => d !== day) : [...list, day] } as Partial<MetaAdsSettings>);
+    const list = settings.reelDays;
+    patch({ reelDays: list.includes(day) ? list.filter(d => d !== day) : [...list, day] });
   };
 
   if (busy === "load") return <div style={card}>Loading Meta ads planner…</div>;
@@ -113,19 +101,13 @@ export default function MetaAdsPlanner() {
 
   return (
     <div>
-      <div style={{ ...card, background: "#FFF6C7" }}>
-        <b>Planning only — ads are not created automatically yet.</b> This page shows exactly which ads would be scheduled,
-        with what budget and creatives. Nothing is sent to Meta and no money is spent.
-      </div>
-
       <MetaConnectionCard />
 
       <div style={card}>
-        <h3 style={{ margin: "0 0 12px", fontWeight: 900 }}>Budget rules</h3>
+        <h3 style={{ margin: "0 0 4px", fontWeight: 900 }}>Defaults for new cards</h3>
+        <div style={{ fontSize: 13, color: "#555", marginBottom: 12 }}>These only prefill each event card. You can change any event before publishing.</div>
+        <div style={{ fontWeight: 800, marginBottom: 6 }}>Post budget by day (₹ lifetime)</div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "end" }}>
-          <label>Monthly limit<br />
-            <input type="number" min={1} style={{ ...input, width: 120 }} value={settings.monthlyCap}
-              onChange={e => patch({ monthlyCap: Math.trunc(Number(e.target.value)) })} /></label>
           {DAYS.map(d => (
             <label key={d}>{d.toUpperCase()}<br />
               <input type="number" min={0} style={{ ...input, width: 84 }} value={settings.budgets[d]}
@@ -133,32 +115,29 @@ export default function MetaAdsPlanner() {
           ))}
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 14, marginTop: 14, alignItems: "end" }}>
-          <label>If the month goes over the limit<br />
-            <select style={input} value={settings.overBudgetRule}
-              onChange={e => patch({ overBudgetRule: e.target.value as OverBudgetRule })}>
-              {RULES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
-            </select></label>
+          <label>Reel budget (₹ lifetime)<br />
+            <input type="number" min={0} style={{ ...input, width: 100 }} value={settings.reelBudget}
+              onChange={e => patch({ reelBudget: Math.trunc(Number(e.target.value)) })} /></label>
           <label>Start ads (days before event)<br />
             <input type="number" min={0} max={21} style={{ ...input, width: 80 }} value={settings.startDaysBefore}
               onChange={e => patch({ startDaysBefore: Math.trunc(Number(e.target.value)) })} /></label>
           <label>Stop ads at (event night)<br />
             <input type="time" style={input} value={settings.endTime} onChange={e => patch({ endTime: e.target.value })} /></label>
-          <label>Minimum per event<br />
-            <input type="number" min={0} style={{ ...input, width: 100 }} value={settings.minEventBudget}
-              onChange={e => patch({ minEventBudget: Math.trunc(Number(e.target.value)) })} /></label>
+          <label>Monthly limit (warning only)<br />
+            <input type="number" min={1} style={{ ...input, width: 120 }} value={settings.monthlyCap}
+              onChange={e => patch({ monthlyCap: Math.trunc(Number(e.target.value)) })} /></label>
         </div>
-        {(["priorityDays", "reelDays"] as const).map(key => (
-          <div key={key} style={{ marginTop: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <b style={{ minWidth: 150 }}>{key === "reelDays" ? "Reel ads run on" : "Priority days"}</b>
-            {DAYS.map(d => {
-              const on = settings[key].includes(d);
-              return (
-                <button key={d} type="button" aria-pressed={on} onClick={() => toggleDay(key, d)}
-                  style={{ ...input, cursor: "pointer", fontWeight: 800, background: on ? PINK : "#fff" }}>{d.toUpperCase()}</button>
-              );
-            })}
-          </div>
-        ))}
+        <div style={{ marginTop: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <b style={{ minWidth: 150 }}>Reel ads run on</b>
+          {DAYS.map(d => {
+            const on = settings.reelDays.includes(d);
+            return (
+              <button key={d} type="button" aria-pressed={on} onClick={() => toggleReelDay(d)}
+                style={{ ...input, cursor: "pointer", fontWeight: 800, background: on ? PINK : "#fff" }}>{d.toUpperCase()}</button>
+            );
+          })}
+          <span style={{ fontSize: 12, color: "#555" }}>Tick “Reel every day” on a card for big-artist weekday nights.</span>
+        </div>
       </div>
 
       <div style={card}>
@@ -169,93 +148,157 @@ export default function MetaAdsPlanner() {
             <input style={{ ...input, width: "100%", boxSizing: "border-box" }} placeholder="https://drive.google.com/drive/folders/…"
               value={folder} onChange={e => setFolder(e.target.value)} /></label>
           <button type="button" style={btn} disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save settings"}</button>
-          <button type="button" style={btn} disabled={!!busy} onClick={preview}>{busy === "preview" ? "Planning…" : "Preview plan"}</button>
+          <button type="button" style={btn} disabled={!!busy} onClick={preview}>{busy === "preview" ? "Loading…" : "Preview"}</button>
         </div>
         {error && <div role="alert" style={{ marginTop: 10, color: "#B00020", fontWeight: 700 }}>{error}</div>}
         {notice && !error && <div style={{ marginTop: 10, fontWeight: 700 }}>{notice}</div>}
       </div>
 
-      {plan && <PlanView plan={plan} />}
+      {plan && <PlanView key={planVersion} plan={plan} />}
     </div>
   );
 }
 
+type Msg = { kind: "ok" | "error" | "warn"; text: string }[];
+
 function PlanView({ plan }: { plan: MonthPlan }) {
-  const ready = plan.events.filter(e => e.status === "ready");
+  const keyOf = (e: { eventId: string; date: string }) => `${e.eventId}|${e.date}`;
+  const [options, setOptions] = useState<Record<string, EventOptions>>(() =>
+    Object.fromEntries(plan.events.map(e => [keyOf(e), defaultOptions(e)])));
+  const [selected, setSelected] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(plan.events.map(e => [keyOf(e), e.status === "ready" && defaultOptions(e).postBudget >= 100])));
+  const [live, setLive] = useState<Record<string, LiveRecord>>({});
   const [tests, setTests] = useState<Record<string, TestRecord>>({});
+  const [publishing, setPublishing] = useState<Record<string, boolean>>({});
+  const [messages, setMessages] = useState<Record<string, Msg>>({});
+  const [batch, setBatch] = useState("");
+  const stopRef = useRef(false);
+
   useEffect(() => {
     let alive = true;
-    listMetaTests(plan.monthKey)
-      .then(r => { if (alive) setTests(Object.fromEntries(r.tests.map(t => [`${t.eventId}|${t.date}`, t]))); })
-      .catch(() => { /* the test list is optional; buttons still work */ });
+    listLive(plan.monthKey)
+      .then(r => {
+        if (!alive) return;
+        setLive(Object.fromEntries(r.live.map(t => [keyOf(t), t])));
+        setTests(Object.fromEntries(r.tests.map(t => [keyOf(t), t])));
+      })
+      .catch(() => { /* list is optional; publish still refuses duplicates server-side */ });
     return () => { alive = false; };
   }, [plan.monthKey]);
-  const setTest = (key: string, t: TestRecord | null) =>
-    setTests(prev => { const next = { ...prev }; if (t) next[key] = t; else delete next[key]; return next; });
+
+  const byKey = useMemo(() => new Map(plan.events.map(e => [keyOf(e), e])), [plan]);
+  const pickable = plan.events.filter(e => e.status === "ready" && !live[keyOf(e)]);
+  const chosen = pickable.filter(e => selected[keyOf(e)]);
+  const total = chosen.reduce((sum, e) => sum + cardTotal(e, options[keyOf(e)]), 0);
+  const liveTotal = Object.values(live).reduce((sum, r) => sum + r.budget + (r.reelAdsetId ? r.reelBudget : 0), 0);
+  const blocked = chosen.filter(e => optionProblems(options[keyOf(e)], e.date).length > 0);
+
+  const setMsg = (key: string, m: Msg) => setMessages(prev => ({ ...prev, [key]: m }));
+  const commit = (key: string, o: EventOptions) => {
+    setOptions(prev => ({ ...prev, [key]: o }));
+    const e = byKey.get(key);
+    // Best effort: remembers edits for the next Preview; invalid values are simply not saved yet.
+    if (e && optionProblems(o, e.date).length === 0) saveEventDraft(e.eventId, e.date, o).catch(() => {});
+  };
+
+  async function publishOne(key: string): Promise<boolean> {
+    const e = byKey.get(key);
+    if (!e) return false;
+    setPublishing(prev => ({ ...prev, [key]: true }));
+    setMsg(key, []);
+    try {
+      const { live: r } = await publishEvent(e.eventId, e.date, options[key]);
+      if (r.state === "failed") {
+        setMsg(key, [{ kind: "error", text: `Meta refused at the ${r.step} step: ${r.error}` }, ...r.warnings.map(w => ({ kind: "warn" as const, text: w }))]);
+        return false;
+      }
+      setLive(prev => ({ ...prev, [key]: r }));
+      setMsg(key, [{ kind: "ok", text: r.alreadyExisted ? "Already published earlier." : "Published — ads are ON in Meta." }]);
+      return true;
+    } catch (err: any) {
+      setMsg(key, [{ kind: "error", text: err.message }]);
+      return false;
+    } finally {
+      setPublishing(prev => ({ ...prev, [key]: false }));
+    }
+  }
+
+  async function publishSingle(key: string) {
+    const e = byKey.get(key);
+    if (!e) return;
+    if (!window.confirm(`Publish “${e.title}” to Meta now?\n\nAds go LIVE and can spend up to ${rupees(cardTotal(e, options[key]))}.`)) return;
+    await publishOne(key);
+  }
+
+  async function publishSelected() {
+    if (!chosen.length) return;
+    if (!window.confirm(`Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""} to Meta now?\n\nAds go LIVE and can spend up to ${rupees(total)} in total.`)) return;
+    stopRef.current = false;
+    let done = 0;
+    let failed = 0;
+    for (const e of chosen) {
+      if (stopRef.current) break;
+      setBatch(`Publishing ${done + failed + 1} of ${chosen.length}: ${e.title}…`);
+      if (await publishOne(keyOf(e))) done++; else failed++;
+    }
+    setBatch(`Finished: ${done} published${failed ? `, ${failed} failed — see the red messages below` : ""}.`);
+  }
+
+  const allOn = pickable.length > 0 && pickable.every(e => selected[keyOf(e)]);
   return (
     <>
-      <div style={{ ...card, display: "flex", gap: 24, flexWrap: "wrap" }}>
-        <Stat label="Monthly limit" value={rupees(plan.monthlyCap)} />
-        <Stat label="Planned spend" value={rupees(plan.planned)} />
-        <Stat label="Left unallocated" value={rupees(plan.remaining)} />
-        <Stat label="Events with ads" value={`${ready.length} / ${plan.events.length}`} />
-        <Stat label="Reel ads" value={String(ready.filter(e => e.ads.some(a => a.kind === "reel")).length)} />
-        {plan.overBudget && (
-          <div style={{ flexBasis: "100%", fontWeight: 700, color: "#8A5A00" }}>
-            Full budgets would cost {rupees(plan.requested)}, over your limit — reduced using “{RULES.find(r => r.value === plan.rule)?.label}”.
-          </div>
+      <div style={{ ...card, display: "flex", gap: 24, flexWrap: "wrap", alignItems: "center" }}>
+        <Stat label="Events this month" value={String(plan.events.length)} />
+        <Stat label="Ready to publish" value={String(pickable.length)} />
+        <Stat label="Already live" value={`${Object.keys(live).length} · ${rupees(liveTotal)}`} />
+        {pickable.length > 0 && (
+          <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 800, cursor: "pointer" }}>
+            <input type="checkbox" checked={allOn} style={{ width: 20, height: 20, accentColor: "#000" }}
+              onChange={ev => setSelected(prev => ({ ...prev, ...Object.fromEntries(pickable.map(e => [keyOf(e), ev.target.checked])) }))} />
+            Select all
+          </label>
         )}
         {plan.driveWarnings.map((w, i) => <div key={i} style={{ flexBasis: "100%", color: "#8A5A00" }}>⚠ {w.message}</div>)}
       </div>
       {plan.events.length === 0 && <div style={card}>No events found for this month.</div>}
       {plan.events.map(e => {
-        const key = `${e.eventId}|${e.date}`;
-        return <EventRow key={key} e={e} test={tests[key] ?? null} onTest={t => setTest(key, t)} />;
+        const key = keyOf(e);
+        return (
+          <MetaEventCard key={key} e={e} options={options[key]} selected={!!selected[key]} live={live[key] ?? null}
+            oldTest={tests[key] ?? null} publishing={!!publishing[key]} message={messages[key] ?? []}
+            onOptions={o => setOptions(prev => ({ ...prev, [key]: o }))}
+            onCommit={o => commit(key, o)}
+            onSelect={v => setSelected(prev => ({ ...prev, [key]: v }))}
+            onPublish={() => publishSingle(key)}
+            onLive={r => setLive(prev => { const next = { ...prev }; if (r) next[key] = r; else delete next[key]; return next; })}
+            onTestGone={() => setTests(prev => { const next = { ...prev }; delete next[key]; return next; })} />
+        );
       })}
+      {pickable.length > 0 && (
+        <div style={{ ...card, position: "sticky", bottom: 8, zIndex: 5, background: "#FFF6C7", boxShadow: "4px 4px 0 #000" }}>
+          <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ fontWeight: 900, fontSize: 16 }}>
+              {chosen.length} selected · {rupees(total)}
+            </div>
+            <button type="button" style={btn} disabled={!chosen.length || blocked.length > 0 || Object.values(publishing).some(Boolean)}
+              onClick={publishSelected}>Publish selected ({chosen.length})</button>
+            {Object.values(publishing).some(Boolean) && (
+              <button type="button" style={{ ...btn, background: "#fff" }} onClick={() => { stopRef.current = true; }}>Stop after this one</button>
+            )}
+          </div>
+          {total + liveTotal > plan.monthlyCap && (
+            <div style={{ marginTop: 6, color: "#8A5A00", fontWeight: 700 }}>
+              ⚠ Live {rupees(liveTotal)} + selected {rupees(total)} is over your monthly limit of {rupees(plan.monthlyCap)}. Make sure the ad account has enough prepaid funds.
+            </div>
+          )}
+          {blocked.length > 0 && <div style={{ marginTop: 6, color: "#B00020", fontWeight: 700 }}>Fix the red notes on {blocked.length} selected card{blocked.length > 1 ? "s" : ""} first.</div>}
+          {batch && <div style={{ marginTop: 6, fontWeight: 700 }}>{batch}</div>}
+        </div>
+      )}
     </>
   );
 }
 
 function Stat({ label, value }: { label: string; value: string }) {
   return <div><div style={{ fontSize: 12, fontWeight: 700, color: "#555" }}>{label}</div><div style={{ fontSize: 22, fontWeight: 900 }}>{value}</div></div>;
-}
-
-function EventRow({ e, test, onTest }: { e: PlannedEvent; test: TestRecord | null; onTest: (t: TestRecord | null) => void }) {
-  const status = STATUS[e.status];
-  const reel = e.ads.find(a => a.kind === "reel");
-  const post = e.ads.find(a => a.kind === "post");
-  return (
-    <div style={{ ...card, display: "flex", gap: 14, alignItems: "flex-start", flexWrap: "wrap" }}>
-      {/* Thumbnail only: Drive files are private, so the website poster is the
-          on-screen preview even when the ad itself uses the Drive original. */}
-      {e.poster
-        ? <img src={e.poster} alt="" width={72} height={72} style={{ border: "2px solid #000", borderRadius: 6, objectFit: "cover" }} />
-        : <div style={{ width: 72, height: 72, border: "2px dashed #000", borderRadius: 6, display: "grid", placeItems: "center", fontSize: 11, textAlign: "center" }}>{e.post ? "Drive 1:1" : "No poster"}</div>}
-      <div style={{ flex: 1, minWidth: 220 }}>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <b style={{ fontSize: 16 }}>{e.date} · {e.day.toUpperCase()}</b>
-          <span style={{ background: status.bg, border: "1.5px solid #000", borderRadius: 4, padding: "1px 8px", fontSize: 12, fontWeight: 800 }}>{status.label}</span>
-        </div>
-        <div style={{ fontWeight: 700, margin: "2px 0 6px" }}>{e.title}</div>
-        {e.status === "ready" && (
-          <div style={{ fontSize: 13, lineHeight: 1.6 }}>
-            <div><b>{rupees(e.budget)}</b> lifetime{e.budget < e.baseBudget ? ` (from ${rupees(e.baseBudget)})` : ""} · {fmtWhen(e.start)} → {fmtWhen(e.end)}</div>
-            {post && post.kind === "post" && (
-              <div>
-                Post ad: {post.feed.source === "drive"
-                  ? `“${post.feed.name}” from Drive${post.feed.width ? ` (${post.feed.width}×${post.feed.height})` : ""}`
-                  : "website poster"}
-                {e.story ? ` + story “${e.story.name}”` : ""} · {post.placements.join(", ")}
-              </div>
-            )}
-            {reel && reel.kind === "reel" && e.reel && (
-              <div>Reel ad: “{e.reel.name}” · on {reel.activeWindows.map(w => `${fmtWhen(w.start)} → ${fmtWhen(w.end)}`).join("; ")}</div>
-            )}
-          </div>
-        )}
-        {e.warnings.map((w, i) => <div key={i} style={{ fontSize: 13, color: "#8A5A00", marginTop: 2 }}>⚠ {w}</div>)}
-        {(e.status === "ready" || test) && <MetaTestControls e={e} test={test} onTest={onTest} />}
-      </div>
-    </div>
-  );
 }

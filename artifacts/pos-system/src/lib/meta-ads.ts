@@ -15,6 +15,7 @@ export type MetaAdsSettings = {
   startDaysBefore: number;
   endTime: string;
   minEventBudget: number;
+  reelBudget: number;
   driveFolders: Record<string, string>;
 };
 
@@ -27,9 +28,13 @@ export type PlannedEvent = {
   title: string;
   date: string;
   day: WeekDay;
-  status: "ready" | "finished" | "missing_poster" | "no_budget" | "skipped_budget";
+  status: "ready" | "finished" | "missing_poster";
   baseBudget: number;
   budget: number;
+  reelBudget: number;
+  startDaysBefore: number;
+  endTime: string;
+  draft?: EventOptions;
   start: string;
   end: string;
   poster: string;
@@ -60,6 +65,16 @@ export type MonthPlan = {
   driveWarnings: { date: string; message: string }[];
 };
 
+/** What the owner chooses on each event card before publishing. */
+export type EventOptions = {
+  postBudget: number;
+  reelBudget: number;
+  startDaysBefore: number;
+  endTime: string;
+  reelAllDays: boolean;
+  copy: { headline: string; primaryText: string; description: string };
+};
+
 // Fixed, reviewed text only; backend responses never reach the screen verbatim.
 const MESSAGES: Record<string, string> = {
   forbidden: "Meta ads planning needs a signed-in Boss account.",
@@ -67,9 +82,13 @@ const MESSAGES: Record<string, string> = {
   rate_limited: "Too many requests today. Try again tomorrow.",
   invalid_test_event: "Choose an event from the plan.",
   test_event_not_ready: "This event isn't ready in the plan any more. Refresh the plan.",
-  test_in_progress: "A test for this event is already being created. Wait a minute.",
-  test_not_found: "No test campaign is recorded for this event.",
+  test_in_progress: "This event is already being published. Wait a minute.",
+  test_not_found: "No campaign is recorded for this event.",
   meta_token_missing: "The Meta key isn't available to the server.",
+  invalid_event_budget: "Post budget must be at least ₹100; reel budget 0 or at least ₹100.",
+  invalid_event_options: "Check this event's budgets and times.",
+  invalid_ad_text: "Headline and primary text can't be empty (headline max 255, text max 2200 characters).",
+  window_over: "The ad window is too short or already over. Change the start/stop time.",
   invalid_monthly_cap: "Enter a monthly limit of at least ₹1.",
   invalid_budget: "Enter whole-rupee budgets for every day.",
   invalid_rule: "Choose an over-budget rule.",
@@ -146,17 +165,28 @@ export type MetaConnection =
 export const checkMetaConnection = () => post<{ meta: MetaConnection }>({ action: "metaCheck" });
 
 export type TestRecord = {
-  state: "created"; eventId: string; date: string; title: string; budget: number;
-  campaignId: string; adsetId: string; ads: { kind: "post" | "reel"; id: string }[]; warnings: string[];
+  state: "created"; eventId: string; date: string; title: string; campaignId: string;
+};
+export type LiveRecord = {
+  state: "created"; status: "ACTIVE" | "PAUSED"; eventId: string; date: string; title: string;
+  budget: number; reelBudget: number; reelDays: WeekDay[]; start: string; end: string;
+  campaignId: string; adsetId: string; reelAdsetId: string | null;
+  ads: { kind: "post" | "reel"; id: string; budget?: number }[]; warnings: string[];
   alreadyExisted?: boolean;
 };
-export type TestFailure = { state: "failed"; step: string; error: string; warnings: string[] };
+export type PublishFailure = { state: "failed"; step: string; error: string; warnings: string[] };
 
-export const createMetaTest = (eventId: string, date: string) =>
-  post<{ test: TestRecord | TestFailure }>({ action: "testCreate", eventId, date });
+export const saveEventDraft = (eventId: string, date: string, options: EventOptions) =>
+  post<{ options: EventOptions }>({ action: "saveDraft", eventId, date, options });
+export const publishEvent = (eventId: string, date: string, options: EventOptions) =>
+  post<{ live: LiveRecord | PublishFailure }>({ action: "publish", eventId, date, options });
+export const setLiveStatus = (eventId: string, date: string, status: "ACTIVE" | "PAUSED") =>
+  post<{ changed: boolean; status?: string; error?: string }>({ action: "liveStatus", eventId, date, status });
+export const deleteLive = (eventId: string, date: string) =>
+  post<{ deleted: boolean; error?: string }>({ action: "liveDelete", eventId, date });
+export const listLive = (month: string) => post<{ live: LiveRecord[]; tests: TestRecord[] }>({ action: "liveList", month });
 export const deleteMetaTest = (eventId: string, date: string) =>
   post<{ deleted: boolean; error?: string }>({ action: "testDelete", eventId, date });
-export const listMetaTests = (month: string) => post<{ tests: TestRecord[] }>({ action: "testList", month });
 
 export const adsManagerLink = (campaignId: string) =>
   `https://adsmanager.facebook.com/adsmanager/manage/ads?act=1177445106690305&selected_campaign_ids=${encodeURIComponent(campaignId)}`;
