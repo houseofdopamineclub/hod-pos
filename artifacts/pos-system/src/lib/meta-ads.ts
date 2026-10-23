@@ -73,6 +73,8 @@ export type EventOptions = {
   endTime: string;
   reelAllDays: boolean;
   copy: { headline: string; primaryText: string; description: string };
+  /** Reel uploaded from this phone/computer when Drive has none (Firebase Storage event-reels/). */
+  reelUpload?: { storagePath: string; name: string } | null;
 };
 
 // Fixed, reviewed text only; backend responses never reach the screen verbatim.
@@ -88,6 +90,7 @@ const MESSAGES: Record<string, string> = {
   invalid_event_budget: "Post budget must be at least ₹100; reel budget 0 or at least ₹100.",
   invalid_event_options: "Check this event's budgets and times.",
   invalid_ad_text: "Headline and primary text can't be empty (headline max 255, text max 2200 characters).",
+  invalid_reel_upload: "The uploaded reel isn't valid. Upload it again.",
   window_over: "The ad window is too short or already over. Change the start/stop time.",
   invalid_monthly_cap: "Enter a monthly limit of at least ₹1.",
   invalid_budget: "Enter whole-rupee budgets for every day.",
@@ -142,8 +145,10 @@ export const getMetaAdsSettings = () =>
 export const saveMetaAdsSettings = (settings: MetaAdsSettings) =>
   post<{ settings: MetaAdsSettings }>({ action: "saveSettings", settings });
 
-export const previewMetaAdsMonth = (month: string) =>
-  post<{ plan: MonthPlan; driveFolder: string; metaConnected: boolean }>({ action: "preview", month });
+export type DriveScan = { scannedAt: string | null; fromCache: boolean } | null;
+/** refreshDrive re-reads the Drive folder; otherwise the month's saved file list is reused. */
+export const previewMetaAdsMonth = (month: string, refreshDrive = false) =>
+  post<{ plan: MonthPlan; driveFolder: string; drive: DriveScan; metaConnected: boolean }>({ action: "preview", month, refreshDrive });
 
 type MetaItem<T> = ({ ok: true } & T) | { ok: false; error: string };
 

@@ -23,7 +23,7 @@ export const box = (bg = "#fff", lift = 4): React.CSSProperties => ({
   background: bg,
   border: "2px solid #000",
   borderRadius: 10,
-  padding: 18,
+  padding: "clamp(12px, 3.5vw, 18px)",
   marginBottom: 18,
   boxShadow: shadow(lift),
 });
@@ -32,7 +32,7 @@ export const input: React.CSSProperties = {
   border: "2px solid #000",
   borderRadius: 8,
   padding: "8px 10px",
-  fontSize: 15,
+  fontSize: 16, // 16px stops iPhone Safari zooming in on every tap
   fontWeight: 700,
   background: "#fff",
   color: "#000",

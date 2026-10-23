@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getMetaAdsSettings, previewMetaAdsMonth, saveMetaAdsSettings,
   listLive, publishEvent, saveEventDraft,
-  type EventOptions, type LiveRecord, type TestRecord,
+  type DriveScan, type EventOptions, type LiveRecord, type TestRecord,
   type MetaAdsSettings, type MonthPlan, type WeekDay,
 } from "@/lib/meta-ads";
 import MetaConnectionCard from "./MetaConnectionCard";
@@ -27,10 +27,11 @@ export default function MetaAdsPlanner() {
   const [month, setMonth] = useState(nextMonthKey());
   const [folder, setFolder] = useState("");
   const [plan, setPlan] = useState<MonthPlan | null>(null);
-  const [busy, setBusy] = useState<"" | "load" | "save" | "preview">("load");
+  const [busy, setBusy] = useState<"" | "load" | "save" | "preview" | "rescan">("load");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [planVersion, setPlanVersion] = useState(0);
+  const [drive, setDrive] = useState<DriveScan>(null);
 
   useEffect(() => {
     let alive = true;
@@ -47,6 +48,7 @@ export default function MetaAdsPlanner() {
   useEffect(() => {
     setFolder(settings?.driveFolders[month] ?? "");
     setPlan(null);
+    setDrive(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month, loaded]);
 
@@ -73,12 +75,13 @@ export default function MetaAdsPlanner() {
     } finally { setBusy(""); }
   }
 
-  async function preview() {
+  async function preview(refreshDrive = false) {
     if (!(await save())) return;
-    setBusy("preview"); setNotice("");
+    setBusy(refreshDrive ? "rescan" : "preview"); setNotice("");
     try {
-      const r = await previewMetaAdsMonth(month);
+      const r = await previewMetaAdsMonth(month, refreshDrive);
       setPlan(r.plan);
+      setDrive(r.drive);
       setPlanVersion(v => v + 1);
     } catch (e: any) {
       setError(e.message);
@@ -116,8 +119,19 @@ export default function MetaAdsPlanner() {
         </div>
         <div style={{ display: "flex", gap: 12, marginTop: 16, flexWrap: "wrap" }}>
           <button type="button" style={button("#fff")} disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "💾 Save settings"}</button>
-          <button type="button" style={button(C.blue, "lg")} disabled={!!busy} onClick={preview}>{busy === "preview" ? "Loading…" : "👀 Preview events"}</button>
+          <button type="button" style={button(C.blue, "lg")} disabled={!!busy} onClick={() => preview(false)}>{busy === "preview" ? "Loading…" : "👀 Preview events"}</button>
+          {plan && drive && (
+            <button type="button" style={button("#fff")} disabled={!!busy} onClick={() => preview(true)}>
+              {busy === "rescan" ? "Checking Drive… (up to a minute)" : "🔄 Re-check Drive files"}
+            </button>
+          )}
         </div>
+        {plan && drive && drive.scannedAt && (
+          <div style={{ marginTop: 10, fontSize: 13, fontWeight: 700 }}>
+            📁 Drive files checked {new Date(drive.scannedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+            {drive.fromCache ? " (saved list — press Re-check if you added new story/reel files since)" : " (just now)"}
+          </div>
+        )}
         {error && <div role="alert" style={{ marginTop: 12, color: C.red, fontWeight: 800 }}>{error}</div>}
         {notice && !error && <div style={{ marginTop: 12, fontWeight: 800 }}>✅ {notice}</div>}
       </div>
@@ -296,8 +310,8 @@ function PlanView({ plan }: { plan: MonthPlan }) {
               <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6 }}>{chosen.length} EVENT{chosen.length === 1 ? "" : "S"} SELECTED</div>
               <div style={{ fontWeight: 900, fontSize: 26, lineHeight: 1.1 }}>{rupees(total)}</div>
             </div>
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <button type="button" style={button(C.green, "lg")} disabled={!chosen.length || blocked.length > 0 || Object.values(publishing).some(Boolean)}
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", flex: "1 1 240px", justifyContent: "flex-end" }}>
+            <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 auto", justifyContent: "center" }} disabled={!chosen.length || blocked.length > 0 || Object.values(publishing).some(Boolean)}
               onClick={publishSelected}>🚀 Publish selected ({chosen.length})</button>
             {Object.values(publishing).some(Boolean) && (
               <button type="button" style={button("#fff")} onClick={() => { stopRef.current = true; }}>Stop after this one</button>

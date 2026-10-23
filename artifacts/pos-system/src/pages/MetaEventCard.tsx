@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { uploadEventReel } from "@/lib/event-media";
 import {
   adsManagerLink, deleteLive, deleteMetaTest, setLiveStatus,
   type EventOptions, type LiveRecord, type PlannedEvent, type TestRecord,
@@ -22,11 +23,12 @@ export function defaultOptions(e: PlannedEvent): EventOptions {
   const d = e.draft;
   return {
     postBudget: d?.postBudget ?? e.budget,
-    reelBudget: e.reel ? (d?.reelBudget ?? e.reelBudget) : 0,
+    reelBudget: e.reel || d?.reelUpload ? (d?.reelBudget ?? e.reelBudget) : 0,
     startDaysBefore: d?.startDaysBefore ?? e.startDaysBefore,
     endTime: d?.endTime ?? e.endTime,
     reelAllDays: d?.reelAllDays ?? false,
     copy: d?.copy ?? e.copy,
+    reelUpload: d?.reelUpload ?? null,
   };
 }
 
@@ -55,7 +57,7 @@ const fmt = (ms: number) =>
 /** Total money this card would spend if published with these options. */
 export function cardTotal(e: PlannedEvent, o: EventOptions) {
   const { start, end } = adWindow(e.date, o);
-  const reelRuns = !!e.reel && o.reelBudget > 0 && (o.reelAllDays || windowHasWeekend(start, end));
+  const reelRuns = !!(e.reel || o.reelUpload) && o.reelBudget > 0 && (o.reelAllDays || windowHasWeekend(start, end));
   return (o.postBudget || 0) + (reelRuns ? o.reelBudget : 0);
 }
 
@@ -139,13 +141,71 @@ function AdText({ e, options, onCommit }: { e: PlannedEvent; options: EventOptio
   );
 }
 
+const UPLOAD_ERRORS: Record<string, string> = {
+  event_reel_file_type: "The reel must be an .mp4 video. On iPhone, export/save it as MP4 first.",
+  event_reel_file_size: "The reel must be under 50 MB.",
+  invalid_event_reel_file: "That file couldn't be read. Try another one.",
+};
+
+/** Upload a reel from this phone/computer when the Drive day folder has none. */
+function ReelUpload({ options, defaultBudget, onCommit }: {
+  options: EventOptions; defaultBudget: number; onCommit: (o: EventOptions) => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  async function pick(file: File | undefined) {
+    if (!file) return;
+    setError(""); setProgress(0);
+    try {
+      const reel = await uploadEventReel(file, n => setProgress(Math.round(n)));
+      onCommit({
+        ...options,
+        reelUpload: { storagePath: reel.storagePath, name: reel.title || file.name },
+        reelBudget: options.reelBudget > 0 ? options.reelBudget : defaultBudget,
+      });
+    } catch (err: any) {
+      const code = String(err?.message || "");
+      setError(UPLOAD_ERRORS[code] || (/duration|seconds/i.test(code)
+        ? "The reel must be 2 minutes or shorter."
+        : "Upload failed. Check the connection and try again."));
+    } finally {
+      setProgress(null);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+  const uploading = progress !== null;
+  return (
+    <div style={{ marginTop: 8 }}>
+      <input ref={fileRef} type="file" accept="video/mp4,.mp4" hidden onChange={ev => pick(ev.target.files?.[0])} />
+      {options.reelUpload ? (
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+          <span style={{ ...chip("#fff"), fontSize: 11, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>🎬 {options.reelUpload.name}</span>
+          <button type="button" style={button("#fff", "sm")} disabled={uploading} onClick={() => fileRef.current?.click()}>Change</button>
+          <button type="button" style={button("#fff", "sm")} disabled={uploading}
+            onClick={() => onCommit({ ...options, reelUpload: null, reelBudget: 0 })}>Remove</button>
+        </div>
+      ) : (
+        <button type="button" style={{ ...button(C.yellow, "sm"), width: "100%", justifyContent: "center" }} disabled={uploading}
+          onClick={() => fileRef.current?.click()}>
+          {uploading ? `Uploading… ${progress}%` : "📤 Upload reel"}
+        </button>
+      )}
+      {uploading && options.reelUpload && <div style={{ fontSize: 11, fontWeight: 800, marginTop: 4 }}>Uploading… {progress}%</div>}
+      {error && <div role="alert" style={{ fontSize: 12, fontWeight: 800, color: C.red, marginTop: 4 }}>{error}</div>}
+    </div>
+  );
+}
+
 function Tile({ bg, title, hint, children }: { bg: string; title: string; hint?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <label style={{ background: bg, border: "2px solid #000", borderRadius: 10, padding: 12, boxShadow: shadow(3), display: "block" }}>
-      <span style={fieldLabel}>{title}</span>
-      {children}
-      {hint && <span style={{ display: "block", fontSize: 11, fontWeight: 700, marginTop: 6 }}>{hint}</span>}
-    </label>
+    <div style={{ background: bg, border: "2px solid #000", borderRadius: 10, padding: 12, boxShadow: shadow(3) }}>
+      <label style={{ display: "block" }}>
+        <span style={fieldLabel}>{title}</span>
+        {children}
+      </label>
+      {hint && <div style={{ fontSize: 11, fontWeight: 700, marginTop: 6 }}>{hint}</div>}
+    </div>
   );
 }
 
@@ -172,6 +232,7 @@ export default function MetaEventCard({
   const ready = e.status === "ready";
   const { start, end } = adWindow(e.date, options);
   const weekend = windowHasWeekend(start, end);
+  const hasReel = !!(e.reel || options.reelUpload);
   const problems = ready && !live ? optionProblems(options, e.date) : [];
   const setNum = (k: "postBudget" | "reelBudget" | "startDaysBefore") => (ev: React.ChangeEvent<HTMLInputElement>) =>
     onOptions({ ...options, [k]: ev.target.value === "" ? 0 : Math.trunc(Number(ev.target.value)) });
@@ -230,7 +291,7 @@ export default function MetaEventCard({
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {fileChip(!!(e.post || e.poster), e.post ? "1:1 post" : "1:1 (website)")}
             {fileChip(!!e.story, "Story")}
-            {fileChip(!!e.reel, "Reel")}
+            {fileChip(hasReel, options.reelUpload && !e.reel ? "Reel (uploaded)" : "Reel")}
           </div>
           {e.warnings.map((w, i) => <div key={i} style={{ fontSize: 13, fontWeight: 700, color: C.amber, marginTop: 6 }}>⚠ {w}</div>)}
         </div>
@@ -270,9 +331,14 @@ export default function MetaEventCard({
                 onChange={setNum("postBudget")} onBlur={() => onCommit(options)} />
             </Tile>
             <Tile bg={C.blue} title="Reel budget ₹"
-              hint={e.reel ? (options.reelAllDays ? "Runs every day" : "Runs Fri/Sat/Sun only") : "No reel video in this day's Drive folder"}>
-              <input type="number" min={0} step={100} style={{ ...input, width: "100%", opacity: e.reel ? 1 : 0.5 }} value={e.reel ? options.reelBudget : 0}
-                disabled={!e.reel} onChange={setNum("reelBudget")} onBlur={() => onCommit(options)} />
+              hint={<>
+                {hasReel
+                  ? (options.reelAllDays ? "Runs every day" : "Runs Fri/Sat/Sun only")
+                  : "No reel on Drive — upload from phone/computer (.mp4, max 2 min):"}
+                {!e.reel && <ReelUpload options={options} defaultBudget={e.reelBudget} onCommit={onCommit} />}
+              </>}>
+              <input type="number" min={0} step={100} style={{ ...input, width: "100%", opacity: hasReel ? 1 : 0.5 }} value={hasReel ? options.reelBudget : 0}
+                disabled={!hasReel} onChange={setNum("reelBudget")} onBlur={() => onCommit(options)} />
             </Tile>
             <Tile bg={C.yellow} title="Start ads (days before)">
               <input type="number" min={0} max={21} style={{ ...input, width: "100%" }} value={options.startDaysBefore}
@@ -284,7 +350,7 @@ export default function MetaEventCard({
             </Tile>
           </div>
 
-          {e.reel && (
+          {hasReel && (
             <label style={{ display: "flex", gap: 10, alignItems: "center", cursor: "pointer", background: options.reelAllDays ? C.blue : "#fff", border: "2px solid #000", borderRadius: 10, padding: "10px 12px", boxShadow: shadow(2) }}>
               <input type="checkbox" checked={options.reelAllDays} style={{ width: 20, height: 20, accentColor: "#000" }}
                 onChange={ev => onCommit({ ...options, reelAllDays: ev.target.checked })} />
@@ -295,12 +361,12 @@ export default function MetaEventCard({
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
             <div style={{ fontSize: 14, fontWeight: 700 }}>
               🗓 {fmt(start)} → {fmt(end)}
-              {e.reel && options.reelBudget > 0 && !options.reelAllDays && !weekend && (
+              {hasReel && options.reelBudget > 0 && !options.reelAllDays && !weekend && (
                 <div style={{ color: C.amber }}>⚠ No Fri/Sat/Sun in this window — the reel will be skipped unless you tick “Reel every day”.</div>
               )}
               {problems.map((p, i) => <div key={i} style={{ color: C.red }}>{p}</div>)}
             </div>
-            <button type="button" style={button(C.green, "lg")} disabled={publishing || problems.length > 0} onClick={onPublish}>
+            <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 220px", justifyContent: "center", maxWidth: 360 }} disabled={publishing || problems.length > 0} onClick={onPublish}>
               {publishing ? "Publishing… (up to 3 min)" : "🚀 Publish this event"}
             </button>
           </div>
