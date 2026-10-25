@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   PLATFORMS, generateListingText, getListingSettings, isDone, listEventEverywhere, previewListings,
   saveListingSettings, saveListingText, sendListingSummary,
-  type BmsPrices, type ListingEvent, type PlatformResult,
+  type BmsGroup, type BmsPrices, type ListingEvent, type PlatformResult,
 } from "@/lib/event-listing";
 import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
@@ -51,7 +51,7 @@ type Text = { title: string; description: string; dirty: boolean };
 
 export default function EventListings() {
   const [month, setMonth] = useState(thisMonth());
-  const [prices, setPrices] = useState<BmsPrices>({ stag: 0, couple: 0, ladies: 0 });
+  const [prices, setPrices] = useState<BmsPrices | null>(null);
   const [events, setEvents] = useState<ListingEvent[] | null>(null);
   const [texts, setTexts] = useState<Record<string, Text>>({});
   const [busy, setBusy] = useState<string>("");
@@ -87,6 +87,7 @@ export default function EventListings() {
   async function savePrices() {
     setBusy("prices"); setError(""); setNotice("");
     try {
+      if (!prices) return;
       const r = await saveListingSettings({ bmsPrices: prices });
       setPrices(r.settings.bmsPrices);
       setNotice("BookMyShow prices saved.");
@@ -195,18 +196,29 @@ export default function EventListings() {
       <div style={box(C.cream)}>
         <h3 style={{ ...sectionTitle, fontSize: 16 }}>BookMyShow ticket prices</h3>
         <p style={{ margin: "4px 0 10px", fontSize: 13, fontWeight: 600 }}>
-          BookMyShow does not accept free tickets — every ticket must be above ₹100. Leave all at 0 to skip BookMyShow.
+          BookMyShow does not accept free tickets, so it sells Stag and Couple at these prices (above ₹100).
+          Ladies are not listed there. Set everything to 0 to skip BookMyShow.
         </p>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
-          {(["stag", "couple", "ladies"] as const).map(k => (
-            <label key={k}>
-              <span style={fieldLabel}>{k}</span>
-              <input type="number" min={0} step={1} value={prices[k]} style={{ ...input, width: 110 }}
-                onChange={e => setPrices(p => ({ ...p, [k]: Math.max(0, Math.floor(Number(e.target.value) || 0)) }))} />
-            </label>
-          ))}
-          <button style={button(C.yellow, "sm")} onClick={savePrices} disabled={running}>{busy === "prices" ? "Saving…" : "Save prices"}</button>
-        </div>
+        {prices && (
+          <div style={{ display: "grid", gap: 8 }}>
+            {(([["monThu", "Mon – Thu"], ["friSun", "Fri & Sun"], ["sat", "Saturday"]]) as [BmsGroup, string][]).map(([g, label]) => (
+              <div key={g} style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+                <b style={{ width: 90, fontSize: 13, paddingBottom: 10 }}>{label}</b>
+                {(["stag", "couple"] as const).map(k => (
+                  <label key={k}>
+                    <span style={fieldLabel}>{k} ₹</span>
+                    <input type="number" min={0} step={1} value={prices[g][k]} style={{ ...input, width: 110 }}
+                      onChange={e => {
+                        const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                        setPrices(p => (p ? { ...p, [g]: { ...p[g], [k]: v } } : p));
+                      }} />
+                  </label>
+                ))}
+              </div>
+            ))}
+            <div><button style={button(C.yellow, "sm")} onClick={savePrices} disabled={running}>{busy === "prices" ? "Saving…" : "Save prices"}</button></div>
+          </div>
+        )}
       </div>
 
       {error && <div style={box("#FFC2C2", 3)}><b>{error}</b></div>}

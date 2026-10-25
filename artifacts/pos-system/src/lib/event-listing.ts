@@ -25,7 +25,8 @@ export type ListingEvent = {
   missing: Record<PlatformKey, string>;
   record: ListingRecord | null;
 };
-export type BmsPrices = { stag: number; couple: number; ladies: number };
+export type BmsGroup = "monThu" | "friSun" | "sat";
+export type BmsPrices = Record<BmsGroup, { stag: number; couple: number }>;
 export type ListingSettings = { bmsPrices: BmsPrices };
 
 const MESSAGES: Record<string, string> = {
@@ -40,7 +41,7 @@ const MESSAGES: Record<string, string> = {
   listing_in_progress: "This event is already being listed. Wait a few minutes.",
   listing_secrets_missing: "The listing passwords are not set up on the server yet.",
   invalid_price: "Enter whole-rupee BookMyShow prices.",
-  bms_price_too_low: "BookMyShow needs every ticket above ₹100 (or all 0 to skip BookMyShow).",
+  bms_price_too_low: "BookMyShow needs every price above ₹100 (or all 0 to skip BookMyShow).",
   too_many_events: "Too many events in this month.",
   drive_access_denied: "The bot can't open this month's Drive folder. Share it with the Firebase account.",
   drive_file_not_found: "Drive folder not found. Check the link on the Meta Ads tab.",
