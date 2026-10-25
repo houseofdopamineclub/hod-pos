@@ -1,88 +1,75 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   PLATFORMS, generateListingText, getListingSettings, isDone, listEventEverywhere, previewListings,
   saveListingSettings, saveListingText, sendListingSummary,
-  type BmsGroup, type BmsPrices, type ListingEvent, type PlatformResult,
+  type BmsGroup, type BmsPrices, type ListingEvent,
 } from "@/lib/event-listing";
-import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
+import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
+import ListingEventCard, { fullyListed, type CardMessage, type ListingText } from "./ListingEventCard";
 
-// Boss-only listing bot: pick a month → check/edit the AI text per event →
-// "List on all platforms". The server lists each event on HighApe,
-// SortMyScene, BookMyShow and Eventbrite (skipping any that already have it)
-// and WhatsApps one summary with the links.
+// Boss-only listing bot, laid out like the Meta Ads tab: pick a month, tick
+// events (or Select all), then "Publish selected". For each ticked event the
+// page writes the text with AI if it has none, then the server lists it on
+// HighApe, SortMyScene, BookMyShow and Eventbrite (skipping any that already
+// have it). Two events run at a time; the page must stay open.
 
 const card = box();
-const IMAGE_LABEL: Record<string, string> = {
-  square: "1 1", highape: "HIGHAPE", bmsH: "BMS H", bmsV: "BMS V", instaPost: "INSTA POST", instaStory: "INSTA STORY",
-};
-const STATE: Record<string, { label: string; bg: string }> = {
-  live: { label: "LIVE", bg: C.mint },
-  listed: { label: "SUBMITTED (HighApe review)", bg: C.mint },
-  review: { label: "WAITING FOR BMS APPROVAL", bg: C.cream },
-  existing: { label: "ALREADY LISTED", bg: C.sky },
-  failed: { label: "FAILED", bg: "#FFC2C2" },
-  needs_otp: { label: "NEEDS OTP", bg: "#FFC2C2" },
-  rejected: { label: "BMS ASKED FOR CHANGES", bg: "#FFC2C2" },
-};
+const PARALLEL = 2;
 
 function thisMonth() {
   return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 7);
 }
 
-function prettyDate(iso: string) {
-  const [y, m, d] = iso.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
-}
-
-function StatusChip({ r }: { r?: PlatformResult }) {
-  if (!r) return <span style={chip("#fff")}>NOT LISTED</span>;
-  const s = STATE[r.state] || { label: r.state.toUpperCase(), bg: "#fff" };
-  return (
-    <span style={{ display: "inline-flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-      <span style={chip(s.bg)}>{s.label}</span>
-      {r.url && <a href={r.url} target="_blank" rel="noreferrer" style={{ fontWeight: 800, fontSize: 12, color: "#000" }}>open ↗</a>}
-      {r.error && <span style={{ fontSize: 12, color: C.red, fontWeight: 700 }}>{r.error}</span>}
-    </span>
-  );
-}
-
-type Text = { title: string; description: string; dirty: boolean };
+const keyOf = (e: { eventId: string; date: string }) => `${e.date}_${e.eventId}`;
+const hasText = (t?: ListingText) => !!t && t.title.trim().length >= 3 && t.description.trim().length >= 40;
 
 export default function EventListings() {
   const [month, setMonth] = useState(thisMonth());
   const [prices, setPrices] = useState<BmsPrices | null>(null);
+  const [pricesOpen, setPricesOpen] = useState(false);
   const [events, setEvents] = useState<ListingEvent[] | null>(null);
-  const [texts, setTexts] = useState<Record<string, Text>>({});
-  const [busy, setBusy] = useState<string>("");
-  const [progress, setProgress] = useState("");
+  const [texts, setTexts] = useState<Record<string, ListingText>>({});
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [working, setWorking] = useState<Record<string, "ai" | "list">>({});
+  const [messages, setMessages] = useState<Record<string, CardMessage[]>>({});
+  const [busy, setBusy] = useState("");
+  const [batch, setBatch] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [driveFolder, setDriveFolder] = useState("");
-
-  const key = (e: { eventId: string; date: string }) => `${e.date}_${e.eventId}`;
+  const textsRef = useRef(texts);
+  textsRef.current = texts;
+  const stopRef = useRef(false);
 
   useEffect(() => {
     getListingSettings().then(r => setPrices(r.settings.bmsPrices)).catch(e => setError(e.message));
   }, []);
+  useEffect(() => { setEvents(null); setSelected({}); setMessages({}); }, [month]);
 
   async function load(refreshDrive = false) {
-    setBusy("load"); setError(""); setNotice("");
+    setBusy("load"); setError(""); setNotice(""); setBatch("");
     try {
       const r = await previewListings(month, refreshDrive);
       setEvents(r.events);
       setDriveFolder(r.driveFolder);
-      setTexts(Object.fromEntries(r.events.map(e => [key(e), {
+      setTexts(Object.fromEntries(r.events.map(e => [keyOf(e), {
         title: e.draft?.title ?? "", description: e.draft?.description ?? "", dirty: false,
       }])));
+      setSelected(Object.fromEntries(r.events.filter(e => !e.past && !fullyListed(e)).map(e => [keyOf(e), true])));
+      setMessages({});
     } catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
 
-  useEffect(() => { setEvents(null); }, [month]);
-
-  const patchText = (k: string, p: Partial<Text>) => setTexts(t => ({ ...t, [k]: { ...t[k], ...p } }));
+  const patchText = (k: string, p: Partial<ListingText>) => setTexts(t => ({ ...t, [k]: { ...t[k], ...p } }));
   const patchEvent = (k: string, p: Partial<ListingEvent>) =>
-    setEvents(list => (list ? list.map(e => (key(e) === k ? { ...e, ...p } : e)) : list));
+    setEvents(list => (list ? list.map(e => (keyOf(e) === k ? { ...e, ...p } : e)) : list));
+  const say = (k: string, m: CardMessage | null) => setMessages(prev => ({ ...prev, [k]: m ? [m] : [] }));
+  const setWork = (k: string, w: "" | "ai" | "list") => setWorking(prev => {
+    const next = { ...prev };
+    if (w) next[k] = w; else delete next[k];
+    return next;
+  });
 
   async function savePrices() {
     setBusy("prices"); setError(""); setNotice("");
@@ -94,20 +81,23 @@ export default function EventListings() {
     } catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
 
-  async function generate(e: ListingEvent) {
-    const k = key(e);
-    setBusy("gen:" + k); setError("");
+  /** AI writes title + tagline into the owner's template (saved on the server). */
+  async function writeAi(e: ListingEvent): Promise<boolean> {
+    const k = keyOf(e);
+    setWork(k, "ai");
     try {
       const r = await generateListingText(e.eventId, e.date);
       patchText(k, { title: r.draft.title, description: r.draft.description, dirty: false });
+      textsRef.current = { ...textsRef.current, [k]: { title: r.draft.title, description: r.draft.description, dirty: false } };
       patchEvent(k, { draft: r.draft });
-      if (r.draft.by !== "ai") setNotice("AI was busy, so a standard text was used. Please edit it.");
-    } catch (err: any) { setError(err.message); } finally { setBusy(""); }
+      say(k, r.draft.by === "ai" ? null : { kind: "warn", text: "AI was busy, so the standard template was used. Check the text." });
+      return true;
+    } catch (err: any) { say(k, { kind: "error", text: err.message }); return false; } finally { setWork(k, ""); }
   }
 
   async function saveText(e: ListingEvent): Promise<boolean> {
-    const k = key(e);
-    const t = texts[k];
+    const k = keyOf(e);
+    const t = textsRef.current[k];
     if (!t) return false;
     if (!t.dirty && e.draft) return true;
     try {
@@ -115,52 +105,86 @@ export default function EventListings() {
       patchText(k, { dirty: false });
       patchEvent(k, { draft: r.draft });
       return true;
-    } catch (err: any) { setError(`${e.title}: ${err.message}`); return false; }
+    } catch (err: any) { say(k, { kind: "error", text: err.message }); return false; }
   }
 
-  async function listOne(e: ListingEvent): Promise<boolean> {
-    const k = key(e);
-    if (!(await saveText(e))) return false;
-    setBusy("list:" + k);
+  /** Text first (AI if empty), then list on every platform still missing it. */
+  async function processOne(e: ListingEvent): Promise<boolean> {
+    const k = keyOf(e);
+    if (!hasText(textsRef.current[k])) {
+      say(k, { kind: "info", text: "Writing the text…" });
+      if (!(await writeAi(e))) return false;
+    } else if (!(await saveText(e))) return false;
+    setWork(k, "list");
+    say(k, { kind: "info", text: "Listing on all platforms… (1–2 min)" });
     try {
       const r = await listEventEverywhere(e.eventId, e.date);
       patchEvent(k, { record: r.record });
-      return true;
-    } catch (err: any) { setError(`${e.title}: ${err.message}`); return false; }
+      const failed = PLATFORMS.filter(p => !isDone(r.record.platforms[p.key]));
+      say(k, failed.length
+        ? { kind: "warn", text: `${failed.map(p => p.label).join(", ")} not done — see below. Press List this event again to retry only those.` }
+        : { kind: "ok", text: "Listed on all platforms." });
+      setSelected(prev => ({ ...prev, [k]: failed.length > 0 }));
+      return failed.length === 0;
+    } catch (err: any) { say(k, { kind: "error", text: err.message }); return false; } finally { setWork(k, ""); }
   }
 
-  const pending = (events || []).filter(e => !e.past && !PLATFORMS.every(p => isDone(e.record?.platforms[p.key])));
+  const list = events || [];
+  const pickable = list.filter(e => !e.past && !fullyListed(e));
+  const chosen = pickable.filter(e => selected[keyOf(e)]);
+  const noText = chosen.filter(e => !hasText(texts[keyOf(e)]));
+  const listedAll = list.filter(fullyListed).length;
+  const allOn = pickable.length > 0 && pickable.every(e => selected[keyOf(e)]);
+  const anyWorking = Object.keys(working).length > 0;
+  const running = busy !== "" || anyWorking;
 
-  async function listAll() {
-    const ready = pending.filter(e => (texts[key(e)]?.description || "").trim().length >= 40);
-    const noText = pending.length - ready.length;
-    if (!ready.length) { setError("Write or generate the description for at least one event first."); return; }
+  /** Runs `fn` over items, PARALLEL at a time, honouring "Stop". */
+  async function pool(items: ListingEvent[], fn: (e: ListingEvent) => Promise<boolean>, label: string) {
+    stopRef.current = false;
+    let next = 0, ok = 0, bad = 0;
+    const worker = async () => {
+      while (!stopRef.current && next < items.length) {
+        const e = items[next++];
+        setBatch(`${label} ${Math.min(next, items.length)} of ${items.length}…`);
+        if (await fn(e)) ok++; else bad++;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, worker));
+    return { ok, bad, stopped: stopRef.current && ok + bad < items.length };
+  }
+
+  async function writeSelected() {
+    if (!noText.length) return;
+    setBusy("batch"); setError(""); setNotice("");
+    const r = await pool(noText, writeAi, "Writing text");
+    setBatch(`Text written for ${r.ok} event${r.ok === 1 ? "" : "s"}${r.bad ? `, ${r.bad} failed` : ""}. Open “Listing text” on any card to check it.`);
+    setBusy("");
+  }
+
+  async function publishSelected() {
+    if (!chosen.length) return;
     const ok = await metaConfirm({
-      title: `List ${ready.length} event${ready.length > 1 ? "s" : ""} on all platforms?`,
+      title: `Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""} on all platforms?`,
       lines: [
         "HighApe, SortMyScene, BookMyShow and Eventbrite. Platforms that already have the event are skipped.",
-        "Each event takes about 1–2 minutes. Keep this page open.",
-        ...(noText ? [`${noText} event(s) without a description will be skipped.`] : []),
+        ...(noText.length ? [`${noText.length} event(s) have no text yet — AI writes it first using your template.`] : []),
+        `About 1–2 minutes per event, ${PARALLEL} at a time (≈ ${Math.max(1, Math.ceil(chosen.length / PARALLEL) * 2)} min). Keep this page open.`,
       ],
-      okLabel: "List now", tone: "publish",
+      okLabel: "🚀 Publish", tone: "publish",
     });
     if (!ok) return;
-    setError(""); setNotice("");
-    let done = 0;
-    for (const e of ready) {
-      setProgress(`Listing ${done + 1} of ${ready.length}: ${e.title}…`);
-      await listOne(e);
-      done++;
-    }
-    setProgress("Sending the WhatsApp summary…");
+    setBusy("batch"); setError(""); setNotice("");
+    const r = await pool(chosen, processOne, "Publishing");
+    setBatch(`Finished: ${r.ok} fully listed${r.bad ? `, ${r.bad} need attention (see the cards)` : ""}${r.stopped ? " · stopped early" : ""}. Sending WhatsApp summary…`);
     try {
       const s = await sendListingSummary(month);
-      setNotice(s.sent ? "Done. Summary sent on WhatsApp." :
+      setNotice(s.sent ? "Summary sent on WhatsApp." :
         s.reason === "whatsapp_window_closed"
-          ? "Done. WhatsApp summary not delivered: send any message to the HOD WhatsApp number first, then press Send summary."
-          : "Done. The WhatsApp summary could not be sent; the results are shown below.");
+          ? "WhatsApp summary not delivered: send any message to the HOD WhatsApp number first, then press Send WhatsApp summary."
+          : "The WhatsApp summary could not be sent; the results are on the cards.");
     } catch (err: any) { setError(err.message); }
-    setProgress(""); setBusy("");
+    setBatch(b => b.replace(" Sending WhatsApp summary…", ""));
+    setBusy("");
   }
 
   async function summaryOnly() {
@@ -171,16 +195,13 @@ export default function EventListings() {
     } catch (err: any) { setError(err.message); } finally { setBusy(""); }
   }
 
-  const running = busy !== "" || progress !== "";
-
   return (
     <div>
       <div style={card}>
-        <h2 style={sectionTitle}>📝 List events on HighApe · SortMyScene · BookMyShow · Eventbrite</h2>
+        <h2 style={sectionTitle}>1 · Pick the month</h2>
         <p style={{ margin: "6px 0 12px", fontSize: 13, fontWeight: 600 }}>
-          All tickets are free guestlist (Stag / Couple / Ladies, 100 each, 8 PM–1 AM) with
-          <b> COVER CHARGES APPLICABLE AT VENUE</b> on every listing. Images come from the month's Drive folder
-          (set on the Meta Ads tab).
+          Lists on <b>HighApe · SortMyScene · BookMyShow · Eventbrite</b>. Free guestlist (Stag / Couple / Ladies, 100 each) with
+          <b> COVER CHARGES APPLICABLE AT VENUE</b> on every listing. Images come from the month's Drive folder (set on the Meta Ads tab).
         </p>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
           <label>
@@ -188,19 +209,29 @@ export default function EventListings() {
             <input type="month" value={month} onChange={e => setMonth(e.target.value)} style={input} disabled={running} />
           </label>
           <button style={button(C.yellow)} onClick={() => load(false)} disabled={running}>{busy === "load" ? "Loading…" : "Show events"}</button>
-          {events && <button style={button("#fff", "sm")} onClick={() => load(true)} disabled={running}>Re-check Drive</button>}
+          {events && <button style={button("#fff", "sm")} onClick={() => load(true)} disabled={running}>↻ Re-check Drive</button>}
+          {events && <button style={button("#fff", "sm")} onClick={summaryOnly} disabled={running}>{busy === "notify" ? "Sending…" : "Send WhatsApp summary"}</button>}
         </div>
-        {events && !driveFolder && <p style={{ color: C.amber, fontWeight: 800, fontSize: 13 }}>No Drive folder is set for this month (Meta Ads tab), so no images can be used.</p>}
+        {events && !driveFolder && <p style={{ color: C.amber, fontWeight: 800, fontSize: 13 }}>⚠ No Drive folder is set for this month (Meta Ads tab), so no images can be used.</p>}
       </div>
 
-      <div style={box(C.cream)}>
-        <h3 style={{ ...sectionTitle, fontSize: 16 }}>BookMyShow ticket prices</h3>
-        <p style={{ margin: "4px 0 10px", fontSize: 13, fontWeight: 600 }}>
-          BookMyShow does not accept free tickets, so it sells Stag and Couple at these prices (above ₹100).
-          Ladies are not listed there. Set everything to 0 to skip BookMyShow.
-        </p>
-        {prices && (
-          <div style={{ display: "grid", gap: 8 }}>
+      <div style={{ border: "2px solid #000", borderRadius: 10, background: C.cream, overflow: "hidden", marginBottom: 18, boxShadow: shadow(4) }}>
+        <button type="button" aria-expanded={pricesOpen} onClick={() => setPricesOpen(o => !o)}
+          style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "transparent", border: 0, cursor: "pointer", textAlign: "left", color: "#000" }}>
+          <span style={{ fontSize: 18 }}>🎟</span>
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontWeight: 900, fontSize: 14 }}>BOOKMYSHOW TICKET PRICES</span>
+            {prices && <span style={{ display: "block", fontSize: 13 }}>
+              Mon–Thu ₹{prices.monThu.stag}/₹{prices.monThu.couple} · Fri & Sun ₹{prices.friSun.stag}/₹{prices.friSun.couple} · Sat ₹{prices.sat.stag}/₹{prices.sat.couple}
+            </span>}
+          </span>
+          <span style={{ ...button("#fff", "sm"), boxShadow: shadow(2) }}>{pricesOpen ? "Hide ▲" : "Edit ▼"}</span>
+        </button>
+        {pricesOpen && prices && (
+          <div style={{ padding: "0 16px 16px", display: "grid", gap: 8 }}>
+            <p style={{ margin: 0, fontSize: 13, fontWeight: 600 }}>
+              BookMyShow does not accept free tickets, so it sells Stag and Couple at these prices (above ₹100). Ladies are not listed there. All 0 = skip BookMyShow.
+            </p>
             {(([["monThu", "Mon – Thu"], ["friSun", "Fri & Sun"], ["sat", "Saturday"]]) as [BmsGroup, string][]).map(([g, label]) => (
               <div key={g} style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
                 <b style={{ width: 90, fontSize: 13, paddingBottom: 10 }}>{label}</b>
@@ -223,78 +254,69 @@ export default function EventListings() {
 
       {error && <div style={box("#FFC2C2", 3)}><b>{error}</b></div>}
       {notice && <div style={box(C.mint, 3)}><b>{notice}</b></div>}
-      {progress && <div style={box(C.sky, 3)}><b>⏳ {progress}</b></div>}
 
       {events && (
-        <div style={{ ...box(C.pink), display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-          <b style={{ flex: 1, minWidth: 200 }}>{events.length} event(s) · {pending.length} still to list</b>
-          <button style={button(C.green, "lg")} onClick={listAll} disabled={running || !pending.length}>🚀 List on all platforms</button>
-          <button style={button("#fff", "sm")} onClick={summaryOnly} disabled={running}>Send WhatsApp summary</button>
-        </div>
-      )}
-
-      {events?.length === 0 && <div style={card}><b>No published events in this month.</b></div>}
-
-      {events?.map(e => {
-        const k = key(e);
-        const t = texts[k] || { title: "", description: "", dirty: false };
-        const missing = PLATFORMS.filter(p => e.missing[p.key] && !isDone(e.record?.platforms[p.key]));
-        return (
-          <div key={k} style={{ ...card, opacity: e.past ? 0.6 : 1 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-              <div>
-                <div style={{ fontWeight: 900, fontSize: 13 }}>{prettyDate(e.date)}{e.past ? " · past" : ""}</div>
-                <div style={{ fontWeight: 900, fontSize: 18 }}>{e.title}{e.dj ? ` — ${e.dj}` : ""}</div>
-              </div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-start" }}>
-                {Object.keys(IMAGE_LABEL).map(s => (
-                  <span key={s} title={e.images[s] || "missing"} style={chip(e.images[s] ? C.mint : "#eee")}>{e.images[s] ? "✓" : "✗"} {IMAGE_LABEL[s]}</span>
-                ))}
-              </div>
-            </div>
-
-            {missing.length > 0 && (
-              <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12, color: C.amber, fontWeight: 700 }}>
-                {missing.map(p => <li key={p.key}>{p.label}: {e.missing[p.key]}</li>)}
-              </ul>
-            )}
-
-            {!e.past && (
-              <div style={{ marginTop: 12 }}>
-                <label style={{ display: "block", marginBottom: 8 }}>
-                  <span style={fieldLabel}>Listing title</span>
-                  <input value={t.title} maxLength={90} style={{ ...input, width: "100%" }}
-                    onChange={ev => patchText(k, { title: ev.target.value, dirty: true })} placeholder="Press ✨ Write with AI" />
-                </label>
-                <label style={{ display: "block" }}>
-                  <span style={fieldLabel}>Description (cover-charge line, date, time and venue are added automatically)</span>
-                  <textarea value={t.description} rows={7} style={{ ...input, width: "100%", fontWeight: 500, lineHeight: 1.45 }}
-                    onChange={ev => patchText(k, { description: ev.target.value, dirty: true })} />
-                </label>
-                <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-                  <button style={button(C.blue, "sm")} onClick={() => generate(e)} disabled={running}>
-                    {busy === "gen:" + k ? "Writing…" : t.description ? "✨ Rewrite with AI" : "✨ Write with AI"}
-                  </button>
-                  {t.dirty && <button style={button(C.yellow, "sm")} onClick={async () => { setBusy("save:" + k); await saveText(e); setBusy(""); }} disabled={running}>Save text</button>}
-                  <button style={button(C.green, "sm")} disabled={running || t.description.trim().length < 40 || PLATFORMS.every(p => isDone(e.record?.platforms[p.key]))}
-                    onClick={async () => { setError(""); await listOne(e); setBusy(""); }}>
-                    {busy === "list:" + k ? "Listing… (1–2 min)" : "List this event"}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div style={{ marginTop: 12, display: "grid", gap: 6 }}>
-              {PLATFORMS.map(p => (
-                <div key={p.key} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <b style={{ width: 110, fontSize: 13 }}>{p.label}</b>
-                  <StatusChip r={e.record?.platforms[p.key]} />
-                </div>
-              ))}
-            </div>
+        <>
+          <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>2 · Tick events, then publish</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
+            <Stat bg={C.yellow} label="Events this month" value={String(list.length)} />
+            <Stat bg={C.blue} label="Still to list" value={String(pickable.length)} />
+            <Stat bg={C.mint} label="Listed everywhere" value={String(listedAll)} />
           </div>
-        );
-      })}
+          {pickable.length > 0 && (
+            <div style={{ marginBottom: 18 }}>
+              <label style={{ ...button("#fff"), cursor: "pointer" }}>
+                <input type="checkbox" checked={allOn} disabled={running} style={{ width: 18, height: 18, accentColor: "#000" }}
+                  onChange={ev => setSelected(prev => ({ ...prev, ...Object.fromEntries(pickable.map(e => [keyOf(e), ev.target.checked])) }))} />
+                Select all
+              </label>
+            </div>
+          )}
+          {list.length === 0 && <div style={card}><b>No published events in this month.</b></div>}
+          {list.map(e => {
+            const k = keyOf(e);
+            return (
+              <ListingEventCard key={k} e={e} text={texts[k] || { title: "", description: "", dirty: false }}
+                selected={!!selected[k]} busy={running} working={working[k] || ""} message={messages[k] || []}
+                onSelect={v => setSelected(prev => ({ ...prev, [k]: v }))}
+                onText={p => patchText(k, p)}
+                onSave={async () => { setBusy("save"); if (await saveText(e)) say(k, { kind: "ok", text: "Text saved." }); setBusy(""); }}
+                onAi={() => writeAi(e)}
+                onList={async () => { setBusy("one"); await processOne(e); setBusy(""); }} />
+            );
+          })}
+          {pickable.length > 0 && (
+            <div style={{ ...box(C.yellow, 6), position: "sticky", bottom: 10, zIndex: 5 }}>
+              <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6 }}>{chosen.length} EVENT{chosen.length === 1 ? "" : "S"} SELECTED</div>
+                  <div style={{ fontWeight: 900, fontSize: 22, lineHeight: 1.15 }}>{noText.length ? `${noText.length} need text` : "Text ready"}</div>
+                </div>
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", flex: "1 1 260px", justifyContent: "flex-end" }}>
+                  {noText.length > 0 && (
+                    <button type="button" style={button(C.blue)} disabled={running} onClick={writeSelected}>✨ Write text for {noText.length}</button>
+                  )}
+                  <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 auto", justifyContent: "center" }} disabled={running || !chosen.length}
+                    onClick={publishSelected}>🚀 Publish selected ({chosen.length})</button>
+                  {busy === "batch" && (
+                    <button type="button" style={button("#fff")} onClick={() => { stopRef.current = true; setBatch(b => b + " Stopping after the current ones…"); }}>Stop</button>
+                  )}
+                </div>
+              </div>
+              {batch && <div style={{ marginTop: 8, fontWeight: 800 }}>{busy === "batch" ? "⏳ " : ""}{batch}</div>}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Stat({ bg, label, value }: { bg: string; label: string; value: string }) {
+  return (
+    <div style={{ background: bg, border: "2px solid #000", borderRadius: 10, padding: "12px 14px", boxShadow: shadow(4) }}>
+      <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</div>
+      <div style={{ fontSize: 26, fontWeight: 900, lineHeight: 1.15 }}>{value}</div>
     </div>
   );
 }

@@ -19,7 +19,7 @@ export type ListingRecord = {
   platforms: Partial<Record<PlatformKey, PlatformResult>>;
 };
 export type ListingEvent = {
-  eventId: string; date: string; title: string; dj: string; past: boolean;
+  eventId: string; date: string; title: string; dj: string; poster?: string; past: boolean;
   draft: { title: string; description: string; by: string } | null;
   images: Record<string, string>;
   missing: Record<PlatformKey, string>;
