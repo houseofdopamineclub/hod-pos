@@ -2,12 +2,13 @@ import { auth } from "./firebase";
 
 export const EVENT_LISTING_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/eventListingAdmin";
 
-export type PlatformKey = "highape" | "sortmyscene" | "bookmyshow" | "eventbrite";
+export type PlatformKey = "highape" | "sortmyscene" | "bookmyshow" | "eventbrite" | "skillbox";
 export const PLATFORMS: { key: PlatformKey; label: string }[] = [
   { key: "highape", label: "HighApe" },
   { key: "sortmyscene", label: "SortMyScene" },
   { key: "bookmyshow", label: "BookMyShow" },
   { key: "eventbrite", label: "Eventbrite" },
+  { key: "skillbox", label: "SkillBox" },
 ];
 
 export type PlatformResult = {
