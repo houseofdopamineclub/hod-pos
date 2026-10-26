@@ -15,7 +15,9 @@ export type YoutubeStatus = {
   scannedAt: string | null;
   reels: Reel[];
   next: string | null;
+  device: DeviceVideo[];
 };
+export type DeviceVideo = { videoId: string; url: string; title: string; name: string; privacy: string; publishAt: string; at: string };
 
 const MESSAGES: Record<string, string> = {
   forbidden: "YouTube needs a signed-in Boss account.",
@@ -28,7 +30,11 @@ const MESSAGES: Record<string, string> = {
   youtube_no_channel: "That Google account has no YouTube channel.",
   youtube_upload_refused: "YouTube refused the upload. Try again later.",
   youtube_upload_failed: "The upload failed. It will be retried.",
-  daily_limit: "Already 4 uploads today (YouTube limit). It continues tomorrow.",
+  daily_limit: "Today's upload limit is reached. Try the rest tomorrow.",
+  invalid_schedule: "Pick a time at least 10 minutes from now (and within 6 months).",
+  invalid_title: "Title can be at most 90 characters.",
+  invalid_file: "This file name can't be used.",
+  video_not_found: "YouTube doesn't show this video. Check YouTube Studio.",
   reel_too_big: "This reel is too big (over 450 MB). Export a smaller file.",
   no_folder: "Paste the Reels Drive folder link first.",
   invalid_folder: "That isn't a Google Drive folder link.",
@@ -71,3 +77,58 @@ export const youtubeUploadNext = () =>
   post<{ uploaded: (Reel & { videoId: string }) | null; reason?: string }>({ action: "uploadNext" });
 export const youtubeRetry = (fileId: string) => post<YoutubeStatus>({ action: "retry", fileId });
 export const youtubeDisconnect = () => post<{ disconnected: boolean }>({ action: "disconnect" });
+
+type DeviceStart = { token: string; metadata: unknown };
+
+/**
+ * Sends one video from this phone/computer straight to YouTube.
+ * scheduleAt (ms) = YouTube keeps it private and publishes it at that time.
+ */
+export async function uploadFromDevice(
+  file: File,
+  opts: { title?: string; scheduleAt?: number | null },
+  onProgress: (pct: number) => void,
+): Promise<DeviceVideo> {
+  const start = await post<DeviceStart>({ action: "deviceStart", name: file.name, title: opts.title || "", scheduleAt: opts.scheduleAt ?? null });
+  const type = file.type || "video/mp4";
+  let init: Response;
+  try {
+    init = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${start.token}`,
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Length": String(file.size),
+        "X-Upload-Content-Type": type,
+      },
+      body: JSON.stringify(start.metadata),
+    });
+  } catch {
+    throw new YoutubeError("network_error", "Couldn't reach YouTube. Check the internet and try again.");
+  }
+  if (!init.ok) {
+    const j: any = await init.json().catch(() => null);
+    const reason = j?.error?.errors?.[0]?.reason;
+    if (reason === "quotaExceeded" || reason === "uploadLimitExceeded") throw new YoutubeError("youtube_quota", MESSAGES.youtube_quota);
+    throw new YoutubeError("youtube_upload_refused", MESSAGES.youtube_upload_refused);
+  }
+  const session = init.headers.get("Location");
+  if (!session) throw new YoutubeError("youtube_upload_refused", MESSAGES.youtube_upload_refused);
+  // XHR (not fetch) so the bar can show upload progress.
+  const video = await new Promise<{ id: string }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", session);
+    xhr.setRequestHeader("Content-Type", type);
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100))); };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try { resolve(JSON.parse(xhr.responseText)); } catch { reject(new YoutubeError("youtube_upload_failed", MESSAGES.youtube_upload_failed)); }
+      } else reject(new YoutubeError("youtube_upload_failed", "The upload failed. Try again."));
+    };
+    xhr.onerror = () => reject(new YoutubeError("network_error", "The upload was interrupted. Keep this page open and try again."));
+    xhr.send(file);
+  });
+  const done = await post<{ video: DeviceVideo }>({ action: "deviceDone", videoId: video.id, name: file.name });
+  onProgress(100);
+  return done.video;
+}

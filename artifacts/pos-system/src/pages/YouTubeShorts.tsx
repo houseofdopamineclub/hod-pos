@@ -5,6 +5,7 @@ import {
 } from "@/lib/youtube-shorts";
 import { C, box, button, chip, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
+import YouTubeDeviceUpload from "./YouTubeDeviceUpload";
 
 // Boss-only YouTube Shorts bot, in the same Gumroad layout as the Meta Ads and
 // Listings tabs. Reels come from ONE Drive folder. Every day at 6 PM the server
@@ -106,7 +107,8 @@ export default function YouTubeShorts() {
   const conn = st?.connection;
   const reels = st?.reels || [];
   const count = (s: Reel["status"][]) => reels.filter(r => s.includes(r.status)).length;
-  const anyPrivate = reels.some(r => r.status === "uploaded" && r.privacy === "private");
+  const anyPrivate = reels.some(r => r.status === "uploaded" && r.privacy === "private")
+    || (st?.device || []).some(v => v.privacy === "private" && !(v.publishAt && Date.parse(v.publishAt) > Date.now()));
 
   return (
     <div>
@@ -114,7 +116,7 @@ export default function YouTubeShorts() {
       {notice && <div style={box(C.mint, 3)}><b>{notice}</b></div>}
 
       <div style={{ ...card, background: conn && !conn.broken ? C.mint : C.cream }}>
-        <h2 style={sectionTitle}>1 · Connect the HOD YouTube channel</h2>
+        <h2 style={sectionTitle}>Connect the HOD YouTube channel</h2>
         {!st ? <p style={{ fontWeight: 700 }}>{busy === "load" ? "Loading…" : ""}</p>
           : !st.setUp ? (
             <p style={{ fontWeight: 700, fontSize: 14 }}>⚠ The server isn't set up for YouTube yet. Finish the Google Cloud setup steps first.</p>
@@ -137,8 +139,10 @@ export default function YouTubeShorts() {
           )}
       </div>
 
+      <YouTubeDeviceUpload connected={!!conn && !conn.broken} onUploaded={() => load()} />
+
       <div style={card}>
-        <h2 style={sectionTitle}>2 · Reels folder &amp; schedule</h2>
+        <h2 style={sectionTitle}>Drive reels folder (1 a day, automatic)</h2>
         <p style={{ margin: "6px 0 12px", fontSize: 13, fontWeight: 600 }}>
           Put reels in one Drive folder (shared “Anyone with the link”). Name a reel or its folder with the event date, e.g.
           <b> 31 OCT</b>, and it goes up a few days before that night. Reels without a date go up one by one on free days.
@@ -167,7 +171,7 @@ export default function YouTubeShorts() {
 
       {st && st.settings.folderUrl && (
         <>
-          <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>3 · Reels</h3>
+          <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>Reels in the Drive folder</h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, marginBottom: 18 }}>
             <Stat bg={C.yellow} label="Reels in folder" value={reels.length} />
             <Stat bg={C.blue} label="Still to upload" value={count(["due", "scheduled", "waiting"])} />
@@ -205,6 +209,31 @@ export default function YouTubeShorts() {
                 </div>
                 {r.url && <a href={r.url} target="_blank" rel="noreferrer" style={{ ...button("#fff", "sm"), boxShadow: shadow(2) }}>Watch ↗</a>}
                 {(r.status === "failed" || r.status === "stuck") && <button style={button("#fff", "sm")} onClick={() => retry(r)} disabled={running}>Retry</button>}
+              </div>
+            );
+          })}
+        </>
+      )}
+
+      {st && st.device.length > 0 && (
+        <>
+          <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>Uploaded from phone / computer</h3>
+          {st.device.map(v => {
+            const scheduled = v.publishAt && Date.parse(v.publishAt) > Date.now();
+            return (
+              <div key={v.videoId} style={{ ...box("#fff", 3), display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                <span style={{ fontSize: 26 }}>📱</span>
+                <div style={{ flex: 1, minWidth: 200 }}>
+                  <div style={{ fontWeight: 900, fontSize: 15, wordBreak: "break-word" }}>{v.title || v.name}</div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
+                    {scheduled
+                      ? <span style={chip(C.sky)}>GOES PUBLIC {new Date(v.publishAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).toUpperCase()}</span>
+                      : <span style={chip(C.mint)}>ON YOUTUBE</span>}
+                    {!scheduled && v.privacy === "private" && <span style={chip("#fff")}>PRIVATE</span>}
+                    <span style={{ fontSize: 12, color: "#555", fontWeight: 700 }}>{v.name}</span>
+                  </div>
+                </div>
+                <a href={v.url} target="_blank" rel="noreferrer" style={{ ...button("#fff", "sm"), boxShadow: shadow(2) }}>Watch ↗</a>
               </div>
             );
           })}
