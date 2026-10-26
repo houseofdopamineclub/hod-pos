@@ -37,6 +37,7 @@ export default function YouTubeShorts() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [view, setView] = useState<"all" | "todo" | "done">("todo");
 
   async function load(refresh = false) {
     setBusy(refresh ? "refresh" : "load"); setError("");
@@ -107,6 +108,9 @@ export default function YouTubeShorts() {
   const conn = st?.connection;
   const reels = st?.reels || [];
   const count = (s: Reel["status"][]) => reels.filter(r => s.includes(r.status)).length;
+  // "Still to upload" also holds reels that need a look (failed / cut off / uploading now).
+  const TODO: Reel["status"][] = ["due", "scheduled", "waiting", "uploading", "failed", "stuck"];
+  const shown = reels.filter(r => view === "all" || (view === "done" ? r.status === "uploaded" : TODO.includes(r.status)));
   const anyPrivate = reels.some(r => r.status === "uploaded" && r.privacy === "private")
     || (st?.device || []).some(v => v.privacy === "private" && !(v.publishAt && Date.parse(v.publishAt) > Date.now()));
 
@@ -173,9 +177,9 @@ export default function YouTubeShorts() {
         <>
           <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>Reels in the Drive folder</h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, marginBottom: 18 }}>
-            <Stat bg={C.yellow} label="Reels in folder" value={reels.length} />
-            <Stat bg={C.blue} label="Still to upload" value={count(["due", "scheduled", "waiting"])} />
-            <Stat bg={C.mint} label="On YouTube" value={count(["uploaded"])} />
+            <Stat bg={C.yellow} label="Reels in folder" value={reels.length} active={view === "all"} onClick={() => setView("all")} />
+            <Stat bg={C.blue} label="Still to upload" value={count(TODO)} active={view === "todo"} onClick={() => setView("todo")} />
+            <Stat bg={C.mint} label="On YouTube" value={count(["uploaded"])} active={view === "done"} onClick={() => setView("done")} />
           </div>
           {anyPrivate && (
             <div style={box(C.cream, 3)}>
@@ -189,9 +193,14 @@ export default function YouTubeShorts() {
             </button>
             <button style={button("#fff")} onClick={() => load(true)} disabled={running}>{busy === "refresh" ? "Checking…" : "↻ Re-check Drive"}</button>
           </div>
-          {reels.length === 0 && <div style={card}><b>No videos found in this folder yet.</b></div>}
-          {reels.map(r => {
-            const s = STATUS[r.status];
+          {shown.length === 0 && (
+            <div style={card}><b>{reels.length === 0 ? "No videos found in this folder yet."
+              : view === "todo" ? "Nothing left to upload — every reel is on YouTube. ✅"
+              : view === "done" ? "No reel from this folder is on YouTube yet." : ""}</b></div>
+          )}
+          {shown.map(r => {
+            // Whatever the green button would upload next is shown as NEXT UP.
+            const s = r.fileId === st.next ? STATUS.due : STATUS[r.status];
             return (
               <div key={r.fileId} style={{ ...box(r.fileId === st.next ? C.cream : "#fff", r.fileId === st.next ? 5 : 3), display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
                 <span style={{ fontSize: 26 }}>🎬</span>
@@ -243,11 +252,20 @@ export default function YouTubeShorts() {
   );
 }
 
-function Stat({ bg, label, value }: { bg: string; label: string; value: number }) {
+/** A count tile that is also a filter button; the pressed one sinks in. */
+function Stat({ bg, label, value, active, onClick }: { bg: string; label: string; value: number; active: boolean; onClick: () => void }) {
   return (
-    <div style={{ background: bg, border: "2px solid #000", borderRadius: 10, padding: "12px 14px", boxShadow: shadow(4) }}>
-      <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</div>
+    <button type="button" onClick={onClick} aria-pressed={active}
+      style={{
+        background: bg, border: active ? "3px solid #000" : "2px solid #000", borderRadius: 10, padding: "12px 14px",
+        boxShadow: active ? "none" : shadow(4), transform: active ? "translate(4px, 4px)" : "none",
+        textAlign: "left", cursor: "pointer", font: "inherit", color: "#000", transition: "transform .1s, box-shadow .1s",
+      }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <span style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</span>
+        {active && <span style={{ fontSize: 10, fontWeight: 900, background: "#000", color: "#fff", borderRadius: 999, padding: "2px 8px" }}>SHOWING</span>}
+      </div>
       <div style={{ fontSize: 26, fontWeight: 900, lineHeight: 1.15 }}>{value}</div>
-    </div>
+    </button>
   );
 }

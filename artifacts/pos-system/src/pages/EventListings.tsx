@@ -31,6 +31,8 @@ export default function EventListings() {
   const [events, setEvents] = useState<ListingEvent[] | null>(null);
   const [texts, setTexts] = useState<Record<string, ListingText>>({});
   const [selected, setSelected] = useState<Record<string, boolean>>({});
+  // Which tile is pressed: the work still to do is the default view.
+  const [view, setView] = useState<"all" | "todo" | "done">("todo");
   const [working, setWorking] = useState<Record<string, "ai" | "list">>({});
   const [messages, setMessages] = useState<Record<string, CardMessage[]>>({});
   const [busy, setBusy] = useState("");
@@ -129,11 +131,17 @@ export default function EventListings() {
     } catch (err: any) { say(k, { kind: "error", text: err.message }); return false; } finally { setWork(k, ""); }
   }
 
-  const list = events || [];
+  // Past nights are done; only today and later are shown.
+  const list = (events || []).filter(e => !e.past);
   const pickable = list.filter(e => !e.past && !fullyListed(e));
   const chosen = pickable.filter(e => selected[keyOf(e)]);
   const noText = chosen.filter(e => !hasText(texts[keyOf(e)]));
   const listedAll = list.filter(fullyListed).length;
+  // A card that is being listed (or just reported back) stays in view until
+  // the owner switches tile, so the result message is never hidden.
+  const shown = list.filter(e => view === "all"
+    || (view === "todo" ? !fullyListed(e) : fullyListed(e))
+    || !!working[keyOf(e)] || (messages[keyOf(e)] || []).length > 0);
   const allOn = pickable.length > 0 && pickable.every(e => selected[keyOf(e)]);
   const anyWorking = Object.keys(working).length > 0;
   const running = busy !== "" || anyWorking;
@@ -259,11 +267,11 @@ export default function EventListings() {
         <>
           <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>2 · Tick events, then publish</h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
-            <Stat bg={C.yellow} label="Events this month" value={String(list.length)} />
-            <Stat bg={C.blue} label="Still to list" value={String(pickable.length)} />
-            <Stat bg={C.mint} label="Listed everywhere" value={String(listedAll)} />
+            <Stat bg={C.yellow} label="All upcoming events" value={String(list.length)} active={view === "all"} onClick={() => setView("all")} />
+            <Stat bg={C.blue} label="Still to list" value={String(pickable.length)} active={view === "todo"} onClick={() => setView("todo")} />
+            <Stat bg={C.mint} label="Listed everywhere" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
           </div>
-          {pickable.length > 0 && (
+          {pickable.length > 0 && view !== "done" && (
             <div style={{ marginBottom: 18 }}>
               <label style={{ ...button("#fff"), cursor: "pointer" }}>
                 <input type="checkbox" checked={allOn} disabled={running} style={{ width: 18, height: 18, accentColor: "#000" }}
@@ -272,8 +280,12 @@ export default function EventListings() {
               </label>
             </div>
           )}
-          {list.length === 0 && <div style={card}><b>No published events in this month.</b></div>}
-          {list.map(e => {
+          {shown.length === 0 && (
+            <div style={card}><b>{list.length === 0 ? "No upcoming events in this month."
+              : view === "todo" ? "Nothing left to list — every upcoming event is listed everywhere. ✅"
+              : view === "done" ? "No event is listed on every platform yet." : ""}</b></div>
+          )}
+          {shown.map(e => {
             const k = keyOf(e);
             return (
               <ListingEventCard key={k} e={e} text={texts[k] || { title: "", description: "", dirty: false }}
@@ -285,7 +297,7 @@ export default function EventListings() {
                 onList={async () => { setBusy("one"); await processOne(e); setBusy(""); }} />
             );
           })}
-          {pickable.length > 0 && (
+          {pickable.length > 0 && view !== "done" && (
             <div style={{ ...box(C.yellow, 6), position: "sticky", bottom: 10, zIndex: 5 }}>
               <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
                 <div>
@@ -312,11 +324,20 @@ export default function EventListings() {
   );
 }
 
-function Stat({ bg, label, value }: { bg: string; label: string; value: string }) {
+/** A count tile that is also a filter button; the pressed one sinks in. */
+function Stat({ bg, label, value, active, onClick }: { bg: string; label: string; value: string; active: boolean; onClick: () => void }) {
   return (
-    <div style={{ background: bg, border: "2px solid #000", borderRadius: 10, padding: "12px 14px", boxShadow: shadow(4) }}>
-      <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</div>
+    <button type="button" onClick={onClick} aria-pressed={active}
+      style={{
+        background: bg, border: active ? "3px solid #000" : "2px solid #000", borderRadius: 10, padding: "12px 14px",
+        boxShadow: active ? "none" : shadow(4), transform: active ? "translate(4px, 4px)" : "none",
+        textAlign: "left", cursor: "pointer", font: "inherit", color: "#000", transition: "transform .1s, box-shadow .1s",
+      }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <span style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</span>
+        {active && <span style={{ fontSize: 10, fontWeight: 900, background: "#000", color: "#fff", borderRadius: 999, padding: "2px 8px" }}>SHOWING</span>}
+      </div>
       <div style={{ fontSize: 26, fontWeight: 900, lineHeight: 1.15 }}>{value}</div>
-    </div>
+    </button>
   );
 }
