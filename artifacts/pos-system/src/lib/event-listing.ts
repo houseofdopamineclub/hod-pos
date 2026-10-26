@@ -89,5 +89,9 @@ export const listEventEverywhere = (eventId: string, date: string) =>
 export const sendListingSummary = (month: string) =>
   post<{ sent: boolean; reason?: string; text?: string }>({ action: "notify", month });
 
-/** A platform still needs listing unless it is done or already there. */
-export const isDone = (r?: PlatformResult) => !!r && ["listed", "live", "review", "existing"].includes(r.state);
+/**
+ * A platform still needs listing unless it is done or already there.
+ * "rejected" (BMS CHANGES) is on the platform already: the fix happens on
+ * BookMyShow itself and the bot publishes it after, so it never needs re-listing.
+ */
+export const isDone = (r?: PlatformResult) => !!r && ["listed", "live", "review", "existing", "rejected"].includes(r.state);
