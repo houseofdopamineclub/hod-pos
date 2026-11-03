@@ -1,9 +1,14 @@
 import { useRef, useState } from "react";
-import { uploadEventReel } from "@/lib/event-media";
 import {
-  adsManagerLink, deleteLive, deleteMetaTest, setLiveStatus,
+  adsManagerLink, deleteLive, deleteMetaTest, setLiveStatus, liveTotalOf,
   type EventOptions, type LiveRecord, type PlannedEvent, type TestRecord,
 } from "@/lib/meta-ads";
+import { CarouselCards, ReelUploads } from "./MetaCreatives";
+import {
+  BUDGET_KEY, SET_LABEL, activeSets, adWindow, canPublish, cardTotal, optionProblems, reelCount, rupees, switchMode, syncLegacy,
+  type SetKey,
+} from "./meta-options";
+export { adWindow, cardTotal, defaultOptions, optionProblems, rupees, canPublish, summaryLines } from "./meta-options";
 
 // One event on the Meta review list: tick to include, fix the ad text with the
 // pencil, adjust the post and reel budgets and the ad window, then publish.
@@ -16,36 +21,6 @@ import { metaConfirm } from "./meta-confirm";
 export const cardStyle = box();
 const btn = button(C.pink, "sm");
 const plain = button("#fff", "sm");
-export const rupees = (n: number) => `₹${(Number.isFinite(n) ? n : 0).toLocaleString("en-IN")}`;
-const IST = 5.5 * 3600 * 1000;
-const WEEKEND = new Set([0, 5, 6]);
-
-export function defaultOptions(e: PlannedEvent): EventOptions {
-  const d = e.draft;
-  return {
-    postBudget: d?.postBudget ?? e.budget,
-    reelBudget: e.reel || d?.reelUpload ? (d?.reelBudget ?? e.reelBudget) : 0,
-    startDaysBefore: d?.startDaysBefore ?? e.startDaysBefore,
-    endTime: d?.endTime ?? e.endTime,
-    reelAllDays: d?.reelAllDays ?? false,
-    copy: d?.copy ?? e.copy,
-    reelUpload: d?.reelUpload ?? null,
-  };
-}
-
-/** Ad window in UTC ms, mirroring the server: start at midnight N days before, stop on event night. */
-export function adWindow(date: string, o: EventOptions) {
-  const [y, m, d] = date.split("-").map(Number);
-  const [h, min] = (o.endTime || "22:00").split(":").map(Number);
-  const start = Math.max(Date.UTC(y, m - 1, d - o.startDaysBefore) - IST, Date.now());
-  const end = Date.UTC(y, m - 1, d + (h < 12 ? 1 : 0), h, min) - IST;
-  return { start, end };
-}
-
-function windowHasWeekend(start: number, end: number) {
-  for (let t = start; t < end; t += 3600 * 1000) if (WEEKEND.has(new Date(t + IST).getUTCDay())) return true;
-  return false;
-}
 
 const fmtDate = (date: string) => {
   const [y, m, d] = date.split("-").map(Number);
@@ -54,23 +29,6 @@ const fmtDate = (date: string) => {
 
 const fmt = (ms: number) =>
   new Date(ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-
-/** Total money this card would spend if published with these options. */
-export function cardTotal(e: PlannedEvent, o: EventOptions) {
-  const { start, end } = adWindow(e.date, o);
-  const reelRuns = !!(e.reel || o.reelUpload) && o.reelBudget > 0 && (o.reelAllDays || windowHasWeekend(start, end));
-  return (o.postBudget || 0) + (reelRuns ? o.reelBudget : 0);
-}
-
-export function optionProblems(o: EventOptions, date: string): string[] {
-  const out: string[] = [];
-  if (!Number.isInteger(o.postBudget) || o.postBudget < 100) out.push("Post budget must be at least ₹100.");
-  if (!Number.isInteger(o.reelBudget) || (o.reelBudget !== 0 && o.reelBudget < 100)) out.push("Reel budget must be ₹0 or at least ₹100.");
-  if (!o.copy.headline.trim() || !o.copy.primaryText.trim()) out.push("Headline and primary text can't be empty.");
-  const { start, end } = adWindow(date, o);
-  if (end <= start + 3600 * 1000) out.push("The ad window is already over or shorter than an hour.");
-  return out;
-}
 
 type CopyKey = keyof EventOptions["copy"];
 const COPY_FIELDS: { key: CopyKey; title: string; max: number; soft?: number; multiline?: boolean }[] = [
@@ -142,61 +100,6 @@ function AdText({ e, options, onCommit }: { e: PlannedEvent; options: EventOptio
   );
 }
 
-const UPLOAD_ERRORS: Record<string, string> = {
-  event_reel_file_type: "The reel must be an .mp4 video. On iPhone, export/save it as MP4 first.",
-  event_reel_file_size: "The reel must be under 50 MB.",
-  invalid_event_reel_file: "That file couldn't be read. Try another one.",
-};
-
-/** Upload a reel from this phone/computer when the Drive day folder has none. */
-function ReelUpload({ options, defaultBudget, onCommit }: {
-  options: EventOptions; defaultBudget: number; onCommit: (o: EventOptions) => void;
-}) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [progress, setProgress] = useState<number | null>(null);
-  const [error, setError] = useState("");
-  async function pick(file: File | undefined) {
-    if (!file) return;
-    setError(""); setProgress(0);
-    try {
-      const reel = await uploadEventReel(file, n => setProgress(Math.round(n)));
-      onCommit({
-        ...options,
-        reelUpload: { storagePath: reel.storagePath, name: reel.title || file.name },
-        reelBudget: options.reelBudget > 0 ? options.reelBudget : defaultBudget,
-      });
-    } catch (err: any) {
-      const code = String(err?.message || "");
-      setError(UPLOAD_ERRORS[code] || (/duration|seconds/i.test(code)
-        ? "The reel must be 2 minutes or shorter."
-        : "Upload failed. Check the connection and try again."));
-    } finally {
-      setProgress(null);
-      if (fileRef.current) fileRef.current.value = "";
-    }
-  }
-  const uploading = progress !== null;
-  return (
-    <div style={{ marginTop: 8 }}>
-      <input ref={fileRef} type="file" accept="video/mp4,.mp4" hidden onChange={ev => pick(ev.target.files?.[0])} />
-      {options.reelUpload ? (
-        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-          <span style={{ ...chip("#fff"), fontSize: 11, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>🎬 {options.reelUpload.name}</span>
-          <button type="button" style={button("#fff", "sm")} disabled={uploading} onClick={() => fileRef.current?.click()}>Change</button>
-          <button type="button" style={button("#fff", "sm")} disabled={uploading}
-            onClick={() => onCommit({ ...options, reelUpload: null, reelBudget: 0 })}>Remove</button>
-        </div>
-      ) : (
-        <button type="button" style={{ ...button(C.yellow, "sm"), width: "100%", justifyContent: "center" }} disabled={uploading}
-          onClick={() => fileRef.current?.click()}>
-          {uploading ? `Uploading… ${progress}%` : "📤 Upload reel"}
-        </button>
-      )}
-      {uploading && options.reelUpload && <div style={{ fontSize: 11, fontWeight: 800, marginTop: 4 }}>Uploading… {progress}%</div>}
-      {error && <div role="alert" style={{ fontSize: 12, fontWeight: 800, color: C.red, marginTop: 4 }}>{error}</div>}
-    </div>
-  );
-}
 
 function Tile({ bg, title, hint, children }: { bg: string; title: string; hint?: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -230,12 +133,13 @@ export default function MetaEventCard({
 }) {
   const [busy, setBusy] = useState("");
   const [localMsg, setLocalMsg] = useState("");
-  const ready = e.status === "ready";
+  const ready = canPublish(e, options);
+  const editable = e.status !== "finished";
   const { start, end } = adWindow(e.date, options);
-  const weekend = windowHasWeekend(start, end);
-  const hasReel = !!(e.reel || options.reelUpload);
-  const problems = ready && !live ? optionProblems(options, e.date) : [];
-  const setNum = (k: "postBudget" | "reelBudget" | "startDaysBefore") => (ev: React.ChangeEvent<HTMLInputElement>) =>
+  const sets = activeSets(e, options);
+  const hasReel = reelCount(e, options) > 0;
+  const problems = editable && !live ? optionProblems(e, options) : [];
+  const setNum = (k: "postBudget" | "reelBudget" | "carouselBudget" | "campaignBudget" | "startDaysBefore") => (ev: React.ChangeEvent<HTMLInputElement>) =>
     onOptions({ ...options, [k]: ev.target.value === "" ? 0 : Math.trunc(Number(ev.target.value)) });
 
   async function changeStatus(status: "ACTIVE" | "PAUSED") {
@@ -288,8 +192,8 @@ export default function MetaEventCard({
   return (
     <div style={{ ...box(tone, selected || live ? 5 : 3), opacity: ready || live ? (dim ? 0.7 : 1) : 0.75, transition: "opacity .15s" }}>
       <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
-        {ready && !live && (
-          <input type="checkbox" aria-label={`Include ${e.title}`} checked={selected} onChange={ev => onSelect(ev.target.checked)}
+        {editable && !live && (
+          <input type="checkbox" disabled={!ready} aria-label={`Include ${e.title}`} checked={selected} onChange={ev => onSelect(ev.target.checked)}
             style={{ width: 26, height: 26, marginTop: 6, accentColor: "#000", cursor: "pointer", flexShrink: 0 }} />
         )}
         {/* Drive files are private, so the website poster is the on-screen preview;
@@ -307,11 +211,12 @@ export default function MetaEventCard({
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {fileChip(!!(e.post || e.poster), e.post ? "1:1 post" : "1:1 (website)")}
             {fileChip(!!e.story, "Story")}
-            {fileChip(hasReel, options.reelUpload && !e.reel ? "Reel (uploaded)" : "Reel")}
+            {fileChip(hasReel, `Reels ${reelCount(e, options)}`)}
+            {fileChip(options.carouselCards.length >= 2, `Carousel ${options.carouselCards.length}`)}
           </div>
           {e.warnings.map((w, i) => <div key={i} style={{ fontSize: 13, fontWeight: 700, color: C.amber, marginTop: 6 }}>⚠ {w}</div>)}
         </div>
-        {ready && !live && (
+        {editable && !live && (
           <div style={{ background: C.pink, border: "2px solid #000", borderRadius: 10, padding: "10px 14px", boxShadow: shadow(3), textAlign: "right" }}>
             <div style={{ fontSize: 11, fontWeight: 900 }}>SPENDS UP TO</div>
             <div style={{ fontSize: 24, fontWeight: 900 }}>{rupees(cardTotal(e, options))}</div>
@@ -322,7 +227,11 @@ export default function MetaEventCard({
       {live ? (
         <div style={{ marginTop: 16, display: "grid", gap: 10 }}>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <span style={chip(C.pink)}>Base allowance {rupees(live.budget)}</span>
+            {live.budgetMode === "campaign"
+              ? <span style={chip(C.pink)}>Campaign budget {rupees(liveTotalOf(live))}</span>
+              : <span style={chip(C.pink)}>Base allowance {rupees(live.budget)}</span>}
+            {live.destination && <span style={chip("#fff")}>{live.destination === "website" ? "Website visits" : "WhatsApp + Instagram"}</span>}
+            {live.carouselAdsetId && <span style={chip(C.yellow)}>Carousel{live.budgetMode === "adset" && live.carouselBudget ? ` ${rupees(live.carouselBudget)}` : ""}</span>}
             {live.reelAdsetId
               ? <span style={chip(C.blue)}>Reel allowance {rupees(live.reelBudget)} · {live.reelDays.length === 7 ? "every day" : live.reelDays.map(d => d.toUpperCase()).join("/")}</span>
               : <span style={chip("#fff")}>No reel ad</span>}
@@ -337,25 +246,69 @@ export default function MetaEventCard({
           </div>
           {live.warnings.map((w, i) => <div key={i} style={{ color: C.amber, fontWeight: 700, fontSize: 13 }}>⚠ {w}</div>)}
         </div>
-      ) : ready && (
+      ) : editable && (
         <div style={{ marginTop: 16, display: "grid", gap: 14 }}>
           <AdText e={e} options={options} onCommit={onCommit} />
 
+          <Section title="Where people go">
+            <Segmented value={options.destination} onChange={v => onCommit({ ...options, destination: v })} items={[
+              ["messaging", "WhatsApp + Instagram", "Chats with HOD"],
+              ["website", "Website", "Landing page views"],
+            ]} testId="destination" />
+            {options.destination === "website" && (
+              <div style={{ marginTop: 8 }}>
+                <input style={{ ...input, width: "100%" }} value={options.websiteUrl} placeholder="https://hodclub.in/..."
+                  onChange={ev => onOptions({ ...options, websiteUrl: ev.target.value })} onBlur={() => onCommit(options)} data-testid="input-website-url" />
+                <div style={{ fontSize: 11, fontWeight: 700, marginTop: 4 }}>Optimises for landing page views, not bookings. Must be an https://hodclub.in link.</div>
+              </div>
+            )}
+          </Section>
+
+          <Section title="Creatives">
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
+              <CreativeBox on={options.enablePost} label="1:1 post + story" onToggle={v => onCommit({ ...options, enablePost: v })}
+                disabled={!(e.post || e.poster)} testId="post">
+                <div style={{ fontSize: 12, fontWeight: 700 }}>{e.post || e.poster ? "Uses the Drive / website poster." : "No poster for this event."}</div>
+              </CreativeBox>
+              <CreativeBox on={options.enableReels} label="Reels" onToggle={v => onCommit({ ...options, enableReels: v })} testId="reels">
+                {e.reel && (
+                  <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, fontWeight: 700, marginBottom: 6, cursor: "pointer" }}>
+                    <input type="checkbox" checked={options.useDriveReel} style={{ width: 18, height: 18, accentColor: "#000" }}
+                      onChange={ev => onCommit({ ...options, useDriveReel: ev.target.checked })} data-testid="toggle-drive-reel" />
+                    Drive reel: {e.reel.name}
+                  </label>
+                )}
+                <ReelUploads options={options} onCommit={o => onCommit(syncLegacy(o))} />
+              </CreativeBox>
+              <CreativeBox on={options.enableCarousel} label="Carousel" onToggle={v => onCommit({ ...options, enableCarousel: v })} testId="carousel">
+                <CarouselCards options={options} onCommit={onCommit} />
+              </CreativeBox>
+            </div>
+          </Section>
+
+          <Section title="Budget">
+            <Segmented value={options.budgetMode} onChange={v => onCommit(switchMode(e, options, v))} items={[
+              ["campaign", "Campaign budget", "One total, Meta splits it"],
+              ["adset", "Ad set budgets", "Fixed amount per creative"],
+            ]} testId="budget-mode" />
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, marginTop: 10 }}>
+              {options.budgetMode === "campaign" ? (
+                <Tile bg={C.pink} title="Total campaign budget ₹" hint={sets.length ? `Shared by ${sets.map(k => SET_LABEL[k]).join(", ")}` : "No creative on"}>
+                  <input type="number" min={100} step={100} style={{ ...input, width: "100%" }} value={options.campaignBudget}
+                    onChange={setNum("campaignBudget")} onBlur={() => onCommit(options)} data-testid="input-campaign-budget" />
+                </Tile>
+              ) : sets.length === 0 ? (
+                <div style={{ fontSize: 13, fontWeight: 700 }}>Turn on a creative to set its budget.</div>
+              ) : sets.map((k: SetKey) => (
+                <Tile key={k} bg={k === "reels" ? C.blue : k === "carousel" ? C.yellow : C.pink} title={`${SET_LABEL[k]} budget ₹`}>
+                  <input type="number" min={100} step={100} style={{ ...input, width: "100%" }} value={options[BUDGET_KEY[k]]}
+                    onChange={setNum(BUDGET_KEY[k])} onBlur={() => onCommit(options)} data-testid={`input-budget-${k}`} />
+                </Tile>
+              ))}
+            </div>
+          </Section>
+
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
-            <Tile bg={C.pink} title="Base campaign budget ₹">
-              <input type="number" min={100} step={100} style={{ ...input, width: "100%" }} value={options.postBudget}
-                onChange={setNum("postBudget")} onBlur={() => onCommit(options)} />
-            </Tile>
-            <Tile bg={C.blue} title="Extra campaign allowance for reel ₹"
-              hint={<>
-                {hasReel
-                  ? (options.reelAllDays ? "Runs every day" : "Runs Fri/Sat/Sun only")
-                  : "No reel on Drive — upload from phone/computer (.mp4, max 2 min):"}
-                {!e.reel && <ReelUpload options={options} defaultBudget={e.reelBudget} onCommit={onCommit} />}
-              </>}>
-              <input type="number" min={0} step={100} style={{ ...input, width: "100%", opacity: hasReel ? 1 : 0.5 }} value={hasReel ? options.reelBudget : 0}
-                disabled={!hasReel} onChange={setNum("reelBudget")} onBlur={() => onCommit(options)} />
-            </Tile>
             <Tile bg={C.yellow} title="Start ads (days before)">
               <input type="number" min={0} max={21} style={{ ...input, width: "100%" }} value={options.startDaysBefore}
                 onChange={setNum("startDaysBefore")} onBlur={() => onCommit(options)} />
@@ -366,24 +319,21 @@ export default function MetaEventCard({
             </Tile>
           </div>
 
-          {hasReel && (
+          {sets.includes("reels") && (
             <label style={{ display: "flex", gap: 10, alignItems: "center", cursor: "pointer", background: options.reelAllDays ? C.blue : "#fff", border: "2px solid #000", borderRadius: 10, padding: "10px 12px", boxShadow: shadow(2) }}>
               <input type="checkbox" checked={options.reelAllDays} style={{ width: 20, height: 20, accentColor: "#000" }}
-                onChange={ev => onCommit({ ...options, reelAllDays: ev.target.checked })} />
-              <span style={{ fontSize: 14 }}><b>🔥 Reel every day</b> — for big-artist nights. Otherwise the reel runs Fri/Sat/Sun only.</span>
+                onChange={ev => onCommit({ ...options, reelAllDays: ev.target.checked })} data-testid="toggle-reel-all-days" />
+              <span style={{ fontSize: 14 }}><b>Reels every day</b> — for big-artist nights. Otherwise reels run Fri/Sat/Sun only.</span>
             </label>
           )}
 
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
             <div style={{ fontSize: 14, fontWeight: 700 }}>
-              🗓 {fmt(start)} → {fmt(end)}
-              {hasReel && options.reelBudget > 0 && !options.reelAllDays && !weekend && (
-                <div style={{ color: C.amber }}>⚠ No Fri/Sat/Sun in this window — the reel will be skipped unless you tick “Reel every day”.</div>
-              )}
+              {fmt(start)} → {fmt(end)}
               {problems.map((p, i) => <div key={i} style={{ color: C.red }}>{p}</div>)}
             </div>
-            <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 220px", justifyContent: "center", maxWidth: 360 }} disabled={publishing || problems.length > 0} onClick={onPublish}>
-              {publishing ? "Publishing… (up to 3 min)" : "🚀 Publish this event"}
+            <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 220px", justifyContent: "center", maxWidth: 360 }} disabled={publishing || problems.length > 0 || !ready} onClick={onPublish} data-testid="button-publish-event">
+              {publishing ? "Publishing… (up to 3 min)" : "Publish this event"}
             </button>
           </div>
         </div>
@@ -402,6 +352,50 @@ export default function MetaEventCard({
         </div>
       ))}
       {localMsg && <div role="alert" style={{ marginTop: 10, color: C.red, fontWeight: 800 }}>{localMsg}</div>}
+    </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div style={{ border: "2px solid #000", borderRadius: 10, padding: 12, background: C.cream }}>
+      <div style={{ ...fieldLabel, marginBottom: 8 }}>{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function Segmented<T extends string>({ value, items, onChange, testId }: {
+  value: T; items: [T, string, string][]; onChange: (v: T) => void; testId: string;
+}) {
+  return (
+    <div role="radiogroup" style={{ display: "grid", gridTemplateColumns: `repeat(${items.length}, 1fr)`, gap: 8 }}>
+      {items.map(([v, label, sub]) => {
+        const on = v === value;
+        return (
+          <button key={v} type="button" role="radio" aria-checked={on} onClick={() => onChange(v)} data-testid={`option-${testId}-${v}`}
+            style={{ ...button(on ? C.green : "#fff", "sm"), flexDirection: "column", alignItems: "flex-start", textAlign: "left", boxShadow: on ? shadow(3) : "none" }}>
+            <span style={{ fontWeight: 900 }}>{label}</span>
+            <span style={{ fontSize: 11, fontWeight: 600 }}>{sub}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function CreativeBox({ on, label, disabled, onToggle, testId, children }: {
+  on: boolean; label: string; disabled?: boolean; onToggle: (v: boolean) => void; testId: string; children: React.ReactNode;
+}) {
+  return (
+    <div style={{ border: "2px solid #000", borderRadius: 10, padding: 10, background: on && !disabled ? "#fff" : "#EDEDE8", boxShadow: on ? shadow(2) : "none" }}>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 900, fontSize: 14, cursor: disabled ? "not-allowed" : "pointer", marginBottom: 8 }}>
+        <input type="checkbox" checked={on && !disabled} disabled={disabled} onChange={ev => onToggle(ev.target.checked)}
+          style={{ width: 20, height: 20, accentColor: "#000" }} data-testid={`toggle-creative-${testId}`} />
+        {label}
+        <span style={{ ...chip(on && !disabled ? C.green : "#fff"), fontSize: 10, padding: "0 6px", marginLeft: "auto" }}>{on && !disabled ? "ON" : "OFF"}</span>
+      </label>
+      <div style={{ opacity: on ? 1 : 0.6 }}>{children}</div>
     </div>
   );
 }

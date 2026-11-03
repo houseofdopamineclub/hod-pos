@@ -75,7 +75,23 @@ export type EventOptions = {
   copy: { headline: string; primaryText: string; description: string };
   /** Reel uploaded from this phone/computer when Drive has none (Firebase Storage event-reels/). */
   reelUpload?: { storagePath: string; name: string } | null;
+  /** campaign = one shared total (campaignBudget); adset = each enabled ad set has its own. */
+  budgetMode: "campaign" | "adset";
+  campaignBudget: number;
+  carouselBudget: number;
+  /** messaging = WhatsApp + Instagram chats; website = landing page views on hodclub.in (not bookings). */
+  destination: "messaging" | "website";
+  websiteUrl: string;
+  enablePost: boolean;
+  enableReels: boolean;
+  enableCarousel: boolean;
+  useDriveReel: boolean;
+  reelUploads: Array<{ storagePath: string; name: string; url?: string; enabled: boolean }>;
+  carouselCards: Array<{ storagePath: string; name: string; url: string }>;
 };
+
+export type CarouselImage = { storagePath: string; name: string; url: string };
+export const CAROUSEL_MAX_BYTES = 5 * 1024 * 1024;
 
 // Fixed, reviewed text only; backend responses never reach the screen verbatim.
 const MESSAGES: Record<string, string> = {
@@ -85,6 +101,7 @@ const MESSAGES: Record<string, string> = {
   invalid_test_event: "Choose an event from the plan.",
   test_event_not_ready: "This event isn't ready in the plan any more. Refresh the plan.",
   test_in_progress: "This event is already being published. Wait a minute.",
+  publish_requires_review: "A previous campaign may still exist. Check this event in Meta Ads Manager before trying again; automatic recreation is blocked to prevent duplicate spend.",
   test_not_found: "No campaign is recorded for this event.",
   meta_token_missing: "The Meta key isn't available to the server.",
   invalid_event_budget: "Post budget must be at least ₹100; reel budget 0 or at least ₹100.",
@@ -92,6 +109,12 @@ const MESSAGES: Record<string, string> = {
   invalid_ad_text: "Headline and primary text can't be empty (headline max 255, text max 2200 characters).",
   invalid_reel_upload: "The uploaded reel isn't valid. Upload it again.",
   window_over: "The ad window is too short or already over. Change the start/stop time.",
+  invalid_carousel: "The carousel needs 2 to 10 JPG/PNG cards.",
+  invalid_carousel_image: "That image couldn't be used. Upload a JPG or PNG under 5 MB.",
+  carousel_file_type: "Carousel cards must be JPG or PNG.",
+  carousel_file_size: "Each carousel card must be 5 MB or smaller.",
+  invalid_destination: "The website link must be an https://hodclub.in page.",
+  no_active_creatives: "Turn on at least one creative (post, reels or carousel).",
   invalid_monthly_cap: "Enter a monthly limit of at least ₹1.",
   invalid_budget: "Enter whole-rupee budgets for every day.",
   invalid_rule: "Choose an over-budget rule.",
@@ -176,7 +199,9 @@ export type LiveRecord = {
   state: "created"; status: "ACTIVE" | "PAUSED"; eventId: string; date: string; title: string;
   budget: number; reelBudget: number; reelDays: WeekDay[]; start: string; end: string;
   campaignId: string; adsetId: string; reelAdsetId: string | null;
-  ads: { kind: "post" | "reel"; id: string; budget?: number }[]; warnings: string[];
+  ads: { kind: "post" | "reel" | "carousel"; id: string; budget?: number }[]; warnings: string[];
+  campaignBudget?: number; totalBudget?: number; budgetMode?: "campaign" | "adset";
+  destination?: "messaging" | "website"; carouselAdsetId?: string | null; carouselBudget?: number;
   alreadyExisted?: boolean;
 };
 export type PublishFailure = { state: "failed"; step: string; error: string; warnings: string[] };
@@ -195,3 +220,21 @@ export const deleteMetaTest = (eventId: string, date: string) =>
 
 export const adsManagerLink = (campaignId: string) =>
   `https://adsmanager.facebook.com/adsmanager/manage/ads?act=1177445106690305&selected_campaign_ids=${encodeURIComponent(campaignId)}`;
+
+/** Upload one carousel card (JPG/PNG, max 5 MB) through the planner endpoint. */
+export async function uploadCarouselImage(file: File): Promise<CarouselImage> {
+  const type = (file.type || "").toLowerCase();
+  if (type !== "image/jpeg" && type !== "image/png") throw new MetaAdsError("carousel_file_type", MESSAGES.carousel_file_type);
+  if (file.size <= 0 || file.size > CAROUSEL_MAX_BYTES) throw new MetaAdsError("carousel_file_size", MESSAGES.carousel_file_size);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const r = await post<{ image: CarouselImage }>({ action: "uploadCarouselImage", filename: file.name, mimeType: type, base64: btoa(bin) });
+  return r.image;
+}
+
+/** What a live record spends in total, for old and new records alike. */
+export const liveTotalOf = (r: LiveRecord) =>
+  r.totalBudget ?? (r.budgetMode === "campaign" && r.campaignBudget != null
+    ? r.campaignBudget
+    : r.budget + (r.reelAdsetId ? r.reelBudget : 0) + (r.carouselAdsetId ? r.carouselBudget ?? 0 : 0));

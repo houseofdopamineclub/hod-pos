@@ -3,7 +3,7 @@ import {
   PLATFORMS, generateListingText, getListingSettings, isDone, listEventEverywhere, previewListings,
   saveListingSettings, saveListingText, sendListingSummary,
   saveListingDriveFolder,
-  checkListingStatus, saveListingNotificationTemplate,
+  checkListingStatus,
   getBmsAuthStatus, verifyBmsOtp, resetBmsAuth,
   type BmsGroup, type BmsPrices, type ListingEvent,
 } from "@/lib/event-listing";
@@ -35,8 +35,8 @@ export default function EventListings() {
   const [texts, setTexts] = useState<Record<string, ListingText>>({});
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   // Which tile is pressed: the work still to do is the default view.
-  const [view, setView] = useState<"all" | "todo" | "done">("todo");
-  const [working, setWorking] = useState<Record<string, "ai" | "list">>({});
+  const [view, setView] = useState<"all" | "todo" | "done" | "past">("todo");
+  const [working, setWorking] = useState<Record<string, "ai" | "list" | "bms">>({});
   const [messages, setMessages] = useState<Record<string, CardMessage[]>>({});
   const [busy, setBusy] = useState("");
   const [batch, setBatch] = useState("");
@@ -44,12 +44,10 @@ export default function EventListings() {
   const [notice, setNotice] = useState("");
   const [driveFolder, setDriveFolder] = useState("");
   const [driveInput, setDriveInput] = useState("");
-  const [templateName, setTemplateName] = useState("");
-  const [templateLanguage, setTemplateLanguage] = useState("en");
   const [scannedAt, setScannedAt] = useState<string | null>(null);
   const [otp, setOtp] = useState("");
   const [authStatus, setAuthStatus] = useState("");
-  const [bmsTemplate, setBmsTemplate] = useState("");
+  const [needsOtp, setNeedsOtp] = useState(false);
   const textsRef = useRef(texts);
   textsRef.current = texts;
   const stopRef = useRef(false);
@@ -57,9 +55,6 @@ export default function EventListings() {
   useEffect(() => {
     getListingSettings().then(r => {
       setPrices(r.settings.bmsPrices);
-      setTemplateName(r.notificationTemplate?.templateName || "");
-      setBmsTemplate(r.notificationTemplate?.bmsTemplateName || "");
-      setTemplateLanguage(r.notificationTemplate?.language || "en");
       if (r.monitoring?.error) setNotice(`Monitoring needs attention: ${r.monitoring.error}. Use Check platform status.`);
     }).catch(e => setError(e.message));
   }, []);
@@ -78,6 +73,8 @@ export default function EventListings() {
       }])));
       setSelected(Object.fromEntries(r.events.filter(e => !e.past && !fullyListed(e)).map(e => [keyOf(e), true])));
       setMessages({});
+      const auth = await getBmsAuthStatus();
+      setNeedsOtp(auth.pending);
     } catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
 
@@ -93,7 +90,7 @@ export default function EventListings() {
   const patchEvent = (k: string, p: Partial<ListingEvent>) =>
     setEvents(list => (list ? list.map(e => (keyOf(e) === k ? { ...e, ...p } : e)) : list));
   const say = (k: string, m: CardMessage | null) => setMessages(prev => ({ ...prev, [k]: m ? [m] : [] }));
-  const setWork = (k: string, w: "" | "ai" | "list") => setWorking(prev => {
+  const setWork = (k: string, w: "" | "ai" | "list" | "bms") => setWorking(prev => {
     const next = { ...prev };
     if (w) next[k] = w; else delete next[k];
     return next;
@@ -143,15 +140,17 @@ export default function EventListings() {
       say(k, { kind: "info", text: "Writing the text…" });
       if (!(await writeAi(e))) return false;
     } else if (!(await saveText(e))) return false;
-    setWork(k, "list");
-    say(k, { kind: "info", text: "Listing on all platforms… (1–2 min)" });
+    setWork(k, onlyPlatform ? "bms" : "list");
+    say(k, { kind: "info", text: onlyPlatform ? "Retrying BookMyShow only… Other platforms will not be changed." : "Listing on platforms that still need submission… (1–2 min)" });
     try {
       const r = await listEventEverywhere(e.eventId, e.date, onlyPlatform);
       patchEvent(k, { record: r.record });
+      if (r.record.platforms.bookmyshow?.state === "needs_otp") setNeedsOtp(true);
       const failed = PLATFORMS.filter(p => !isDone(r.record.platforms[p.key]));
+      const scope = onlyPlatform ? "BookMyShow" : "Submission";
       say(k, failed.length
         ? { kind: "warn", text: `${failed.map(p => p.label).join(", ")} not done — see below. Press List this event again to retry only those.` }
-        : { kind: "ok", text: "Listed on all platforms." });
+        : { kind: "ok", text: fullyListed({ ...e, record: r.record }) ? "Confirmed live on all platforms." : `${scope} complete. Some platforms are awaiting live confirmation. Use Check status.` });
       setSelected(prev => ({ ...prev, [k]: failed.length > 0 }));
       return failed.length === 0;
     } catch (err: any) { say(k, { kind: "error", text: err.message }); return false; } finally { setWork(k, ""); }
@@ -159,13 +158,13 @@ export default function EventListings() {
 
   // Past nights are done; only today and later are shown.
   const list = (events || []).filter(e => !e.past);
-  const pickable = list.filter(e => !e.past && !fullyListed(e));
+  const pickable = list.filter(e => PLATFORMS.some(p => !isDone(e.record?.platforms[p.key])));
   const chosen = pickable.filter(e => selected[keyOf(e)]);
   const noText = chosen.filter(e => !hasText(texts[keyOf(e)]));
   const listedAll = list.filter(fullyListed).length;
   // A card that is being listed (or just reported back) stays in view until
   // the owner switches tile, so the result message is never hidden.
-  const shown = list.filter(e => view === "all"
+  const shown = view === "past" ? (events || []).filter(e => e.past) : list.filter(e => view === "all"
     || (view === "todo" ? !fullyListed(e) : fullyListed(e))
     || !!working[keyOf(e)] || (messages[keyOf(e)] || []).length > 0);
   const allOn = pickable.length > 0 && pickable.every(e => selected[keyOf(e)]);
@@ -231,14 +230,9 @@ export default function EventListings() {
         s.reason === "nothing_listed" ? "Nothing listed this month yet." : `Summary not fully sent: ${s.reason || "delivery failed"}.`);
     } catch (err: any) { setError(err.message); } finally { setBusy(""); }
   }
-  async function checkStatus() {
+  async function checkStatus(event?: ListingEvent) {
     setBusy("status"); setError("");
-    try { await checkListingStatus(month); await load(); setNotice("Status check finished. Pending BookMyShow events remain monitored."); }
-    catch (e: any) { setError(e.message); } finally { setBusy(""); }
-  }
-  async function saveTemplate() {
-    setBusy("template"); setError("");
-    try { await saveListingNotificationTemplate(templateName.trim(), templateLanguage.trim()); setNotice("Template saved. It must be approved by Meta with one body text parameter."); }
+    try { await checkListingStatus(month, event?.eventId, event?.date); await load(); setMessages({}); setNotice("Provider status refreshed. Submitted or review means not yet confirmed live."); }
     catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
 
@@ -258,7 +252,7 @@ export default function EventListings() {
           <button style={button(C.yellow)} onClick={() => load(false)} disabled={running}>{busy === "load" ? "Loading…" : "Show events"}</button>
           {events && <button style={button("#fff", "sm")} onClick={() => load(true)} disabled={running}>↻ Re-check Drive</button>}
           {events && <button style={button("#fff", "sm")} onClick={summaryOnly} disabled={running}>{busy === "notify" ? "Sending…" : "Send WhatsApp summary"}</button>}
-          {events && <button style={button("#fff", "sm")} onClick={checkStatus} disabled={running}>Check platform status</button>}
+          {events && <button style={button("#fff", "sm")} onClick={() => checkStatus()} disabled={running}>Check platform status</button>}
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "flex-end" }}>
           <label style={{ flex: 1, minWidth: 240 }}>
@@ -278,49 +272,31 @@ export default function EventListings() {
         </p>}
       </div>
 
-      <details style={card}>
-        <summary>BookMyShow login verification and retries</summary>
-        <p>If a listing says OTP required, enter the code sent by BookMyShow here. A login in a different browser does not verify the bot's session.</p>
-        <p>{authStatus}</p>
+      <div style={{ ...card, padding: 12 }}>
+        {needsOtp && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        <span>Enter the code sent by BookMyShow:</span>
         <input aria-label="BookMyShow verification code" type="password" inputMode="numeric" autoComplete="one-time-code" maxLength={8}
           style={input} value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, ""))} />
         <button style={button(C.yellow)} disabled={running || otp.length < 4} onClick={async () => {
           setBusy("otp"); setError("");
-          try { await verifyBmsOtp(otp); setAuthStatus("Verified. Retry failed BookMyShow listings below."); }
+          try { await verifyBmsOtp(otp); setNeedsOtp(false); setAuthStatus("Verified. Retry BookMyShow listings."); }
           catch (e: any) { setError(e.message); } finally { setOtp(""); setBusy(""); }
         }}>Verify code</button>
         <button style={button("#fff", "sm")} disabled={running} onClick={async () => {
-          try { const r = await getBmsAuthStatus(); setAuthStatus(r.verified ? "Bot login is verified." :
-            r.expired ? "Verification expired. Reset expired login, then retry one BookMyShow event." :
-            r.pending ? `Verification pending. WhatsApp alert: ${r.alertSent ? "accepted" : r.alertReason || "not sent"}.` :
-            "No pending verification. Retry BookMyShow to start login."); } catch (e: any) { setError(e.message); }
-        }}>Check login status</button>
-        <button style={button("#fff", "sm")} disabled={running} onClick={async () => {
-          setBusy("reset"); try { await resetBmsAuth(); setAuthStatus("Reset. Retry one BookMyShow listing to request a new login."); }
+          setBusy("reset"); try { await resetBmsAuth(); setNeedsOtp(false); setAuthStatus("Reset. Retry one BookMyShow event."); }
           catch (e: any) { setError(e.message); } finally { setBusy(""); }
         }}>Reset expired login</button>
+        </div>}
         <button style={button(C.green)} disabled={running || !events} onClick={async () => {
           const failed = (events || []).filter(e => !e.past && ["failed", "needs_otp"].includes(e.record?.platforms.bookmyshow?.state || ""));
           setBusy("bms"); try { for (const e of failed) {
             await processOne(e, "bookmyshow");
-            if ((await getBmsAuthStatus()).pending) { setAuthStatus("Verification is required. Verify the code before continuing."); break; }
+            if ((await getBmsAuthStatus()).pending) { setNeedsOtp(true); setAuthStatus("Enter the BookMyShow code to continue."); break; }
           } } catch (e: any) { setError(e.message); } finally { setBusy(""); }
-        }}>Retry failed BookMyShow events only</button>
-        <p>For WhatsApp alerts outside the 24-hour window, save a separately approved OTP-action alert template with one body parameter (not the “listings live” template).</p>
-        <input style={input} aria-label="BookMyShow alert template" value={bmsTemplate} onChange={e => setBmsTemplate(e.target.value)} placeholder="Approved alert template name" />
-        <button style={button("#fff", "sm")} disabled={running || !bmsTemplate} onClick={async () => {
-          try { await saveListingNotificationTemplate(bmsTemplate, templateLanguage, "bms"); setAuthStatus("Alert template saved."); }
-          catch (e: any) { setError(e.message); }
-        }}>Save alert template</button>
-      </details>
-      <details style={card}>
-        <summary>Automatic completion WhatsApp setup</summary>
-        <p>Sent only when every event is confirmed live with links on all five platforms, to the four configured managers.
-          For delivery outside WhatsApp's 24-hour conversation window, enter an approved utility template with one body text parameter.</p>
-        <label>Approved template name <input style={input} value={templateName} onChange={e => setTemplateName(e.target.value)} /></label>
-        <label>Language <input style={input} value={templateLanguage} onChange={e => setTemplateLanguage(e.target.value)} /></label>
-        <button style={button(C.yellow)} disabled={running || !templateName.trim()} onClick={saveTemplate}>Save template</button>
-      </details>
+        }}>Retry BookMyShow event listing</button>
+        {authStatus && <span style={{ marginLeft: 10, fontSize: 13 }}>{authStatus}</span>}
+        <p style={{ margin: "8px 0 0", fontSize: 12 }}>Manager WhatsApp summary: automatic once all platform links are confirmed live.</p>
+      </div>
 
       <div style={{ border: "2px solid #000", borderRadius: 10, background: C.cream, overflow: "hidden", marginBottom: 18, boxShadow: shadow(4) }}>
         <button type="button" aria-expanded={pricesOpen} onClick={() => setPricesOpen(o => !o)}
@@ -366,11 +342,12 @@ export default function EventListings() {
         <>
           <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>2 · Tick events, then publish</h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
-            <Stat bg={C.yellow} label="All upcoming events" value={String(list.length)} active={view === "all"} onClick={() => setView("all")} />
-            <Stat bg={C.blue} label="Still to list" value={String(pickable.length)} active={view === "todo"} onClick={() => setView("todo")} />
-            <Stat bg={C.mint} label="Listed everywhere" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
+            <Stat bg="#fff" label="Upcoming events" value={String(list.length)} active={view === "all"} onClick={() => setView("all")} />
+            <Stat bg="#fff" label="Not live everywhere yet" value={String(list.length - listedAll)} active={view === "todo"} onClick={() => setView("todo")} />
+            <Stat bg="#fff" label="Live everywhere" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
+            <Stat bg="#fff" label="Past events" value={String((events || []).filter(e => e.past).length)} active={view === "past"} onClick={() => setView("past")} />
           </div>
-          {pickable.length > 0 && view !== "done" && (
+          {pickable.length > 0 && view !== "done" && view !== "past" && (
             <div style={{ marginBottom: 18 }}>
               <label style={{ ...button("#fff"), cursor: "pointer" }}>
                 <input type="checkbox" checked={allOn} disabled={running} style={{ width: 18, height: 18, accentColor: "#000" }}
@@ -381,7 +358,8 @@ export default function EventListings() {
           )}
           {shown.length === 0 && (
             <div style={card}><b>{list.length === 0 ? "No upcoming events in this month."
-              : view === "todo" ? "Nothing left to list — every upcoming event is listed everywhere. ✅"
+              : view === "past" ? "No past events in this month."
+              : view === "todo" ? "Every upcoming event is confirmed live everywhere."
               : view === "done" ? "No event is listed on every platform yet." : ""}</b></div>
           )}
           {shown.map(e => {
@@ -393,11 +371,12 @@ export default function EventListings() {
                 onText={p => patchText(k, p)}
                 onSave={async () => { setBusy("save"); if (await saveText(e)) say(k, { kind: "ok", text: "Text saved." }); setBusy(""); }}
                 onAi={() => writeAi(e)}
+                onCheckStatus={() => checkStatus(e)}
                 onList={async () => { setBusy("one"); await processOne(e); setBusy(""); }}
                 onRetryBms={async () => { setBusy("one"); try { await processOne(e, "bookmyshow"); } finally { setBusy(""); } }} />
             );
           })}
-          {pickable.length > 0 && view !== "done" && (
+          {pickable.length > 0 && view !== "done" && view !== "past" && (
             <div style={{ ...box(C.yellow, 6), position: "sticky", bottom: 10, zIndex: 5 }}>
               <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
                 <div>

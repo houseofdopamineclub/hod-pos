@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getMetaAdsSettings, previewMetaAdsMonth, saveMetaAdsSettings,
-  listLive, publishEvent, saveEventDraft,
+  listLive, liveTotalOf, publishEvent, saveEventDraft,
   type DriveScan, type EventOptions, type LiveRecord, type TestRecord,
   type MetaAdsSettings, type MonthPlan, type WeekDay,
 } from "@/lib/meta-ads";
 import MetaConnectionCard from "./MetaConnectionCard";
-import MetaEventCard, { cardTotal, defaultOptions, optionProblems, rupees } from "./MetaEventCard";
+import MetaEventCard, { canPublish, cardTotal, defaultOptions, optionProblems, rupees, summaryLines } from "./MetaEventCard";
 
 // Boss-only Meta ads page. Nothing is automatic: Preview lists the month's
 // events with their ad text, budgets and ad window; the owner fixes, ticks and
@@ -194,7 +194,7 @@ function PlanView({ plan }: { plan: MonthPlan }) {
   const [options, setOptions] = useState<Record<string, EventOptions>>(() =>
     Object.fromEntries(plan.events.map(e => [keyOf(e), defaultOptions(e)])));
   const [selected, setSelected] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(plan.events.map(e => [keyOf(e), e.status === "ready" && defaultOptions(e).postBudget >= 100])));
+    Object.fromEntries(plan.events.map(e => { const o = defaultOptions(e); return [keyOf(e), e.status === "ready" && optionProblems(e, o).length === 0]; })));
   const [live, setLive] = useState<Record<string, LiveRecord>>({});
   const [tests, setTests] = useState<Record<string, TestRecord>>({});
   const [publishing, setPublishing] = useState<Record<string, boolean>>({});
@@ -215,18 +215,21 @@ function PlanView({ plan }: { plan: MonthPlan }) {
   }, [plan.monthKey]);
 
   const byKey = useMemo(() => new Map(plan.events.map(e => [keyOf(e), e])), [plan]);
-  const pickable = plan.events.filter(e => e.status === "ready" && !live[keyOf(e)]);
+  const pickable = plan.events.filter(e => canPublish(e, options[keyOf(e)]) && !live[keyOf(e)]);
   const chosen = pickable.filter(e => selected[keyOf(e)]);
   const total = chosen.reduce((sum, e) => sum + cardTotal(e, options[keyOf(e)]), 0);
-  const liveTotal = Object.values(live).reduce((sum, r) => sum + r.budget + (r.reelAdsetId ? r.reelBudget : 0), 0);
-  const blocked = chosen.filter(e => optionProblems(options[keyOf(e)], e.date).length > 0);
+  const liveTotal = Object.values(live).reduce((sum, r) => sum + liveTotalOf(r), 0);
+  const blocked = chosen.filter(e => optionProblems(e, options[keyOf(e)]).length > 0);
 
+  const draftWrites = useRef<Record<string, Promise<unknown>>>({});
   const setMsg = (key: string, m: Msg) => setMessages(prev => ({ ...prev, [key]: m }));
   const commit = (key: string, o: EventOptions) => {
     setOptions(prev => ({ ...prev, [key]: o }));
     const e = byKey.get(key);
-    // Best effort: remembers edits for the next Preview; invalid values are simply not saved yet.
-    if (e && optionProblems(o, e.date).length === 0) saveEventDraft(e.eventId, e.date, o).catch(() => {});
+    // Incomplete creative selections remain saved drafts; serialize saves.
+    if (e) draftWrites.current[key] = (draftWrites.current[key] || Promise.resolve())
+      .catch(() => {}).then(() => saveEventDraft(e.eventId, e.date, o))
+      .catch((err: Error) => setMsg(key, [{ kind: "error", text: `Draft not saved: ${err.message}` }]));
   };
 
   async function publishOne(key: string): Promise<boolean> {
@@ -257,7 +260,7 @@ function PlanView({ plan }: { plan: MonthPlan }) {
     if (!(await metaConfirm({
       tone: "publish",
       title: `Publish “${e.title}” to Meta now?`,
-      lines: [`Ads go LIVE immediately and can spend up to ${rupees(cardTotal(e, options[key]))}.`],
+      lines: [...summaryLines(e, options[key]), `Ads go LIVE immediately and can spend up to ${rupees(cardTotal(e, options[key]))}.`],
       okLabel: "🚀 Yes, publish",
     }))) return;
     await publishOne(key);
@@ -268,7 +271,10 @@ function PlanView({ plan }: { plan: MonthPlan }) {
     if (!(await metaConfirm({
       tone: "publish",
       title: `Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""} to Meta now?`,
-      lines: [`Ads go LIVE immediately and can spend up to ${rupees(total)} in total.`],
+      lines: [
+        ...chosen.map(e => { const o = options[keyOf(e)]; const [b, d, c] = summaryLines(e, o); return `${e.title}: ${b.replace("Budget: ", "")} · ${d.replace("Destination: ", "")} · ${c.replace("Creatives: ", "")}`; }),
+        `Ads go LIVE immediately and can spend up to ${rupees(total)} in total.`,
+      ],
       okLabel: `🚀 Publish ${chosen.length}`,
     }))) return;
     stopRef.current = false;
