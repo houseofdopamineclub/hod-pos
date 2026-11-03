@@ -5,7 +5,7 @@ import type { EventOptions, PlannedEvent } from "@/lib/meta-ads";
 
 const IST = 5.5 * 3600 * 1000;
 const WEEKEND = new Set([0, 5, 6]);
-export const REEL_UPLOADS_MAX = 10;
+export const REEL_UPLOADS_MAX = 6;
 export const DEFAULT_WEBSITE = "https://hodclub.in";
 
 export const rupees = (n: number) => `₹${(Number.isFinite(n) ? n : 0).toLocaleString("en-IN")}`;
@@ -34,6 +34,7 @@ export function defaultOptions(e: PlannedEvent): EventOptions {
     destination: d?.destination ?? "messaging",
     websiteUrl: d?.websiteUrl ?? DEFAULT_WEBSITE,
     enablePost: d?.enablePost ?? hasPost,
+    postUpload: d?.postUpload ?? null,
     enableReels: d?.enableReels ?? hasReel,
     enableCarousel: d?.enableCarousel ?? false,
     useDriveReel: d?.useDriveReel ?? !!e.reel,
@@ -71,7 +72,7 @@ export const SET_LABEL: Record<SetKey, string> = { post: "Post", reels: "Reels",
 /** Ad sets that would actually be created. */
 export function activeSets(e: PlannedEvent, o: EventOptions): SetKey[] {
   const out: SetKey[] = [];
-  if (o.enablePost && (e.post || e.poster)) out.push("post");
+  if (o.enablePost && (o.postUpload || e.post || e.poster)) out.push("post");
   if (o.enableReels && reelCount(e, o) > 0) out.push("reels");
   if (o.enableCarousel && o.carouselCards.length > 0) out.push("carousel");
   return out;
@@ -113,10 +114,11 @@ export function optionProblems(e: PlannedEvent, o: EventOptions): string[] {
   const sets = activeSets(e, o);
   const okBudget = (n: number) => Number.isInteger(n) && n >= 100;
   if (!sets.length) out.push("Turn on at least one creative: post, reels or carousel.");
-  if (o.enablePost && !(e.post || e.poster)) out.push("There is no poster for this event. Turn the post off or add a poster.");
+  if (o.enablePost && !(o.postUpload || e.post || e.poster)) out.push("There is no poster for this event. Upload a post or turn it off.");
   if (o.enableReels && reelCount(e, o) === 0) out.push("Reels are on but no reel is enabled. Upload one or turn reels off.");
   if (o.enableCarousel && (o.carouselCards.length < 2 || o.carouselCards.length > 10)) out.push("A carousel needs 2 to 10 cards.");
   if (o.reelUploads.length > REEL_UPLOADS_MAX) out.push(`At most ${REEL_UPLOADS_MAX} uploaded reels.`);
+  if (reelCount(e, o) > REEL_UPLOADS_MAX) out.push("Select at most 6 reels, including the Drive reel.");
   if (o.budgetMode === "campaign") {
     if (!okBudget(o.campaignBudget)) out.push("Campaign budget must be a whole number of at least ₹100.");
   } else {

@@ -45,8 +45,12 @@ export const fullyListed = (e: ListingEvent) => PLATFORMS.every(p => isLive(e.re
 function Platform({ label, r }: { label: string; r?: PlatformResult }) {
   const [open, setOpen] = useState(false);
   const live = isLive(r);
-  const s = r ? STATE[r.state] || { label: r.state, tone: "plain" as const } : { label: "Not listed", tone: "plain" as const };
-  const showErr = !!r?.error && ERROR_STATES.includes(r.state);
+  const s = r ? { ...(STATE[r.state] || { label: r.state, tone: "plain" as const }) } : { label: "Not listed", tone: "plain" as const };
+  const showErr = !!r?.error && !live;
+  const raw = String(r?.status || "").toLowerCase().replace(/[^a-z]/g, "");
+  const approved = !live && ["approved","readytopublish","ready"].includes(raw) && label === "BookMyShow";
+  if (approved) s.label = "Approved — not published";
+  else if (!live && raw === "inactive" && label === "BookMyShow") s.label = "Not active — approval unconfirmed";
   return (
     <div data-testid={`status-platform-${label}`} style={{ borderTop: "1px solid #ddd", padding: "6px 0", minWidth: 0 }}>
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
@@ -60,6 +64,9 @@ function Platform({ label, r }: { label: string; r?: PlatformResult }) {
           style={{ fontSize: 11, fontWeight: 700, background: "transparent", border: "1px solid #bbb", borderRadius: 6, padding: "1px 6px", cursor: "pointer" }}>
           {open ? "Hide" : "Details"}</button>}
       </div>
+      {!live && r?.note && <div style={{ fontSize: 12, marginTop: 4 }}>{r.note}</div>}
+      {live && !r?.url && <small>Live confirmed; public link not returned yet.</small>}
+      {r?.checkedAt && <small style={{ display: "block", color: "#666" }}>Checked {new Date(r.checkedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST</small>}
       {showErr && open && <div style={{ fontSize: 11, color: C.red, fontWeight: 600, marginTop: 4, wordBreak: "break-word" }}>{r!.error}</div>}
     </div>
   );

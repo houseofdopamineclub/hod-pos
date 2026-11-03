@@ -42,6 +42,7 @@ export default function EventListings() {
   const [batch, setBatch] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [statusDetails, setStatusDetails] = useState<{ platform: string; title: string; state: string; status: string; message: string }[]>([]);
   const [driveFolder, setDriveFolder] = useState("");
   const [driveInput, setDriveInput] = useState("");
   const [scannedAt, setScannedAt] = useState<string | null>(null);
@@ -61,6 +62,7 @@ export default function EventListings() {
   useEffect(() => { setEvents(null); setSelected({}); setMessages({}); setDriveInput(""); setDriveFolder(""); }, [month]);
 
   async function load(refreshDrive = false) {
+    setStatusDetails([]);
     setBusy("load"); setError(""); setNotice(""); setBatch("");
     try {
       const r = await previewListings(month, refreshDrive);
@@ -232,7 +234,11 @@ export default function EventListings() {
   }
   async function checkStatus(event?: ListingEvent) {
     setBusy("status"); setError("");
-    try { await checkListingStatus(month, event?.eventId, event?.date); await load(); setMessages({}); setNotice("Provider status refreshed. Submitted or review means not yet confirmed live."); }
+    try {
+      const r = await checkListingStatus(month, event?.eventId, event?.date); await load(); setMessages({});
+      setNotice(`Status check only — no publish requests sent. BookMyShow: ${r.bms.live || 0} confirmed live, ${r.bms.pending || 0} not confirmed live, ${r.bms.needsAttention || 0} need attention. HighApe: ${r.highape?.error || `${r.highape?.live || 0} confirmed live from ${r.highape?.checked || 0} checked`}.`);
+      setStatusDetails([...(r.bms.details || []).map(d => ({ ...d, platform: "BookMyShow" })), ...(r.highape?.details || []).map(d => ({ ...d, platform: "HighApe" }))]);
+    }
     catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
   async function publishApproved() {
@@ -241,7 +247,8 @@ export default function EventListings() {
     try {
       const { bms } = await publishApprovedBms(month);
       await load();
-      setNotice(`BookMyShow: ${bms.live || 0} newly confirmed live · ${bms.alreadyLive || 0} already live · ${bms.pending || 0} under review · ${bms.needsAttention || 0} need attention. See event cards for details.`);
+      setNotice(`BookMyShow checked ${bms.checked} events. Publish requests sent: ${bms.publishRequested || 0}. Confirmed live: ${bms.live || 0}; already live: ${bms.alreadyLive || 0}; not yet confirmed live: ${bms.pending || 0}; errors/attention: ${bms.needsAttention || 0}. Details below.`);
+      setStatusDetails((bms.details || []).map(d => ({ ...d, platform: "BookMyShow" })));
     } catch (err: any) { setError(err.message); setNotice(""); } finally { setBusy(""); }
   }
 
@@ -260,8 +267,7 @@ export default function EventListings() {
           </label>
           <button style={button(C.yellow)} onClick={() => load(false)} disabled={running}>{busy === "load" ? "Loading…" : "Show events"}</button>
           {events && <button style={button("#fff", "sm")} onClick={() => load(true)} disabled={running}>↻ Re-check Drive</button>}
-          {events && <button style={button("#fff", "sm")} onClick={summaryOnly} disabled={running}>{busy === "notify" ? "Sending…" : "Send WhatsApp summary"}</button>}
-          {events && <button style={button("#fff", "sm")} onClick={() => checkStatus()} disabled={running}>Check platform status</button>}
+          {events && <button style={button("#fff", "sm")} onClick={() => checkStatus()} disabled={running}>{busy === "status" ? "Refreshing status…" : "Refresh BMS / HighApe status"}</button>}
           {events && <button style={button(C.yellow, "sm")} onClick={publishApproved} disabled={running}>{busy === "bmsPublish" ? "Publishing approved BookMyShow events…" : "Publish approved BookMyShow events now"}</button>}
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "flex-end" }}>
@@ -346,16 +352,26 @@ export default function EventListings() {
       </div>
 
       {error && <div style={box("#FFC2C2", 3)}><b>{error}</b></div>}
-      {notice && <div style={box(C.mint, 3)}><b>{notice}</b></div>}
+      {notice && <div role="status" style={box(C.cream, 3)}><b>{notice}</b></div>}
+      {statusDetails.length > 0 && <details style={{ ...card, marginTop: 10 }} open>
+        <summary style={{ fontWeight: 800 }}>Provider results — {statusDetails.length} events checked</summary>
+        <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
+          {statusDetails.map((d,i) => <div key={i} style={{ borderTop: "1px solid #bbb", paddingTop: 8, fontSize: 12 }}>
+            <strong>{d.platform} · {d.title}</strong>
+            <div>{d.state === "live" ? "Confirmed LIVE" : d.message || `Result: ${d.state.replace(/_/g, " ")} — provider status: ${d.status || "not returned"}`}</div>
+            {d.status && <small>Provider status: {d.status}</small>}
+          </div>)}
+        </div>
+      </details>}
 
       {events && (
         <>
           <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>2 · Tick events, then publish</h3>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
-            <Stat bg="#fff" label="Upcoming events" value={String(list.length)} active={view === "all"} onClick={() => setView("all")} />
-            <Stat bg="#fff" label="Not live everywhere yet" value={String(list.length - listedAll)} active={view === "todo"} onClick={() => setView("todo")} />
-            <Stat bg="#fff" label="Live everywhere" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
-            <Stat bg="#fff" label="Past events" value={String((events || []).filter(e => e.past).length)} active={view === "past"} onClick={() => setView("past")} />
+            <Stat bg={C.yellow} label="Upcoming events" value={String(list.length)} active={view === "all"} onClick={() => setView("all")} />
+            <Stat bg={C.pink} label="Awaiting all-platform confirmation" value={String(list.length - listedAll)} active={view === "todo"} onClick={() => setView("todo")} />
+            <Stat bg={C.mint} label="Confirmed live on all 5" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
+            <Stat bg={C.blue} label="Past events" value={String((events || []).filter(e => e.past).length)} active={view === "past"} onClick={() => setView("past")} />
           </div>
           {pickable.length > 0 && view !== "done" && view !== "past" && (
             <div style={{ marginBottom: 18 }}>
@@ -370,7 +386,7 @@ export default function EventListings() {
             <div style={card}><b>{list.length === 0 ? "No upcoming events in this month."
               : view === "past" ? "No past events in this month."
               : view === "todo" ? "Every upcoming event is confirmed live everywhere."
-              : view === "done" ? "No event is listed on every platform yet." : ""}</b></div>
+              : view === "done" ? "POS has not confirmed all five platforms for any event yet. This does not mean none are live. Refresh platform statuses to reconcile saved records." : ""}</b></div>
           )}
           {shown.map(e => {
             const k = keyOf(e);

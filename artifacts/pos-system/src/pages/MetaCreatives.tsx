@@ -1,18 +1,13 @@
 import { useRef, useState } from "react";
 import { getDownloadURL, ref as storageRef } from "firebase/storage";
 import { storage } from "@/lib/firebase";
-import { uploadEventReel } from "@/lib/event-media";
+import { uploadMetaReel as uploadEventReel } from "@/lib/meta-ads";
 import { uploadCarouselImage, type EventOptions } from "@/lib/meta-ads";
 import { C, button, chip, shadow } from "./meta-ui";
 import { REEL_UPLOADS_MAX, syncLegacy } from "./meta-options";
 
 // Uploaded reels (many, each switchable) and carousel cards for one event.
 
-const UPLOAD_ERRORS: Record<string, string> = {
-  event_reel_file_type: "Reels must be .mp4 videos. On iPhone, export/save as MP4 first.",
-  event_reel_file_size: "Each reel must be under 50 MB.",
-  invalid_event_reel_file: "That file couldn't be read. Try another one.",
-};
 const sm = button("#fff", "sm");
 
 async function previewUrl(storagePath: string, url?: string) {
@@ -30,13 +25,13 @@ function Preview({ kind, src, onClose }: { kind: "video" | "image"; src: string;
   );
 }
 
-export function ReelUploads({ options, onCommit }: { options: EventOptions; onCommit: (o: EventOptions) => void }) {
+export function ReelUploads({ options, onCommit, driveSelected = false }: { options: EventOptions; onCommit: (o: EventOptions) => void; driveSelected?: boolean }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
   const [preview, setPreview] = useState<string | null>(null);
   const list = options.reelUploads;
-  const room = REEL_UPLOADS_MAX - list.length;
+  const room = Math.max(0, REEL_UPLOADS_MAX - list.length - (driveSelected ? 1 : 0));
 
   async function pick(files: FileList | null) {
     if (!files?.length) return;
@@ -48,11 +43,11 @@ export function ReelUploads({ options, onCommit }: { options: EventOptions; onCo
       try {
         const reel = await uploadEventReel(file, n => setStatus(`Uploading ${i + 1} of ${Math.min(chosen.length, room)}: ${Math.round(n)}%`));
         next = syncLegacy({ ...next, enableReels: true,
-          reelUploads: [...next.reelUploads, { storagePath: reel.storagePath, name: reel.title || file.name, url: reel.url, enabled: true }] });
+          reelUploads: [...next.reelUploads, { storagePath: reel.storagePath, name: reel.name || file.name, url: reel.url, enabled: true }] });
         onCommit(next);
       } catch (err: any) {
         const code = String(err?.message || "");
-        errs.push(`${file.name}: ${UPLOAD_ERRORS[code] || (/duration|seconds/i.test(code) ? "must be 2 minutes or shorter." : "upload failed. Check the connection and try again.")}`);
+        errs.push(`${file.name}: ${code || "Upload failed. Check your connection and retry."}`);
       }
     }
     setErrors(errs); setStatus("");
@@ -83,8 +78,9 @@ export function ReelUploads({ options, onCommit }: { options: EventOptions; onCo
       ))}
       <button type="button" style={{ ...button(C.yellow, "sm"), justifyContent: "center" }} disabled={!!status || room <= 0}
         onClick={() => fileRef.current?.click()} data-testid="button-upload-reels">
-        {status || (room <= 0 ? `Reel limit reached (${REEL_UPLOADS_MAX})` : list.length ? "Add more reels (.mp4)" : "Upload reels (.mp4, max 2 min each)")}
+        {status || (room <= 0 ? `Reel limit reached (${REEL_UPLOADS_MAX})` : "Upload reels — original quality")}
       </button>
+      <div style={{ fontSize: 11 }}>Up to 6 reels per event including Drive. MP4, up to 4 GB each. No compression by POS; Meta validates duration and placement eligibility.</div>
       {errors.map((m, i) => <div key={i} role="alert" style={{ fontSize: 12, fontWeight: 800, color: C.red }}>{m}</div>)}
       {preview && <Preview kind="video" src={preview} onClose={() => setPreview(null)} />}
     </div>

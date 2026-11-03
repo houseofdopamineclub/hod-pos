@@ -189,7 +189,11 @@ export default function MetaAdsPlanner() {
 
 type Msg = { kind: "ok" | "error" | "warn"; text: string }[];
 
-function PlanView({ plan }: { plan: MonthPlan }) {
+function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
+  // Hide finished/past-date events from this planner, not from stored history.
+  const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+  const plan = useMemo(() => ({ ...fullPlan, events: fullPlan.events.filter(e =>
+    e.status !== "finished" && e.date >= today) }), [fullPlan, today]);
   const keyOf = (e: { eventId: string; date: string }) => `${e.eventId}|${e.date}`;
   const [options, setOptions] = useState<Record<string, EventOptions>>(() =>
     Object.fromEntries(plan.events.map(e => [keyOf(e), defaultOptions(e)])));
@@ -207,7 +211,7 @@ function PlanView({ plan }: { plan: MonthPlan }) {
     listLive(plan.monthKey)
       .then(r => {
         if (!alive) return;
-        setLive(Object.fromEntries(r.live.map(t => [keyOf(t), t])));
+        setLive(Object.fromEntries(r.live.filter(t => plan.events.some(e => keyOf(e) === keyOf(t))).map(t => [keyOf(t), t])));
         setTests(Object.fromEntries(r.tests.map(t => [keyOf(t), t])));
       })
       .catch(() => { /* list is optional; publish still refuses duplicates server-side */ });

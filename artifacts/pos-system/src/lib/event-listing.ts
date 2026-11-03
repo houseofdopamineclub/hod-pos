@@ -14,6 +14,7 @@ export const PLATFORMS: { key: PlatformKey; label: string }[] = [
 export type PlatformResult = {
   state: "listed" | "live" | "review" | "existing" | "failed" | "needs_otp" | "rejected" | string;
   url: string; error: string; note: string; at: string;
+  status?: string; checkedAt?: string;
 };
 export type ListingRecord = {
   eventId: string; date: string; title: string; running: boolean;
@@ -97,8 +98,11 @@ export const listEventEverywhere = (eventId: string, date: string, onlyPlatform?
   post<{ record: ListingRecord }>({ action: "list", eventId, date, onlyPlatform });
 export const sendListingSummary = (month: string) =>
   post<{ sent: boolean; reason?: string; text?: string }>({ action: "notify", month });
-export const checkListingStatus = (month: string, eventId?: string, date?: string) => post({ action: "checkStatus", month, eventId, date });
-export const publishApprovedBms = (month: string) => post<{ bms: { checked: number; alreadyLive?: number; live?: number; pending?: number; needsAttention?: number } }>({ action: "publishApprovedBms", month });
+export type StatusCheckResult = { bms: { checked: number; alreadyLive?: number; live?: number; pending?: number;
+  needsAttention?: number; publishRequested?: number; details?: { title: string; state: string; status: string; message: string }[] };
+  highape?: { checked: number; live?: number; error?: string; details?: { title: string; state: string; status: string; message: string }[] } | null };
+export const checkListingStatus = (month: string, eventId?: string, date?: string) => post<StatusCheckResult>({ action: "checkStatus", month, eventId, date });
+export const publishApprovedBms = (month: string) => post<StatusCheckResult>({ action: "publishApprovedBms", month });
 export const saveListingNotificationTemplate = (name: string, language: string, kind?: "bms") =>
   post({ action: "saveNotificationTemplate", name, language, kind });
 export const getBmsAuthStatus = () => post<{ pending: boolean; expired?: boolean; verified: boolean; alertSent: boolean; alertReason: string }>({ action: "bmsAuthStatus" });

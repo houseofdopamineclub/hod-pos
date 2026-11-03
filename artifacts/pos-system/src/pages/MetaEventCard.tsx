@@ -4,6 +4,7 @@ import {
   type EventOptions, type LiveRecord, type PlannedEvent, type TestRecord,
 } from "@/lib/meta-ads";
 import { CarouselCards, ReelUploads } from "./MetaCreatives";
+import MetaPostUpload from "./MetaPostUpload";
 import {
   BUDGET_KEY, SET_LABEL, activeSets, adWindow, canPublish, cardTotal, optionProblems, reelCount, rupees, switchMode, syncLegacy,
   type SetKey,
@@ -267,8 +268,9 @@ export default function MetaEventCard({
           <Section title="Creatives">
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
               <CreativeBox on={options.enablePost} label="1:1 post + story" onToggle={v => onCommit({ ...options, enablePost: v })}
-                disabled={!(e.post || e.poster)} testId="post">
-                <div style={{ fontSize: 12, fontWeight: 700 }}>{e.post || e.poster ? "Uses the Drive / website poster." : "No poster for this event."}</div>
+                disabled={!(options.postUpload || e.post || e.poster)} testId="post">
+                <div style={{ fontSize: 12, fontWeight: 700 }}>{options.postUpload ? "Uses your uploaded post." : e.post || e.poster ? "Uses the Drive / website poster." : "Upload a post below."}</div>
+                <MetaPostUpload options={options} onCommit={onCommit} />
               </CreativeBox>
               <CreativeBox on={options.enableReels} label="Reels" onToggle={v => onCommit({ ...options, enableReels: v })} testId="reels">
                 {e.reel && (
@@ -278,7 +280,7 @@ export default function MetaEventCard({
                     Drive reel: {e.reel.name}
                   </label>
                 )}
-                <ReelUploads options={options} onCommit={o => onCommit(syncLegacy(o))} />
+                <ReelUploads options={options} driveSelected={!!e.reel && options.useDriveReel} onCommit={o => onCommit(syncLegacy(o))} />
               </CreativeBox>
               <CreativeBox on={options.enableCarousel} label="Carousel" onToggle={v => onCommit({ ...options, enableCarousel: v })} testId="carousel">
                 <CarouselCards options={options} onCommit={onCommit} />

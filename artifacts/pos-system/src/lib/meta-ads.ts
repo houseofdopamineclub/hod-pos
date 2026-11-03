@@ -83,6 +83,7 @@ export type EventOptions = {
   destination: "messaging" | "website";
   websiteUrl: string;
   enablePost: boolean;
+  postUpload?: CarouselImage | null;
   enableReels: boolean;
   enableCarousel: boolean;
   useDriveReel: boolean;
@@ -231,6 +232,26 @@ export async function uploadCarouselImage(file: File): Promise<CarouselImage> {
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   const r = await post<{ image: CarouselImage }>({ action: "uploadCarouselImage", filename: file.name, mimeType: type, base64: btoa(bin) });
   return r.image;
+}
+
+/** Meta-specific direct upload: original bytes, no customer-site size/duration cap. */
+export async function uploadMetaReel(file: File, onProgress: (percent: number) => void) {
+  if (!/\.mp4$/i.test(file.name) || !file.size || file.size > 4 * 1024 * 1024 * 1024)
+    throw new Error("Choose an MP4 video up to 4 GB.");
+  const session = await post<{ uploadUrl: string; reel: { storagePath: string; name: string; url: string } }>({
+    action: "startReelUpload", filename: file.name, mimeType: "video/mp4", size: file.size,
+  });
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", session.uploadUrl);
+    xhr.setRequestHeader("Content-Type", "video/mp4");
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
+    xhr.onload = () => xhr.status === 200 || xhr.status === 201 ? resolve() :
+      reject(new Error(`Video upload did not finish (${xhr.status}). Please retry.`));
+    xhr.onerror = () => reject(new Error("Video upload interrupted. Check your connection and retry."));
+    xhr.send(file);
+  });
+  return session.reel;
 }
 
 /** What a live record spends in total, for old and new records alike. */
