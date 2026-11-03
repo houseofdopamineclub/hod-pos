@@ -12,6 +12,7 @@ export type ConfirmOptions = {
   lines?: string[];
   okLabel?: string;
   cancelLabel?: string;
+  hideCancel?: boolean;
   tone?: Tone;
 };
 
@@ -55,9 +56,9 @@ function ConfirmBox({ o, done }: { o: ConfirmOptions; done: (ok: boolean) => voi
             <p key={i} style={{ margin: "0 0 10px", fontWeight: 700, fontSize: 15, lineHeight: 1.4 }}>{line}</p>
           ))}
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap", marginTop: 8 }}>
-            <button type="button" onClick={() => done(false)} style={{ ...button("#fff", "md"), flex: "1 1 120px", justifyContent: "center" }}>
+            {!o.hideCancel && <button type="button" onClick={() => done(false)} style={{ ...button("#fff", "md"), flex: "1 1 120px", justifyContent: "center" }}>
               {o.cancelLabel || "Cancel"}
-            </button>
+            </button>}
             <button ref={okRef} type="button" onClick={() => done(true)} style={{ ...button(TONE_BG[tone], "md"), flex: "1 1 160px", justifyContent: "center" }}>
               {o.okLabel || "OK"}
             </button>

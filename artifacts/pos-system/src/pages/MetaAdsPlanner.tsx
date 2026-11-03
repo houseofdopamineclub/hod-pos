@@ -89,11 +89,6 @@ export default function MetaAdsPlanner() {
     } finally { setBusy(""); }
   }
 
-  const toggleReelDay = (day: WeekDay) => {
-    if (!settings) return;
-    const list = settings.reelDays;
-    patch({ reelDays: list.includes(day) ? list.filter(d => d !== day) : [...list, day] });
-  };
 
   if (busy === "load") return <div style={card}>Loading Meta ads…</div>;
   if (!settings) {
@@ -102,6 +97,12 @@ export default function MetaAdsPlanner() {
 
   return (
     <div style={{ maxWidth: 1000, margin: "0 auto" }}>
+      <div style={{ ...box(C.green), marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+        <div><b>Available funds</b><div style={{ fontSize: 20, fontWeight: 900 }}>View balance in Meta</div>
+          <div style={{ fontSize: 12 }}>Meta’s public API does not provide a documented prepaid balance. Spending limits are not available funds.</div></div>
+        <a href="https://adsmanager.facebook.com/adsmanager/billing_hub/payment_settings/?act=1177445106690305"
+          target="_blank" rel="noopener noreferrer" style={{ ...button(C.yellow), textDecoration: "none" }}>Add funds / View balance ↗</a>
+      </div>
       <div style={{ ...box(C.pink, 6), display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", padding: "20px 22px" }}>
         <div style={{ fontSize: 40, lineHeight: 1 }}>📣</div>
         <div style={{ flex: 1, minWidth: 220 }}>
@@ -166,17 +167,7 @@ export default function MetaAdsPlanner() {
               <input type="number" min={1} style={{ ...input, width: "100%" }} value={settings.monthlyCap}
                 onChange={e => patch({ monthlyCap: Math.trunc(Number(e.target.value)) })} /></label>
           </div>
-          <span style={{ ...fieldLabel, marginTop: 16 }}>Reel ads run on</span>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            {DAYS.map(d => {
-              const on = settings.reelDays.includes(d);
-              return (
-                <button key={d} type="button" aria-pressed={on} onClick={() => toggleReelDay(d)}
-                  style={{ ...button(on ? C.blue : "#fff", "sm"), boxShadow: on ? shadow(2) : "none" }}>{d.toUpperCase()}</button>
-              );
-            })}
-          </div>
-          <div style={{ fontSize: 12, fontWeight: 700, color: "#555", marginTop: 8 }}>Tick “Reel every day” on a card for big-artist weekday nights. Press Save settings after changing these.</div>
+          <div style={{ fontSize: 12, fontWeight: 700, marginTop: 8 }}>Selected reels run for the event’s full ad schedule, on any weekday.</div>
         </div>
       </details>
 

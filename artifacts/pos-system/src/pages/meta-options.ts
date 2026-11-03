@@ -128,8 +128,6 @@ export function optionProblems(e: PlannedEvent, o: EventOptions): string[] {
   if (!o.copy.headline.trim() || !o.copy.primaryText.trim()) out.push("Headline and primary text can't be empty.");
   const { start, end } = adWindow(e.date, o);
   if (end <= start + 3600 * 1000) out.push("The ad window is already over or shorter than an hour.");
-  else if (sets.includes("reels") && !o.reelAllDays && !windowHasWeekend(start, end))
-    out.push("Reels only run Fri/Sat/Sun and this window has none. Tick \"Reels every day\" or turn reels off.");
   return out;
 }
 
@@ -139,7 +137,7 @@ export function summaryLines(e: PlannedEvent, o: EventOptions): string[] {
   const creative = sets.map(k => k === "reels" ? `Reels (${reelCount(e, o)})` : k === "carousel" ? `Carousel (${o.carouselCards.length} cards)` : "Post").join(" + ");
   return [
     `Budget: ${o.budgetMode === "campaign" ? "one campaign budget" : "separate ad set budgets"} · total ${rupees(cardTotal(e, o))}`,
-    `Destination: ${o.destination === "messaging" ? "WhatsApp + Instagram messages" : `website landing page views (${o.websiteUrl.trim()})`}`,
+    `Destination: ${o.destination === "messaging" ? "WhatsApp + Instagram messages" : `website Purchase conversions (${o.websiteUrl.trim()})`}`,
     `Creatives: ${creative || "none"}`,
   ];
 }

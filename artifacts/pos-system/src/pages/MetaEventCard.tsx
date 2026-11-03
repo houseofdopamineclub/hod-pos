@@ -167,7 +167,11 @@ export default function MetaEventCard({
     setBusy("delete"); setLocalMsg("");
     try {
       const r = await deleteLive(live.eventId, live.date);
-      if (r.deleted) onLive(null); else setLocalMsg(r.error || "Meta refused the delete.");
+      if (r.deleted) {
+        onLive(null);
+        await metaConfirm({ title: "Campaign deleted", lines: [`“${e.title}” was removed from Meta.`],
+          okLabel: "Done", hideCancel: true, tone: "neutral" });
+      } else setLocalMsg(r.error || "Meta refused the delete.");
     } catch (err: any) { setLocalMsg(err.message); } finally { setBusy(""); }
   }
   async function removeTest() {
@@ -254,7 +258,7 @@ export default function MetaEventCard({
           <Section title="Where people go">
             <Segmented value={options.destination} onChange={v => onCommit({ ...options, destination: v })} items={[
               ["messaging", "WhatsApp + Instagram", "Chats with HOD"],
-              ["website", "Website", "Landing page views"],
+              ["website", "Website", "Sales · Purchase conversions"],
             ]} testId="destination" />
             {options.destination === "website" && (
               <div style={{ marginTop: 8 }}>
@@ -321,13 +325,7 @@ export default function MetaEventCard({
             </Tile>
           </div>
 
-          {sets.includes("reels") && (
-            <label style={{ display: "flex", gap: 10, alignItems: "center", cursor: "pointer", background: options.reelAllDays ? C.blue : "#fff", border: "2px solid #000", borderRadius: 10, padding: "10px 12px", boxShadow: shadow(2) }}>
-              <input type="checkbox" checked={options.reelAllDays} style={{ width: 20, height: 20, accentColor: "#000" }}
-                onChange={ev => onCommit({ ...options, reelAllDays: ev.target.checked })} data-testid="toggle-reel-all-days" />
-              <span style={{ fontSize: 14 }}><b>Reels every day</b> — for big-artist nights. Otherwise reels run Fri/Sat/Sun only.</span>
-            </label>
-          )}
+          {sets.includes("reels") && <div>Selected reels run throughout this event’s ad schedule. No weekday restrictions.</div>}
 
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
             <div style={{ fontSize: 14, fontWeight: 700 }}>
