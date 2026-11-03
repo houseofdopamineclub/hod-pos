@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   PLATFORMS, generateListingText, getListingSettings, isDone, listEventEverywhere, previewListings,
   saveListingSettings, saveListingText, sendListingSummary,
+  saveListingDriveFolder,
+  checkListingStatus, saveListingNotificationTemplate,
+  getBmsAuthStatus, verifyBmsOtp, resetBmsAuth,
   type BmsGroup, type BmsPrices, type ListingEvent,
 } from "@/lib/event-listing";
 import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
@@ -40,15 +43,27 @@ export default function EventListings() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [driveFolder, setDriveFolder] = useState("");
+  const [driveInput, setDriveInput] = useState("");
+  const [templateName, setTemplateName] = useState("");
+  const [templateLanguage, setTemplateLanguage] = useState("en");
   const [scannedAt, setScannedAt] = useState<string | null>(null);
+  const [otp, setOtp] = useState("");
+  const [authStatus, setAuthStatus] = useState("");
+  const [bmsTemplate, setBmsTemplate] = useState("");
   const textsRef = useRef(texts);
   textsRef.current = texts;
   const stopRef = useRef(false);
 
   useEffect(() => {
-    getListingSettings().then(r => setPrices(r.settings.bmsPrices)).catch(e => setError(e.message));
+    getListingSettings().then(r => {
+      setPrices(r.settings.bmsPrices);
+      setTemplateName(r.notificationTemplate?.templateName || "");
+      setBmsTemplate(r.notificationTemplate?.bmsTemplateName || "");
+      setTemplateLanguage(r.notificationTemplate?.language || "en");
+      if (r.monitoring?.error) setNotice(`Monitoring needs attention: ${r.monitoring.error}. Use Check platform status.`);
+    }).catch(e => setError(e.message));
   }, []);
-  useEffect(() => { setEvents(null); setSelected({}); setMessages({}); }, [month]);
+  useEffect(() => { setEvents(null); setSelected({}); setMessages({}); setDriveInput(""); setDriveFolder(""); }, [month]);
 
   async function load(refreshDrive = false) {
     setBusy("load"); setError(""); setNotice(""); setBatch("");
@@ -56,6 +71,7 @@ export default function EventListings() {
       const r = await previewListings(month, refreshDrive);
       setEvents(r.events);
       setDriveFolder(r.driveFolder);
+      setDriveInput(r.driveFolder);
       setScannedAt(r.scannedAt);
       setTexts(Object.fromEntries(r.events.map(e => [keyOf(e), {
         title: e.draft?.title ?? "", description: e.draft?.description ?? "", dirty: false,
@@ -66,6 +82,14 @@ export default function EventListings() {
   }
 
   const patchText = (k: string, p: Partial<ListingText>) => setTexts(t => ({ ...t, [k]: { ...t[k], ...p } }));
+  async function saveDrive() {
+    setBusy("drive"); setError("");
+    try {
+      await saveListingDriveFolder(month, driveInput.trim());
+      await load(true);
+    } catch (e: any) { setError(e.message); }
+    finally { setBusy(""); }
+  }
   const patchEvent = (k: string, p: Partial<ListingEvent>) =>
     setEvents(list => (list ? list.map(e => (keyOf(e) === k ? { ...e, ...p } : e)) : list));
   const say = (k: string, m: CardMessage | null) => setMessages(prev => ({ ...prev, [k]: m ? [m] : [] }));
@@ -113,7 +137,7 @@ export default function EventListings() {
   }
 
   /** Text first (AI if empty), then list on every platform still missing it. */
-  async function processOne(e: ListingEvent): Promise<boolean> {
+  async function processOne(e: ListingEvent, onlyPlatform?: "bookmyshow"): Promise<boolean> {
     const k = keyOf(e);
     if (!hasText(textsRef.current[k])) {
       say(k, { kind: "info", text: "Writing the text…" });
@@ -122,7 +146,7 @@ export default function EventListings() {
     setWork(k, "list");
     say(k, { kind: "info", text: "Listing on all platforms… (1–2 min)" });
     try {
-      const r = await listEventEverywhere(e.eventId, e.date);
+      const r = await listEventEverywhere(e.eventId, e.date, onlyPlatform);
       patchEvent(k, { record: r.record });
       const failed = PLATFORMS.filter(p => !isDone(r.record.platforms[p.key]));
       say(k, failed.length
@@ -184,11 +208,12 @@ export default function EventListings() {
     });
     if (!ok) return;
     setBusy("batch"); setError(""); setNotice("");
-    const r = await pool(chosen, processOne, "Publishing");
+    const r = await pool(chosen, e => processOne(e), "Publishing");
     setBatch(`Finished: ${r.ok} fully listed${r.bad ? `, ${r.bad} need attention (see the cards)` : ""}${r.stopped ? " · stopped early" : ""}. Sending WhatsApp summary…`);
     try {
       const s = await sendListingSummary(month);
       setNotice(s.sent ? "Summary sent on WhatsApp." :
+        s.reason === "awaiting_live" ? "Listing submissions saved. The completion summary waits until all events are confirmed live with links." :
         s.reason === "whatsapp_window_closed"
           ? "WhatsApp summary not delivered: send any message to the HOD WhatsApp number first, then press Send WhatsApp summary."
           : "The WhatsApp summary could not be sent; the results are on the cards.");
@@ -201,8 +226,20 @@ export default function EventListings() {
     setBusy("notify"); setError(""); setNotice("");
     try {
       const s = await sendListingSummary(month);
-      setNotice(s.sent ? "Summary sent on WhatsApp." : s.reason === "nothing_listed" ? "Nothing listed this month yet." : "WhatsApp summary could not be sent.");
+      setNotice(s.sent ? "Completion summary accepted by WhatsApp for all four recipients." :
+        s.reason === "awaiting_live" ? "Waiting: every event must be confirmed live with links on all five platforms." :
+        s.reason === "nothing_listed" ? "Nothing listed this month yet." : `Summary not fully sent: ${s.reason || "delivery failed"}.`);
     } catch (err: any) { setError(err.message); } finally { setBusy(""); }
+  }
+  async function checkStatus() {
+    setBusy("status"); setError("");
+    try { await checkListingStatus(month); await load(); setNotice("Status check finished. Pending BookMyShow events remain monitored."); }
+    catch (e: any) { setError(e.message); } finally { setBusy(""); }
+  }
+  async function saveTemplate() {
+    setBusy("template"); setError("");
+    try { await saveListingNotificationTemplate(templateName.trim(), templateLanguage.trim()); setNotice("Template saved. It must be approved by Meta with one body text parameter."); }
+    catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
 
   return (
@@ -211,7 +248,7 @@ export default function EventListings() {
         <h2 style={sectionTitle}>1 · Pick the month</h2>
         <p style={{ margin: "6px 0 12px", fontSize: 13, fontWeight: 600 }}>
           Lists on <b>HighApe · SortMyScene · BookMyShow · Eventbrite</b>. Free guestlist (Stag / Couple / Ladies, 100 each) with
-          <b> COVER CHARGES APPLICABLE AT VENUE</b> on every listing. Images come from the month's Drive folder (set on the Meta Ads tab).
+          <b> COVER CHARGES APPLICABLE AT VENUE</b> on every listing. Set the month's artwork folder below; Meta Ads shares this setting.
         </p>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
           <label>
@@ -221,14 +258,69 @@ export default function EventListings() {
           <button style={button(C.yellow)} onClick={() => load(false)} disabled={running}>{busy === "load" ? "Loading…" : "Show events"}</button>
           {events && <button style={button("#fff", "sm")} onClick={() => load(true)} disabled={running}>↻ Re-check Drive</button>}
           {events && <button style={button("#fff", "sm")} onClick={summaryOnly} disabled={running}>{busy === "notify" ? "Sending…" : "Send WhatsApp summary"}</button>}
+          {events && <button style={button("#fff", "sm")} onClick={checkStatus} disabled={running}>Check platform status</button>}
         </div>
-        {events && !driveFolder && <p style={{ color: C.amber, fontWeight: 800, fontSize: 13 }}>⚠ No Drive folder is set for this month (Meta Ads tab), so no images can be used.</p>}
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "flex-end" }}>
+          <label style={{ flex: 1, minWidth: 240 }}>
+            <span style={fieldLabel}>Drive artwork folder for {month}</span>
+            <input type="url" value={driveInput} onChange={e => setDriveInput(e.target.value)}
+              placeholder="https://drive.google.com/drive/folders/…" style={{ ...input, width: "100%" }} disabled={running} />
+          </label>
+          <button style={button(C.yellow)} disabled={running || !driveInput.trim()} onClick={saveDrive}>
+            {busy === "drive" ? "Saving…" : "Save folder & load"}
+          </button>
+        </div>
+        {events && !driveFolder && <p style={{ color: C.amber, fontWeight: 800, fontSize: 13 }}>Paste this month's Drive artwork folder above to load platform images.</p>}
         {events && driveFolder && <p style={{ fontSize: 13 }}>
           Artwork source: <a href={driveFolder} target="_blank" rel="noopener noreferrer">Open the configured Drive folder</a>.
           {scannedAt && <> Checked: {new Date(scannedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST.</>}
-          {" "}Show events rechecks Drive automatically. If the source is wrong, change this month's folder in Meta Ads.
+          {" "}Show events rechecks Drive automatically. Change the folder above if needed.
         </p>}
       </div>
+
+      <details style={card}>
+        <summary>BookMyShow login verification and retries</summary>
+        <p>If a listing says OTP required, enter the code sent by BookMyShow here. A login in a different browser does not verify the bot's session.</p>
+        <p>{authStatus}</p>
+        <input aria-label="BookMyShow verification code" type="password" inputMode="numeric" autoComplete="one-time-code" maxLength={8}
+          style={input} value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, ""))} />
+        <button style={button(C.yellow)} disabled={running || otp.length < 4} onClick={async () => {
+          setBusy("otp"); setError("");
+          try { await verifyBmsOtp(otp); setAuthStatus("Verified. Retry failed BookMyShow listings below."); }
+          catch (e: any) { setError(e.message); } finally { setOtp(""); setBusy(""); }
+        }}>Verify code</button>
+        <button style={button("#fff", "sm")} disabled={running} onClick={async () => {
+          try { const r = await getBmsAuthStatus(); setAuthStatus(r.verified ? "Bot login is verified." :
+            r.expired ? "Verification expired. Reset expired login, then retry one BookMyShow event." :
+            r.pending ? `Verification pending. WhatsApp alert: ${r.alertSent ? "accepted" : r.alertReason || "not sent"}.` :
+            "No pending verification. Retry BookMyShow to start login."); } catch (e: any) { setError(e.message); }
+        }}>Check login status</button>
+        <button style={button("#fff", "sm")} disabled={running} onClick={async () => {
+          setBusy("reset"); try { await resetBmsAuth(); setAuthStatus("Reset. Retry one BookMyShow listing to request a new login."); }
+          catch (e: any) { setError(e.message); } finally { setBusy(""); }
+        }}>Reset expired login</button>
+        <button style={button(C.green)} disabled={running || !events} onClick={async () => {
+          const failed = (events || []).filter(e => !e.past && ["failed", "needs_otp"].includes(e.record?.platforms.bookmyshow?.state || ""));
+          setBusy("bms"); try { for (const e of failed) {
+            await processOne(e, "bookmyshow");
+            if ((await getBmsAuthStatus()).pending) { setAuthStatus("Verification is required. Verify the code before continuing."); break; }
+          } } catch (e: any) { setError(e.message); } finally { setBusy(""); }
+        }}>Retry failed BookMyShow events only</button>
+        <p>For WhatsApp alerts outside the 24-hour window, save a separately approved OTP-action alert template with one body parameter (not the “listings live” template).</p>
+        <input style={input} aria-label="BookMyShow alert template" value={bmsTemplate} onChange={e => setBmsTemplate(e.target.value)} placeholder="Approved alert template name" />
+        <button style={button("#fff", "sm")} disabled={running || !bmsTemplate} onClick={async () => {
+          try { await saveListingNotificationTemplate(bmsTemplate, templateLanguage, "bms"); setAuthStatus("Alert template saved."); }
+          catch (e: any) { setError(e.message); }
+        }}>Save alert template</button>
+      </details>
+      <details style={card}>
+        <summary>Automatic completion WhatsApp setup</summary>
+        <p>Sent only when every event is confirmed live with links on all five platforms, to the four configured managers.
+          For delivery outside WhatsApp's 24-hour conversation window, enter an approved utility template with one body text parameter.</p>
+        <label>Approved template name <input style={input} value={templateName} onChange={e => setTemplateName(e.target.value)} /></label>
+        <label>Language <input style={input} value={templateLanguage} onChange={e => setTemplateLanguage(e.target.value)} /></label>
+        <button style={button(C.yellow)} disabled={running || !templateName.trim()} onClick={saveTemplate}>Save template</button>
+      </details>
 
       <div style={{ border: "2px solid #000", borderRadius: 10, background: C.cream, overflow: "hidden", marginBottom: 18, boxShadow: shadow(4) }}>
         <button type="button" aria-expanded={pricesOpen} onClick={() => setPricesOpen(o => !o)}
@@ -301,7 +393,8 @@ export default function EventListings() {
                 onText={p => patchText(k, p)}
                 onSave={async () => { setBusy("save"); if (await saveText(e)) say(k, { kind: "ok", text: "Text saved." }); setBusy(""); }}
                 onAi={() => writeAi(e)}
-                onList={async () => { setBusy("one"); await processOne(e); setBusy(""); }} />
+                onList={async () => { setBusy("one"); await processOne(e); setBusy(""); }}
+                onRetryBms={async () => { setBusy("one"); try { await processOne(e, "bookmyshow"); } finally { setBusy(""); } }} />
             );
           })}
           {pickable.length > 0 && view !== "done" && (

@@ -27,7 +27,8 @@ const fmtDate = (date: string) => {
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).toUpperCase();
 };
 
-export const fullyListed = (e: ListingEvent) => PLATFORMS.every(p => isDone(e.record?.platforms[p.key]));
+export const fullyListed = (e: ListingEvent) => PLATFORMS.every(p =>
+  isDone(e.record?.platforms[p.key]) && !["needs_attention", "rejected"].includes(e.record?.platforms[p.key]?.state || ""));
 
 function Platform({ label, r }: { label: string; r?: PlatformResult }) {
   const s = r ? STATE[r.state] || { label: r.state.toUpperCase(), bg: "#fff" } : { label: "NOT LISTED", bg: "#fff" };
@@ -98,7 +99,7 @@ function TextDropdown({ text, busy, aiBusy, onChange, onSave, onAi }: {
 }
 
 export default function ListingEventCard({
-  e, text, selected, busy, working, message, onSelect, onText, onSave, onAi, onList,
+  e, text, selected, busy, working, message, onSelect, onText, onSave, onAi, onList, onRetryBms,
 }: {
   e: ListingEvent;
   text: ListingText;
@@ -111,6 +112,7 @@ export default function ListingEventCard({
   onSave: () => void;
   onAi: () => void;
   onList: () => void;
+  onRetryBms: () => void;
 }) {
   const done = fullyListed(e);
   const pickable = !e.past && !done;
@@ -155,7 +157,9 @@ export default function ListingEventCard({
       </div>
 
       {pickable && (
-        <div style={{ marginTop: 14, display: "flex", justifyContent: "flex-end" }}>
+        <div style={{ marginTop: 14, display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end", minWidth: 0 }}>
+          {["failed", "needs_otp"].includes(e.record?.platforms.bookmyshow?.state || "") &&
+            <button type="button" style={{ ...button(C.yellow), flex: "1 1 220px", maxWidth: "100%", whiteSpace: "normal" }} disabled={busy} onClick={onRetryBms}>Retry BookMyShow only</button>}
           <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 220px", justifyContent: "center", maxWidth: 360 }} disabled={busy} onClick={onList}>
             {working === "list" ? "Listing… (1–2 min)" : working === "ai" ? "Writing text…" : "🚀 List this event"}
           </button>

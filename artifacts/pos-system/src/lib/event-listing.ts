@@ -45,7 +45,13 @@ const MESSAGES: Record<string, string> = {
   bms_price_too_low: "BookMyShow needs every price above ₹100 (or all 0 to skip BookMyShow).",
   too_many_events: "Too many events in this month.",
   drive_access_denied: "The bot can't open this month's Drive folder. Share it with the Firebase account.",
-  drive_file_not_found: "Drive folder not found. Check the link on the Meta Ads tab.",
+  drive_file_not_found: "Drive folder not found. Check the artwork link in Listings.",
+  invalid_folder_url: "Paste a valid Google Drive folder link.",
+  invalid_otp: "Enter the code sent by BookMyShow.",
+  bms_verification_failed: "BookMyShow could not verify this code. Check the code and expiry; use Reset expired login if needed.",
+  bms_reset_cooldown: "Wait before requesting another verification code. After five failed attempts, wait for the challenge to expire.",
+  monitor_setup_required: "Automatic checking needs Scheduler permission/setup. No new listing was started. Contact the owner to finish the setup.",
+  invalid_template: "Enter the approved Meta template name and language code.",
   drive_unavailable: "Drive could not be read. Try again.",
 };
 
@@ -75,7 +81,9 @@ async function post<T>(body: unknown): Promise<T> {
   return data as T;
 }
 
-export const getListingSettings = () => post<{ settings: ListingSettings }>({ action: "getSettings" });
+export const getListingSettings = () => post<{ settings: ListingSettings; notificationTemplate?: { templateName: string; language: string; bmsTemplateName?: string }; monitoring?: { active: boolean; error: string } }>({ action: "getSettings" });
+export const saveListingDriveFolder = (month: string, folderUrl: string) =>
+  post<{ folderUrl: string }>({ action: "saveDriveFolder", month, folderUrl });
 export const saveListingSettings = (settings: ListingSettings) =>
   post<{ settings: ListingSettings }>({ action: "saveSettings", settings });
 export const previewListings = (month: string, refreshDrive = false) =>
@@ -85,14 +93,20 @@ export const generateListingText = (eventId: string, date: string) =>
   post<{ draft: { title: string; description: string; by: string } }>({ action: "generate", eventId, date });
 export const saveListingText = (eventId: string, date: string, title: string, description: string) =>
   post<{ draft: { title: string; description: string; by: string } }>({ action: "saveDraft", eventId, date, title, description });
-export const listEventEverywhere = (eventId: string, date: string) =>
-  post<{ record: ListingRecord }>({ action: "list", eventId, date });
+export const listEventEverywhere = (eventId: string, date: string, onlyPlatform?: "bookmyshow") =>
+  post<{ record: ListingRecord }>({ action: "list", eventId, date, onlyPlatform });
 export const sendListingSummary = (month: string) =>
   post<{ sent: boolean; reason?: string; text?: string }>({ action: "notify", month });
+export const checkListingStatus = (month: string) => post({ action: "checkStatus", month });
+export const saveListingNotificationTemplate = (name: string, language: string, kind?: "bms") =>
+  post({ action: "saveNotificationTemplate", name, language, kind });
+export const getBmsAuthStatus = () => post<{ pending: boolean; expired?: boolean; verified: boolean; alertSent: boolean; alertReason: string }>({ action: "bmsAuthStatus" });
+export const verifyBmsOtp = (otp: string) => post({ action: "verifyBmsOtp", otp });
+export const resetBmsAuth = () => post({ action: "resetBmsAuth" });
 
 /**
  * A platform still needs listing unless it is done or already there.
  * "rejected" (BMS CHANGES) is on the platform already: the fix happens on
  * BookMyShow itself and the bot publishes it after, so it never needs re-listing.
  */
-export const isDone = (r?: PlatformResult) => !!r && ["listed", "live", "review", "existing", "rejected"].includes(r.state);
+export const isDone = (r?: PlatformResult) => !!r && ["listed", "live", "review", "existing", "rejected", "needs_attention"].includes(r.state);

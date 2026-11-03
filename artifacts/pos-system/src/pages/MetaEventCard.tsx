@@ -322,9 +322,9 @@ export default function MetaEventCard({
       {live ? (
         <div style={{ marginTop: 16, display: "grid", gap: 10 }}>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <span style={chip(C.pink)}>Post {rupees(live.budget)}</span>
+            <span style={chip(C.pink)}>Base allowance {rupees(live.budget)}</span>
             {live.reelAdsetId
-              ? <span style={chip(C.blue)}>Reel {rupees(live.reelBudget)} · {live.reelDays.length === 7 ? "every day" : live.reelDays.map(d => d.toUpperCase()).join("/")}</span>
+              ? <span style={chip(C.blue)}>Reel allowance {rupees(live.reelBudget)} · {live.reelDays.length === 7 ? "every day" : live.reelDays.map(d => d.toUpperCase()).join("/")}</span>
               : <span style={chip("#fff")}>No reel ad</span>}
             <span style={chip("#fff")}>{fmt(Date.parse(live.start))} → {fmt(Date.parse(live.end))}</span>
           </div>
@@ -342,11 +342,11 @@ export default function MetaEventCard({
           <AdText e={e} options={options} onCommit={onCommit} />
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
-            <Tile bg={C.pink} title="Post budget ₹">
+            <Tile bg={C.pink} title="Base campaign budget ₹">
               <input type="number" min={100} step={100} style={{ ...input, width: "100%" }} value={options.postBudget}
                 onChange={setNum("postBudget")} onBlur={() => onCommit(options)} />
             </Tile>
-            <Tile bg={C.blue} title="Reel budget ₹"
+            <Tile bg={C.blue} title="Extra campaign allowance for reel ₹"
               hint={<>
                 {hasReel
                   ? (options.reelAllDays ? "Runs every day" : "Runs Fri/Sat/Sun only")

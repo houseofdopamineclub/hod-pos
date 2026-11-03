@@ -142,7 +142,8 @@ export default function MetaAdsPlanner() {
           ⚙️ Default budgets &amp; timing <span style={{ fontSize: 13, fontWeight: 700, color: "#555" }}>— prefills new cards · tap to open</span>
         </summary>
         <div style={{ padding: "0 18px 18px" }}>
-          <span style={fieldLabel}>Post budget by day (₹ lifetime)</span>
+          <p>New campaigns share one lifetime budget across post and reel ad sets. The base and reel allowance below are added together; Meta chooses the actual split. Existing campaigns are unchanged.</p>
+          <span style={fieldLabel}>Base campaign budget by day (₹ lifetime)</span>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(88px, 1fr))", gap: 10 }}>
             {DAYS.map(d => (
               <label key={d} style={{ background: ["fri", "sat", "sun"].includes(d) ? C.pink : "#fff", border: "2px solid #000", borderRadius: 8, padding: 8, boxShadow: shadow(2) }}>
@@ -153,7 +154,7 @@ export default function MetaAdsPlanner() {
             ))}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginTop: 16 }}>
-            <label><span style={fieldLabel}>Reel budget (₹ lifetime)</span>
+            <label><span style={fieldLabel}>Extra campaign allowance with reel (₹ lifetime)</span>
               <input type="number" min={0} style={{ ...input, width: "100%", background: C.sky }} value={settings.reelBudget}
                 onChange={e => patch({ reelBudget: Math.trunc(Number(e.target.value)) })} /></label>
             <label><span style={fieldLabel}>Start ads (days before)</span>
