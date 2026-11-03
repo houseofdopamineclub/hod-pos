@@ -24,7 +24,7 @@ export default function MetaPostUpload({ options, onCommit }: {
     <button type="button" disabled={busy} onClick={() => picker.current?.click()}>
       {busy ? "Uploading…" : "Upload square post"}
     </button>
-    <div style={{ fontSize: 11 }}>Single JPG/PNG, up to 5 MB. Original quality; no carousel required.</div>
+    <div style={{ fontSize: 11 }}>Single JPG/PNG, up to 30 MB. Original quality; no carousel required.</div>
     {error && <p role="alert" style={{ color: "#b91c1c" }}>{error}</p>}
   </div>;
 }

@@ -65,7 +65,7 @@ export function ReelUploads({ options, onCommit, driveSelected = false }: { opti
 
   return (
     <div style={{ display: "grid", gap: 6 }}>
-      <input ref={fileRef} type="file" accept="video/mp4,.mp4" multiple hidden onChange={ev => pick(ev.target.files)} data-testid="input-reel-files" />
+      <input ref={fileRef} type="file" accept="video/mp4,video/quicktime,.mp4,.mov" multiple hidden onChange={ev => pick(ev.target.files)} data-testid="input-reel-files" />
       {list.map((r, i) => (
         <div key={r.storagePath} style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", opacity: r.enabled ? 1 : 0.55 }}>
           <label style={{ display: "flex", gap: 6, alignItems: "center", cursor: "pointer", flex: "1 1 160px", minWidth: 0 }}>
@@ -80,7 +80,7 @@ export function ReelUploads({ options, onCommit, driveSelected = false }: { opti
         onClick={() => fileRef.current?.click()} data-testid="button-upload-reels">
         {status || (room <= 0 ? `Reel limit reached (${REEL_UPLOADS_MAX})` : "Upload reels — original quality")}
       </button>
-      <div style={{ fontSize: 11 }}>Up to 6 reels per event including Drive. MP4, up to 4 GB each. No compression by POS; Meta validates duration and placement eligibility.</div>
+      <div style={{ fontSize: 11 }}>Up to 6 reels per event including Drive. MP4 or MOV, up to 4 GB each. Original quality; Meta validates codecs and placement eligibility. Some MOV files may not preview in this browser.</div>
       {errors.map((m, i) => <div key={i} role="alert" style={{ fontSize: 12, fontWeight: 800, color: C.red }}>{m}</div>)}
       {preview && <Preview kind="video" src={preview} onClose={() => setPreview(null)} />}
     </div>
@@ -140,7 +140,7 @@ export function CarouselCards({ options, onCommit }: { options: EventOptions; on
       )}
       <button type="button" style={{ ...button(C.yellow, "sm"), justifyContent: "center" }} disabled={!!status || room <= 0}
         onClick={() => fileRef.current?.click()} data-testid="button-upload-carousel">
-        {status || (room <= 0 ? "Card limit reached (10)" : "Add cards (JPG/PNG, 5 MB each)")}
+        {status || (room <= 0 ? "Card limit reached (10)" : "Add cards (JPG/PNG, 30 MB each)")}
       </button>
       <div style={{ fontSize: 11, fontWeight: 700 }}>{cards.length}/10 cards · needs at least 2</div>
       {errors.map((m, i) => <div key={i} role="alert" style={{ fontSize: 12, fontWeight: 800, color: C.red }}>{m}</div>)}

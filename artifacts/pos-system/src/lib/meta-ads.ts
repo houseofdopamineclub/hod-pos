@@ -92,7 +92,7 @@ export type EventOptions = {
 };
 
 export type CarouselImage = { storagePath: string; name: string; url: string };
-export const CAROUSEL_MAX_BYTES = 5 * 1024 * 1024;
+export const CAROUSEL_MAX_BYTES = 30 * 1024 * 1024;
 
 // Fixed, reviewed text only; backend responses never reach the screen verbatim.
 const MESSAGES: Record<string, string> = {
@@ -111,9 +111,9 @@ const MESSAGES: Record<string, string> = {
   invalid_reel_upload: "The uploaded reel isn't valid. Upload it again.",
   window_over: "The ad window is too short or already over. Change the start/stop time.",
   invalid_carousel: "The carousel needs 2 to 10 JPG/PNG cards.",
-  invalid_carousel_image: "That image couldn't be used. Upload a JPG or PNG under 5 MB.",
+  invalid_carousel_image: "That image couldn't be used. Upload a JPG or PNG up to 30 MB.",
   carousel_file_type: "Carousel cards must be JPG or PNG.",
-  carousel_file_size: "Each carousel card must be 5 MB or smaller.",
+  carousel_file_size: "Each image must be 30 MB or smaller.",
   invalid_destination: "The website link must be an https://hodclub.in page.",
   no_active_creatives: "Turn on at least one creative (post, reels or carousel).",
   invalid_monthly_cap: "Enter a monthly limit of at least ₹1.",
@@ -222,36 +222,38 @@ export const deleteMetaTest = (eventId: string, date: string) =>
 export const adsManagerLink = (campaignId: string) =>
   `https://adsmanager.facebook.com/adsmanager/manage/ads?act=1177445106690305&selected_campaign_ids=${encodeURIComponent(campaignId)}`;
 
-/** Upload one carousel card (JPG/PNG, max 5 MB) through the planner endpoint. */
+/** Original image bytes go directly to Storage, not through the JSON API. */
 export async function uploadCarouselImage(file: File): Promise<CarouselImage> {
   const type = (file.type || "").toLowerCase();
   if (type !== "image/jpeg" && type !== "image/png") throw new MetaAdsError("carousel_file_type", MESSAGES.carousel_file_type);
   if (file.size <= 0 || file.size > CAROUSEL_MAX_BYTES) throw new MetaAdsError("carousel_file_size", MESSAGES.carousel_file_size);
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  const r = await post<{ image: CarouselImage }>({ action: "uploadCarouselImage", filename: file.name, mimeType: type, base64: btoa(bin) });
+  const r = await post<{ uploadUrl: string; image: CarouselImage }>({ action: "startImageUpload", filename: file.name, mimeType: type, size: file.size });
+  await putOriginal(file, r.uploadUrl, type);
   return r.image;
 }
 
 /** Meta-specific direct upload: original bytes, no customer-site size/duration cap. */
 export async function uploadMetaReel(file: File, onProgress: (percent: number) => void) {
-  if (!/\.mp4$/i.test(file.name) || !file.size || file.size > 4 * 1024 * 1024 * 1024)
-    throw new Error("Choose an MP4 video up to 4 GB.");
+  if (!/\.(mp4|mov)$/i.test(file.name) || !file.size || file.size > 4 * 1024 * 1024 * 1024)
+    throw new Error("Choose an MP4 or MOV video up to 4 GB.");
+  const mimeType = /\.mov$/i.test(file.name) ? "video/quicktime" : "video/mp4";
   const session = await post<{ uploadUrl: string; reel: { storagePath: string; name: string; url: string } }>({
-    action: "startReelUpload", filename: file.name, mimeType: "video/mp4", size: file.size,
+    action: "startReelUpload", filename: file.name, mimeType, size: file.size,
   });
+  await putOriginal(file, session.uploadUrl, mimeType, onProgress);
+  return session.reel;
+}
+async function putOriginal(file: File, uploadUrl: string, mimeType: string, onProgress: (percent: number) => void = () => {}) {
   await new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", session.uploadUrl);
-    xhr.setRequestHeader("Content-Type", "video/mp4");
+    xhr.open("PUT", uploadUrl);
+    xhr.setRequestHeader("Content-Type", mimeType);
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
     xhr.onload = () => xhr.status === 200 || xhr.status === 201 ? resolve() :
-      reject(new Error(`Video upload did not finish (${xhr.status}). Please retry.`));
-    xhr.onerror = () => reject(new Error("Video upload interrupted. Check your connection and retry."));
+      reject(new Error(`Upload did not finish (${xhr.status}). Please retry.`));
+    xhr.onerror = () => reject(new Error("Upload interrupted. Check your connection and retry."));
     xhr.send(file);
   });
-  return session.reel;
 }
 
 /** What a live record spends in total, for old and new records alike. */
