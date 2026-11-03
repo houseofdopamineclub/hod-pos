@@ -316,8 +316,17 @@ export default function MetaEventCard({
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12 }}>
             <Tile bg={C.yellow} title="Start ads (days before)">
+              <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                {(["days", "now"] as const).map(mode => <button key={mode} type="button"
+                  style={button((options.startMode || "days") === mode ? C.pink : "#fff", "sm")}
+                  aria-pressed={(options.startMode || "days") === mode}
+                  onClick={() => onCommit({ ...options, startMode: mode })}>
+                  {mode === "now" ? "Schedule now" : "Days before"}
+                </button>)}
+              </div>
+              {options.startMode === "now" ? <div style={{ fontSize: 12 }}>Start after you publish and Meta approves. Stop time stays unchanged.</div> :
               <input type="number" min={0} max={21} style={{ ...input, width: "100%" }} value={options.startDaysBefore}
-                onChange={setNum("startDaysBefore")} onBlur={() => onCommit(options)} />
+                onChange={setNum("startDaysBefore")} onBlur={() => onCommit(options)} />}
             </Tile>
             <Tile bg="#fff" title="Stop ads at (event night)">
               <input type="time" style={{ ...input, width: "100%" }} value={options.endTime}

@@ -26,6 +26,10 @@ function Preview({ kind, src, onClose }: { kind: "video" | "image"; src: string;
 }
 
 export function ReelUploads({ options, onCommit, driveSelected = false }: { options: EventOptions; onCommit: (o: EventOptions) => void; driveSelected?: boolean }) {
+  const controller = useRef<AbortController | null>(null);
+  const latestOptions = useRef(options);
+  latestOptions.current = options;
+  const [notice, setNotice] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState("");
   const [errors, setErrors] = useState<string[]>([]);
@@ -34,22 +38,31 @@ export function ReelUploads({ options, onCommit, driveSelected = false }: { opti
   const room = Math.max(0, REEL_UPLOADS_MAX - list.length - (driveSelected ? 1 : 0));
 
   async function pick(files: FileList | null) {
-    if (!files?.length) return;
+    if (!files?.length || controller.current) return;
+    const batch = new AbortController();
+    controller.current = batch;
+    setNotice(""); setErrors([]);
+    setStatus("Starting upload…");
     const chosen = Array.from(files);
     const errs: string[] = [];
     if (chosen.length > room) errs.push(`Only ${room} more reel${room === 1 ? "" : "s"} allowed (max ${REEL_UPLOADS_MAX}). Extra files skipped.`);
-    let next = options;
     for (const [i, file] of chosen.slice(0, Math.max(0, room)).entries()) {
+      if (batch.signal.aborted) break;
       try {
-        const reel = await uploadEventReel(file, n => setStatus(`Uploading ${i + 1} of ${Math.min(chosen.length, room)}: ${Math.round(n)}%`));
-        next = syncLegacy({ ...next, enableReels: true,
-          reelUploads: [...next.reelUploads, { storagePath: reel.storagePath, name: reel.name || file.name, url: reel.url, enabled: true }] });
+        setStatus(`Starting reel ${i + 1}…`);
+        const reel = await uploadEventReel(file, n => setStatus(`Uploading ${i + 1} of ${Math.min(chosen.length, room)}: ${Math.round(n)}%`), batch.signal);
+        const next = syncLegacy({ ...latestOptions.current, enableReels: true,
+          reelUploads: [...latestOptions.current.reelUploads, { storagePath: reel.storagePath, name: reel.name || file.name, url: reel.url, enabled: true }] });
+        latestOptions.current = next;
         onCommit(next);
       } catch (err: any) {
+        if (batch.signal.aborted) break;
         const code = String(err?.message || "");
         errs.push(`${file.name}: ${code || "Upload failed. Check your connection and retry."}`);
       }
     }
+    if (batch.signal.aborted) setNotice("Upload cancelled. Completed reels kept; remaining files not uploaded.");
+    controller.current = null;
     setErrors(errs); setStatus("");
     if (fileRef.current) fileRef.current.value = "";
   }
@@ -80,6 +93,11 @@ export function ReelUploads({ options, onCommit, driveSelected = false }: { opti
         onClick={() => fileRef.current?.click()} data-testid="button-upload-reels">
         {status || (room <= 0 ? `Reel limit reached (${REEL_UPLOADS_MAX})` : "Upload reels — original quality")}
       </button>
+      {!!status && <button type="button" style={sm} onClick={() => {
+        controller.current?.abort();
+        setStatus("Cancelling upload…");
+      }}>Cancel upload</button>}
+      {notice && <div role="status" style={{ fontSize: 12 }}>{notice}</div>}
       <div style={{ fontSize: 11 }}>Up to 6 reels per event including Drive. MP4 or MOV, up to 4 GB each. Original quality; Meta validates codecs and placement eligibility. Some MOV files may not preview in this browser.</div>
       {errors.map((m, i) => <div key={i} role="alert" style={{ fontSize: 12, fontWeight: 800, color: C.red }}>{m}</div>)}
       {preview && <Preview kind="video" src={preview} onClose={() => setPreview(null)} />}

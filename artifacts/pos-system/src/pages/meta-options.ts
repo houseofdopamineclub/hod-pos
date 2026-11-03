@@ -24,6 +24,7 @@ export function defaultOptions(e: PlannedEvent): EventOptions {
     postBudget,
     reelBudget,
     startDaysBefore: d?.startDaysBefore ?? e.startDaysBefore,
+    startMode: d?.startMode ?? "days",
     endTime: d?.endTime ?? e.endTime,
     reelAllDays: d?.reelAllDays ?? false,
     copy: d?.copy ?? e.copy,
@@ -52,7 +53,7 @@ export function syncLegacy(o: EventOptions): EventOptions {
 export function adWindow(date: string, o: EventOptions) {
   const [y, m, d] = date.split("-").map(Number);
   const [h, min] = (o.endTime || "22:00").split(":").map(Number);
-  const start = Math.max(Date.UTC(y, m - 1, d - o.startDaysBefore) - IST, Date.now());
+  const start = o.startMode === "now" ? Date.now() : Math.max(Date.UTC(y, m - 1, d - o.startDaysBefore) - IST, Date.now());
   const end = Date.UTC(y, m - 1, d + (h < 12 ? 1 : 0), h, min) - IST;
   return { start, end };
 }

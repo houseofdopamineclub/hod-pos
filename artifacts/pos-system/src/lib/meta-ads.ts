@@ -67,6 +67,7 @@ export type MonthPlan = {
 
 /** What the owner chooses on each event card before publishing. */
 export type EventOptions = {
+  startMode?: "days" | "now";
   postBudget: number;
   reelBudget: number;
   startDaysBefore: number;
@@ -233,19 +234,25 @@ export async function uploadCarouselImage(file: File): Promise<CarouselImage> {
 }
 
 /** Meta-specific direct upload: original bytes, no customer-site size/duration cap. */
-export async function uploadMetaReel(file: File, onProgress: (percent: number) => void) {
+export async function uploadMetaReel(file: File, onProgress: (percent: number) => void, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (!/\.(mp4|mov)$/i.test(file.name) || !file.size || file.size > 4 * 1024 * 1024 * 1024)
     throw new Error("Choose an MP4 or MOV video up to 4 GB.");
   const mimeType = /\.mov$/i.test(file.name) ? "video/quicktime" : "video/mp4";
   const session = await post<{ uploadUrl: string; reel: { storagePath: string; name: string; url: string } }>({
     action: "startReelUpload", filename: file.name, mimeType, size: file.size,
   });
-  await putOriginal(file, session.uploadUrl, mimeType, onProgress);
+  await putOriginal(file, session.uploadUrl, mimeType, onProgress, signal);
   return session.reel;
 }
-async function putOriginal(file: File, uploadUrl: string, mimeType: string, onProgress: (percent: number) => void = () => {}) {
+async function putOriginal(file: File, uploadUrl: string, mimeType: string, onProgress: (percent: number) => void = () => {}, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   await new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    xhr.onloadend = () => signal?.removeEventListener("abort", abort);
+    xhr.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
     xhr.open("PUT", uploadUrl);
     xhr.setRequestHeader("Content-Type", mimeType);
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
