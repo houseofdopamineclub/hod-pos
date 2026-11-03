@@ -204,6 +204,7 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
   const [publishing, setPublishing] = useState<Record<string, boolean>>({});
   const [messages, setMessages] = useState<Record<string, Msg>>({});
   const [batch, setBatch] = useState("");
+  const [view, setView] = useState<"all" | "ready" | "live">("all");
   const stopRef = useRef(false);
 
   useEffect(() => {
@@ -220,7 +221,10 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
 
   const byKey = useMemo(() => new Map(plan.events.map(e => [keyOf(e), e])), [plan]);
   const pickable = plan.events.filter(e => canPublish(e, options[keyOf(e)]) && !live[keyOf(e)]);
-  const chosen = pickable.filter(e => selected[keyOf(e)]);
+  const ready = pickable.filter(e => optionProblems(e, options[keyOf(e)]).length === 0);
+  const visible = view === "live" ? plan.events.filter(e => !!live[keyOf(e)]) : view === "ready" ? ready : plan.events;
+  const visiblePickable = pickable.filter(e => visible.includes(e));
+  const chosen = visiblePickable.filter(e => selected[keyOf(e)]);
   const total = chosen.reduce((sum, e) => sum + cardTotal(e, options[keyOf(e)]), 0);
   const liveTotal = Object.values(live).reduce((sum, r) => sum + liveTotalOf(r), 0);
   const blocked = chosen.filter(e => optionProblems(e, options[keyOf(e)]).length > 0);
@@ -292,27 +296,28 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
     setBatch(`Finished: ${done} published${failed ? `, ${failed} failed — see the red messages below` : ""}.`);
   }
 
-  const allOn = pickable.length > 0 && pickable.every(e => selected[keyOf(e)]);
+  const filtersDisabled = Object.values(publishing).some(Boolean);
   return (
     <>
       <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>2 · Check each event, then publish</h3>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
-        <Stat bg={C.yellow} label="Events this month" value={String(plan.events.length)} />
-        <Stat bg={C.blue} label="Ready to publish" value={String(pickable.length)} />
-        <Stat bg={C.mint} label="Already live" value={`${Object.keys(live).length} · ${rupees(liveTotal)}`} />
+        <Stat disabled={filtersDisabled} bg={C.yellow} label="Events this month" value={String(plan.events.length)} active={view === "all"} onClick={() => setView("all")} />
+        <Stat disabled={filtersDisabled} bg={C.blue} label="Ready to publish" value={String(ready.length)} active={view === "ready"} onClick={() => setView("ready")} />
+        <Stat disabled={filtersDisabled} bg={C.mint} label="Already live" value={`${Object.keys(live).length} · ${rupees(liveTotal)}`} active={view === "live"} onClick={() => setView("live")} />
       </div>
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", marginBottom: 18 }}>
-        {pickable.length > 0 && (
+        {visiblePickable.length > 0 && (
           <label style={{ ...button("#fff"), cursor: "pointer" }}>
-            <input type="checkbox" checked={allOn} style={{ width: 18, height: 18, accentColor: "#000" }}
-              onChange={ev => setSelected(prev => ({ ...prev, ...Object.fromEntries(pickable.map(e => [keyOf(e), ev.target.checked])) }))} />
+            <input type="checkbox" checked={visiblePickable.every(e => selected[keyOf(e)])} style={{ width: 18, height: 18, accentColor: "#000" }}
+              onChange={ev => setSelected(prev => ({ ...prev, ...Object.fromEntries(visiblePickable.map(e => [keyOf(e), ev.target.checked])) }))} />
             Select all
           </label>
         )}
         {plan.driveWarnings.map((w, i) => <div key={i} style={{ flexBasis: "100%", color: C.amber, fontWeight: 700 }}>⚠ {w.message}</div>)}
       </div>
       {plan.events.length === 0 && <div style={card}>No events found for this month.</div>}
-      {plan.events.map(e => {
+        {visible.length === 0 && <div role="status" style={box("#fff")}>{view === "live" ? "No live Meta campaigns for these events." : view === "ready" ? "No events are ready to publish. Open Events this month to finish their setup." : "No upcoming events."}</div>}
+        {visible.map(e => {
         const key = keyOf(e);
         return (
           <MetaEventCard key={key} e={e} options={options[key]} selected={!!selected[key]} live={live[key] ?? null}
@@ -325,7 +330,7 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
             onTestGone={() => setTests(prev => { const next = { ...prev }; delete next[key]; return next; })} />
         );
       })}
-      {pickable.length > 0 && (
+      {visiblePickable.length > 0 && (
         <div style={{ ...box(C.yellow, 6), position: "sticky", bottom: 10, zIndex: 5 }}>
           <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
             <div>
@@ -353,11 +358,12 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
   );
 }
 
-function Stat({ bg, label, value }: { bg: string; label: string; value: string }) {
+function Stat({ bg, label, value, active, onClick, disabled }: { bg: string; label: string; value: string; active: boolean; onClick: () => void; disabled?: boolean }) {
   return (
-    <div style={{ background: bg, border: "2px solid #000", borderRadius: 10, padding: "12px 14px", boxShadow: shadow(4) }}>
+    <button type="button" disabled={disabled} aria-pressed={active} onClick={onClick} style={{ cursor: disabled ? "wait" : "pointer", textAlign: "left", color: "#000", background: bg, border: `${active ? 3 : 2}px solid #000`, borderRadius: 10, padding: "12px 14px", boxShadow: shadow(4) }}>
+      {active && <span style={{ float: "right", fontSize: 10, fontWeight: 900 }}>SHOWING</span>}
       <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase" }}>{label}</div>
       <div style={{ fontSize: 26, fontWeight: 900, lineHeight: 1.15 }}>{value}</div>
-    </div>
+    </button>
   );
 }

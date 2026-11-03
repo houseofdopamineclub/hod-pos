@@ -9,7 +9,7 @@ import {
 } from "@/lib/event-listing";
 import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
-import ListingEventCard, { fullyListed, type CardMessage, type ListingText } from "./ListingEventCard";
+import ListingEventCard, { fullyListed, awaitingApproval, type CardMessage, type ListingText } from "./ListingEventCard";
 
 // Boss-only listing bot, laid out like the Meta Ads tab: pick a month, tick
 // events (or Select all), then "Publish selected". For each ticked event the
@@ -35,7 +35,7 @@ export default function EventListings() {
   const [texts, setTexts] = useState<Record<string, ListingText>>({});
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   // Which tile is pressed: the work still to do is the default view.
-  const [view, setView] = useState<"all" | "todo" | "done" | "past">("todo");
+  const [view, setView] = useState<"all" | "todo" | "done" | "past" | "attention">("all");
   const [working, setWorking] = useState<Record<string, "ai" | "list" | "bms">>({});
   const [messages, setMessages] = useState<Record<string, CardMessage[]>>({});
   const [busy, setBusy] = useState("");
@@ -152,7 +152,7 @@ export default function EventListings() {
       const scope = onlyPlatform ? "BookMyShow" : "Submission";
       say(k, failed.length
         ? { kind: "warn", text: `${failed.map(p => p.label).join(", ")} not done — see below. Press List this event again to retry only those.` }
-        : { kind: "ok", text: fullyListed({ ...e, record: r.record }) ? "Confirmed live on all platforms." : `${scope} complete. Some platforms are awaiting live confirmation. Use Check status.` });
+        : { kind: "ok", text: fullyListed({ ...e, record: r.record }) ? "Complete on all platforms under your listing rules." : `${scope} complete. Some platforms still need approval or attention. Use Check status.` });
       setSelected(prev => ({ ...prev, [k]: failed.length > 0 }));
       return failed.length === 0;
     } catch (err: any) { say(k, { kind: "error", text: err.message }); return false; } finally { setWork(k, ""); }
@@ -160,15 +160,14 @@ export default function EventListings() {
 
   // Past nights are done; only today and later are shown.
   const list = (events || []).filter(e => !e.past);
-  const pickable = list.filter(e => PLATFORMS.some(p => !isDone(e.record?.platforms[p.key])));
+  const listedAll = list.filter(fullyListed).length;
+  const waiting = list.filter(awaitingApproval).length;
+  const attention = list.length - listedAll - waiting;
+  const shown = view === "past" ? (events || []).filter(e => e.past) : list.filter(e => view === "all"
+    || (view === "todo" ? awaitingApproval(e) : view === "attention" ? !fullyListed(e) && !awaitingApproval(e) : fullyListed(e)));
+  const pickable = shown.filter(e => !e.past && PLATFORMS.some(p => !isDone(e.record?.platforms[p.key])));
   const chosen = pickable.filter(e => selected[keyOf(e)]);
   const noText = chosen.filter(e => !hasText(texts[keyOf(e)]));
-  const listedAll = list.filter(fullyListed).length;
-  // A card that is being listed (or just reported back) stays in view until
-  // the owner switches tile, so the result message is never hidden.
-  const shown = view === "past" ? (events || []).filter(e => e.past) : list.filter(e => view === "all"
-    || (view === "todo" ? !fullyListed(e) : fullyListed(e))
-    || !!working[keyOf(e)] || (messages[keyOf(e)] || []).length > 0);
   const allOn = pickable.length > 0 && pickable.every(e => selected[keyOf(e)]);
   const anyWorking = Object.keys(working).length > 0;
   const running = busy !== "" || anyWorking;
@@ -214,7 +213,7 @@ export default function EventListings() {
     try {
       const s = await sendListingSummary(month);
       setNotice(s.sent ? "Summary sent on WhatsApp." :
-        s.reason === "awaiting_live" ? "Listing submissions saved. The completion summary waits until all events are confirmed live with links." :
+        s.reason === "awaiting_live" ? "Summary waiting: all events need links, HighApe submitted, and the other four platforms live." :
         s.reason === "whatsapp_window_closed"
           ? "WhatsApp summary not delivered: send any message to the HOD WhatsApp number first, then press Send WhatsApp summary."
           : "The WhatsApp summary could not be sent; the results are on the cards.");
@@ -236,7 +235,7 @@ export default function EventListings() {
     setBusy("status"); setError("");
     try {
       const r = await checkListingStatus(month, event?.eventId, event?.date); await load(); setMessages({});
-      setNotice(`Status check only — no publish requests sent. BookMyShow: ${r.bms.live || 0} confirmed live, ${r.bms.pending || 0} not confirmed live, ${r.bms.needsAttention || 0} need attention. HighApe: ${r.highape?.error || `${r.highape?.live || 0} confirmed live from ${r.highape?.checked || 0} checked`}.`);
+      setNotice(`Status check only — no publish requests sent. BookMyShow: ${r.bms.live || 0} confirmed live, ${r.bms.pending || 0} not confirmed live, ${r.bms.needsAttention || 0} need attention. HighApe: ${r.highape?.error || `${r.highape?.checked || 0} checked; successful submissions count LIVE in POS, irrespective of public review`}.`);
       setStatusDetails([...(r.bms.details || []).map(d => ({ ...d, platform: "BookMyShow" })), ...(r.highape?.details || []).map(d => ({ ...d, platform: "HighApe" }))]);
     }
     catch (e: any) { setError(e.message); } finally { setBusy(""); }
@@ -311,7 +310,7 @@ export default function EventListings() {
           } } catch (e: any) { setError(e.message); } finally { setBusy(""); }
         }}>Retry BookMyShow event listing</button>
         {authStatus && <span style={{ marginLeft: 10, fontSize: 13 }}>{authStatus}</span>}
-        <p style={{ margin: "8px 0 0", fontSize: 12 }}>Manager WhatsApp summary: automatic once all platform links are confirmed live.</p>
+        <p style={{ margin: "8px 0 0", fontSize: 12 }}>Manager WhatsApp summary: automatic when every event has all links, HighApe is submitted, and the other four platforms are live.</p>
       </div>
 
       <div style={{ border: "2px solid #000", borderRadius: 10, background: C.cream, overflow: "hidden", marginBottom: 18, boxShadow: shadow(4) }}>
@@ -367,10 +366,12 @@ export default function EventListings() {
       {events && (
         <>
           <h3 style={{ ...sectionTitle, margin: "28px 0 14px" }}>2 · Tick events, then publish</h3>
+          <p style={{ fontSize: 12 }}>HighApe counts LIVE on successful submission, even during provider review. Other platforms must be live.</p>
+          {attention > 0 && <button type="button" style={button("#fff", "sm")} aria-pressed={view === "attention"} onClick={() => setView("attention")}>Not listed / needs attention ({attention})</button>}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
             <Stat bg={C.yellow} label="Upcoming events" value={String(list.length)} active={view === "all"} onClick={() => setView("all")} />
-            <Stat bg={C.pink} label="Awaiting all-platform confirmation" value={String(list.length - listedAll)} active={view === "todo"} onClick={() => setView("todo")} />
-            <Stat bg={C.mint} label="Confirmed live on all 5" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
+            <Stat bg={C.pink} label="Awaiting approval" value={String(waiting)} active={view === "todo"} onClick={() => setView("todo")} />
+            <Stat bg={C.mint} label="Live on all 5" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
             <Stat bg={C.blue} label="Past events" value={String((events || []).filter(e => e.past).length)} active={view === "past"} onClick={() => setView("past")} />
           </div>
           {pickable.length > 0 && view !== "done" && view !== "past" && (
@@ -385,8 +386,9 @@ export default function EventListings() {
           {shown.length === 0 && (
             <div style={card}><b>{list.length === 0 ? "No upcoming events in this month."
               : view === "past" ? "No past events in this month."
-              : view === "todo" ? "Every upcoming event is confirmed live everywhere."
-              : view === "done" ? "POS has not confirmed all five platforms for any event yet. This does not mean none are live. Refresh platform statuses to reconcile saved records." : ""}</b></div>
+              : view === "todo" ? "No events are awaiting approval. Check Not listed / needs attention for other unfinished events."
+              : view === "done" ? "No events meet the all-platform completion rule yet: HighApe submitted and the other four live."
+              : view === "attention" ? "No events need attention." : ""}</b></div>
           )}
           {shown.map(e => {
             const k = keyOf(e);

@@ -32,19 +32,31 @@ const fmtDate = (date: string) => {
 };
 
 /** Verified live: state live, or "existing" with provider status live/published/active/public and an https URL. */
-export const isLive = (r?: PlatformResult) => {
+export const isLive = (r?: PlatformResult, platform?: string) => {
   if (!r) return false;
+  // Owner's operational rule: successful HighApe submission counts as complete.
+  // Keep provider state unchanged; this is not public-approval verification.
+  if (platform?.toLowerCase() === "highape" && ["listed", "existing"].includes(r.state)
+      && /^https:\/\//.test(r.url || "")) return true;
   if (r.state === "live") return true;
   if (r.state !== "existing") return false;
   const st = String((r as any).status ?? (r as any).providerStatus ?? "").toLowerCase();
   return ["live", "publish", "published", "active", "public"].includes(st) && /^https:\/\//.test(r.url || "");
 };
 
-export const fullyListed = (e: ListingEvent) => PLATFORMS.every(p => isLive(e.record?.platforms[p.key]));
+export const fullyListed = (e: ListingEvent) => PLATFORMS.every(p => isLive(e.record?.platforms[p.key], p.key));
+export const awaitingApproval = (e: ListingEvent) => !fullyListed(e) && PLATFORMS.every(p => {
+  const r = e.record?.platforms[p.key];
+  if (isLive(r, p.key)) return true;
+  const status = String(r?.status || "").toLowerCase().replace(/[^a-z]/g, "");
+  return !!r && !r.error && ["review", "listed"].includes(r.state)
+    && !["approved", "readytopublish", "ready", "inactive", "private", "draft"].includes(status)
+    && !/publish request accepted/i.test(r.note || "");
+});
 
 function Platform({ label, r }: { label: string; r?: PlatformResult }) {
   const [open, setOpen] = useState(false);
-  const live = isLive(r);
+  const live = isLive(r, label);
   const s = r ? { ...(STATE[r.state] || { label: r.state, tone: "plain" as const }) } : { label: "Not listed", tone: "plain" as const };
   const showErr = !!r?.error && !live;
   const raw = String(r?.status || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -64,6 +76,7 @@ function Platform({ label, r }: { label: string; r?: PlatformResult }) {
           style={{ fontSize: 11, fontWeight: 700, background: "transparent", border: "1px solid #bbb", borderRadius: 6, padding: "1px 6px", cursor: "pointer" }}>
           {open ? "Hide" : "Details"}</button>}
       </div>
+      {label === "HighApe" && live && r?.state !== "live" && <small>Counted LIVE on successful listing. HighApe status: {r?.status || "submitted"}; public approval not verified.</small>}
       {!live && r?.note && <div style={{ fontSize: 12, marginTop: 4 }}>{r.note}</div>}
       {live && !r?.url && <small>Live confirmed; public link not returned yet.</small>}
       {r?.checkedAt && <small style={{ display: "block", color: "#666" }}>Checked {new Date(r.checkedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST</small>}
