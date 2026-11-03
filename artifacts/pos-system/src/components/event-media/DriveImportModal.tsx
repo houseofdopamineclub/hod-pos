@@ -66,6 +66,7 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
   const [step, setStep] = useState<"input" | "extracting" | "review" | "publishing" | "done">("input");
   const [folderUrl, setFolderUrl] = useState("");
   const [error, setError] = useState("");
+  const [folderIssues, setFolderIssues] = useState<{ folderPath: string; message: string }[]>([]);
   const cancelRef = useRef(false);
   const publishInFlight = useRef(false);
 
@@ -95,6 +96,7 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
   const handleStart = async () => {
     if (!folderUrl.trim()) return setError("Please paste a Google Drive folder link.");
     setError("");
+    setFolderIssues([]);
     setStep("extracting");
     setFilesTotal(0);
     setFilesDone(0);
@@ -105,8 +107,9 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
 
     try {
       const listRes = await listDriveFolder(folderUrl);
+      setFolderIssues(listRes.issues || []);
       if (!listRes.files.length) {
-        setError("Folder is empty or inaccessible.");
+        setError("No event posters were selected. Check the folders listed below, then retry.");
         setStep("input");
         return;
       }
@@ -247,6 +250,15 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
         </div>
         
         <div style={modalBody}>
+          {folderIssues.length > 0 && (
+            <div role="status" style={{ padding: 12, marginBottom: 16, border: "2px solid #000", background: "#fff3cd" }}>
+              <strong>{folderIssues.length} folder(s) skipped — other events can continue.</strong>
+              <ul>{folderIssues.map((issue, index) => (
+                <li key={index}><strong>{issue.folderPath}</strong>: {issue.message}</li>
+              ))}</ul>
+              <p>Fix a skipped folder and import its link separately. Nothing in a skipped folder is published.</p>
+            </div>
+          )}
           {error && (
             <div style={{ background: "#FF4D4D", color: "#fff", padding: 12, fontWeight: 700, marginBottom: 16, border: "2px solid #000", boxShadow: SHADOW_SM }}>
               {error}
@@ -255,7 +267,7 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
 
           {step === "input" && (
             <div>
-              <p style={{ marginBottom: 12, fontWeight: 500 }}>Paste a Google Drive folder link shared with the importer service account. The system will extract titles, DJs, and dates automatically.</p>
+              <p style={{ marginBottom: 12, fontWeight: 500 }}>Paste a month, week or individual event folder link shared with the importer service account. Put one INSTA POST.jpg or INSTA POST.png in each event folder. Story images and reels are not imported as event posters. Review the extracted titles, DJs and dates before publishing.</p>
               <input 
                 type="text" 
                 value={folderUrl} 

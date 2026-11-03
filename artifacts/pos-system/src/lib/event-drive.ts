@@ -118,7 +118,11 @@ async function postDrive(body: any): Promise<any> {
   return data;
 }
 
-export type DriveListResult = { folderId: string, files: { id: string, name: string }[] };
+export type DriveListResult = {
+  folderId: string;
+  files: { id: string, name: string }[];
+  issues?: { code: string; folderPath: string; message: string }[];
+};
 export type DriveExtractResult = {
   item: {
     sourceKey: string;
