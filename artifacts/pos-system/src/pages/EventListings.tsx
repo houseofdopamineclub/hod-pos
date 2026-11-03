@@ -3,7 +3,7 @@ import {
   PLATFORMS, generateListingText, getListingSettings, isDone, listEventEverywhere, previewListings,
   saveListingSettings, saveListingText, sendListingSummary,
   saveListingDriveFolder,
-  checkListingStatus,
+  checkListingStatus, publishApprovedBms,
   getBmsAuthStatus, verifyBmsOtp, resetBmsAuth,
   type BmsGroup, type BmsPrices, type ListingEvent,
 } from "@/lib/event-listing";
@@ -235,6 +235,15 @@ export default function EventListings() {
     try { await checkListingStatus(month, event?.eventId, event?.date); await load(); setMessages({}); setNotice("Provider status refreshed. Submitted or review means not yet confirmed live."); }
     catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
+  async function publishApproved() {
+    if (!window.confirm(`Check and publish approved BookMyShow events for ${month}? Already-live events are skipped. Other platforms will not be listed again.`)) return;
+    setBusy("bmsPublish"); setError(""); setNotice("Checking BookMyShow approvals and publishing approved events…");
+    try {
+      const { bms } = await publishApprovedBms(month);
+      await load();
+      setNotice(`BookMyShow: ${bms.live || 0} newly confirmed live · ${bms.alreadyLive || 0} already live · ${bms.pending || 0} under review · ${bms.needsAttention || 0} need attention. See event cards for details.`);
+    } catch (err: any) { setError(err.message); setNotice(""); } finally { setBusy(""); }
+  }
 
   return (
     <div>
@@ -253,6 +262,7 @@ export default function EventListings() {
           {events && <button style={button("#fff", "sm")} onClick={() => load(true)} disabled={running}>↻ Re-check Drive</button>}
           {events && <button style={button("#fff", "sm")} onClick={summaryOnly} disabled={running}>{busy === "notify" ? "Sending…" : "Send WhatsApp summary"}</button>}
           {events && <button style={button("#fff", "sm")} onClick={() => checkStatus()} disabled={running}>Check platform status</button>}
+          {events && <button style={button(C.yellow, "sm")} onClick={publishApproved} disabled={running}>{busy === "bmsPublish" ? "Publishing approved BookMyShow events…" : "Publish approved BookMyShow events now"}</button>}
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "flex-end" }}>
           <label style={{ flex: 1, minWidth: 240 }}>

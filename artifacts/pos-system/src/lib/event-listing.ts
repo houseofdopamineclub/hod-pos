@@ -98,6 +98,7 @@ export const listEventEverywhere = (eventId: string, date: string, onlyPlatform?
 export const sendListingSummary = (month: string) =>
   post<{ sent: boolean; reason?: string; text?: string }>({ action: "notify", month });
 export const checkListingStatus = (month: string, eventId?: string, date?: string) => post({ action: "checkStatus", month, eventId, date });
+export const publishApprovedBms = (month: string) => post<{ bms: { checked: number; alreadyLive?: number; live?: number; pending?: number; needsAttention?: number } }>({ action: "publishApprovedBms", month });
 export const saveListingNotificationTemplate = (name: string, language: string, kind?: "bms") =>
   post({ action: "saveNotificationTemplate", name, language, kind });
 export const getBmsAuthStatus = () => post<{ pending: boolean; expired?: boolean; verified: boolean; alertSent: boolean; alertReason: string }>({ action: "bmsAuthStatus" });
