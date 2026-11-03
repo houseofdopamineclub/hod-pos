@@ -40,6 +40,7 @@ export default function EventListings() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [driveFolder, setDriveFolder] = useState("");
+  const [scannedAt, setScannedAt] = useState<string | null>(null);
   const textsRef = useRef(texts);
   textsRef.current = texts;
   const stopRef = useRef(false);
@@ -55,6 +56,7 @@ export default function EventListings() {
       const r = await previewListings(month, refreshDrive);
       setEvents(r.events);
       setDriveFolder(r.driveFolder);
+      setScannedAt(r.scannedAt);
       setTexts(Object.fromEntries(r.events.map(e => [keyOf(e), {
         title: e.draft?.title ?? "", description: e.draft?.description ?? "", dirty: false,
       }])));
@@ -221,6 +223,11 @@ export default function EventListings() {
           {events && <button style={button("#fff", "sm")} onClick={summaryOnly} disabled={running}>{busy === "notify" ? "Sending…" : "Send WhatsApp summary"}</button>}
         </div>
         {events && !driveFolder && <p style={{ color: C.amber, fontWeight: 800, fontSize: 13 }}>⚠ No Drive folder is set for this month (Meta Ads tab), so no images can be used.</p>}
+        {events && driveFolder && <p style={{ fontSize: 13 }}>
+          Artwork source: <a href={driveFolder} target="_blank" rel="noopener noreferrer">Open the configured Drive folder</a>.
+          {scannedAt && <> Checked: {new Date(scannedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST.</>}
+          {" "}Show events rechecks Drive automatically. If the source is wrong, change this month's folder in Meta Ads.
+        </p>}
       </div>
 
       <div style={{ border: "2px solid #000", borderRadius: 10, background: C.cream, overflow: "hidden", marginBottom: 18, boxShadow: shadow(4) }}>
