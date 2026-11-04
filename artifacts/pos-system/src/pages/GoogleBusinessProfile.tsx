@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { gbpRequest, type GbpStatus } from "@/lib/google-business";
-import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
+import { C, box, button, chip, fieldLabel, input } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
 import GoogleAutomationPanel from "./GoogleAutomationPanel";
-import { CategoryCard, CheckRow, Collapsible, FolderField, LocationRow, when } from "./gbp-parts";
+import { CategoryCard, CheckRow, Collapsible, ErrorBox, FolderField, LocationRow, PinkHead, VideoSourceCard, when } from "./gbp-parts";
+import { automationStatus, type GbpAutomationStatus } from "@/lib/gbp-automation";
 
 // Boss-only Google Business Profile page. Reads only: connect, pick location,
 // link Drive folders, scan folder status. No posting or replies happen here.
@@ -25,6 +26,10 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const [manage, setManage] = useState<boolean | null>(null);
   const [tech, setTech] = useState(false);
   const monthInit = useRef(false);
+  const [auto, setAuto] = useState<GbpAutomationStatus | null>(null);
+  const [autoKey, setAutoKey] = useState(0);
+  const refreshAuto = () => { automationStatus().then(setAuto).catch(() => {}); setAutoKey(k => k + 1); };
+  useEffect(() => { automationStatus().then(setAuto).catch(() => {}); }, []);
 
   function apply(s: GbpStatus) {
     setSt(s); setFolders({ ...EMPTY, ...s.settings.folders });
@@ -75,8 +80,8 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const canCheck = connected && !!st?.location && !dirty;
 
   if (!st) return (
-    <div style={{ width: "100%" }}>
-      {error && <div style={box("#FFC2C2", 3)} role="alert"><b style={{ wordBreak: "break-word" }}>{error}</b></div>}
+    <div style={{ width: "100%", background: C.paper }}>
+      <ErrorBox error={error} />
       <div style={box()}>
         {busy === "load" ? <div style={{ height: 60, background: "#EEE", borderRadius: 8 }} aria-label="Loading" />
           : <button style={button(C.yellow)} onClick={() => run("load", () => gbpRequest("status"))}>Retry</button>}
@@ -87,12 +92,12 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const connLabel = !conn ? { t: "Not connected", bg: C.cream } : conn.broken ? { t: "Connection broken", bg: "#FFC2C2" } : !st.location ? { t: "Connected, no profile chosen", bg: C.cream } : { t: "Connected", bg: C.mint };
 
   return (
-    <div style={{ width: "100%" }}>
-      {error && <div style={box("#FFC2C2", 3)} role="alert"><b style={{ wordBreak: "break-word" }}>{error}</b></div>}
-      {notice && <div style={box(C.mint, 3)} role="status"><b>{notice}</b></div>}
+    <div style={{ width: "100%", background: C.paper }}>
+      <ErrorBox error={error} />
+      {notice && <div style={box(C.mint, 2)} role="status"><b>{notice}</b></div>}
 
       {/* Compact connection status. A stored connection is not proof of live health. */}
-      <section style={{ ...box("#fff", 3), display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+      <section style={{ ...box("#fff", 2), display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
         <span style={chip(connLabel.bg)}>{connLabel.t}</span>
         <div style={{ flex: 1, minWidth: 200, fontSize: 13, fontWeight: 700 }}>
           {st.location ? st.location.title : "No HOD profile selected"}
@@ -105,8 +110,8 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
       </section>
 
       {manageOpen && (
-        <section style={box(C.sky, 2)}>
-          <h2 style={{ ...sectionTitle, fontSize: 17 }}>Manage connection</h2>
+        <section style={box("#fff", 2)}>
+          <PinkHead size={17}>Manage connection</PinkHead>
           {!st.setUp && <p style={{ ...note, fontWeight: 800, color: C.amber }}>The server is not set up for Google Business Profile yet: the Firebase OAuth secret bindings are missing. Connecting will fail until they are added.</p>}
           <p style={note}>{conn?.broken ? "Google revoked or expired the connection. Connect again." : connected ? "Signed in with the Google account that manages HOD." : "Sign in with the Google account that manages the HOD listing. Read-only access."}</p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
@@ -127,10 +132,10 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
         </section>
       )}
 
-      <section style={box("#fff", 3)}>
+      <section style={box("#fff", 2)}>
         <div style={{ display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 14 }}>
           <div style={{ flex: 1, minWidth: 200 }}>
-            <h2 style={sectionTitle}>Photo sources</h2>
+            <PinkHead>Photo and video sources</PinkHead>
             <p style={note}>Google Drive folders HOD photos come from. Status is a quick file scan, not a content review.</p>
           </div>
           <label>
@@ -160,6 +165,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
               </div>
             </div>
           </CategoryCard>
+          <VideoSourceCard st={auto} disabled={running} onSaved={refreshAuto} />
         </div>
 
         {dirty ? (
@@ -174,7 +180,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
         ) : null}
       </section>
 
-      <GoogleAutomationPanel month={month} ready={connected && !!st.location} />
+      <GoogleAutomationPanel month={month} ready={connected && !!st.location} refreshKey={autoKey} onStatus={setAuto} />
 
       {report && (
         <Collapsible title={`Technical report (${report.month})`} open={tech} onToggle={() => setTech(t => !t)}>

@@ -1,6 +1,71 @@
 import { useState } from "react";
 import type { GbpCheck, GbpLocation } from "@/lib/google-business";
-import { C, box, button, chip, fieldLabel, input } from "./meta-ui";
+import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
+import { saveGoogleVideoFolder, type GbpAutomationStatus } from "@/lib/gbp-automation";
+import { useStaff } from "@/lib/staff-context";
+
+// Pink-highlighted section heading (the single accent on this page).
+export function PinkHead({ children, size = 20 }: { children: React.ReactNode; size?: number }) {
+  return <h2 style={{ ...sectionTitle, fontSize: size, display: "inline-block", background: C.pink, border: "2px solid #000", borderRadius: 6, padding: "2px 10px", boxShadow: "2px 2px 0 #000" }}>{children}</h2>;
+}
+
+const AUTH_RE = /(secure POS session|Boss authorization|sign in.*Boss|sign-in is still loading)/i;
+// Error banner. Auth/session errors get a clear link back to login (no bypass).
+export function ErrorBox({ error, lift = 2 }: { error: string; lift?: number }) {
+  const { logout } = useStaff();
+  if (!error) return null;
+  const auth = AUTH_RE.test(error);
+  return (
+    <div style={box("#FFC2C2", lift)} role="alert">
+      <b style={{ wordBreak: "break-word" }}>{auth ? "Your session has expired. Sign in again to continue." : error}</b>
+      {auth && <div style={{ marginTop: 8, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <button onClick={() => { logout(); window.location.assign(import.meta.env.BASE_URL); }} style={button(C.pink, "sm")}>Sign in again</button>
+        <span style={{ fontSize: 11, fontWeight: 600, opacity: 0.7, wordBreak: "break-word" }}>{error}</span>
+      </div>}
+    </div>
+  );
+}
+
+// Fifth source card: Google video folder. Empty saved value = inherit the YouTube source.
+export function VideoSourceCard({ st, disabled, onSaved }: { st: GbpAutomationStatus | null; disabled: boolean; onSaved: () => void }) {
+  const inherited = !st || st.videoUsesYoutube;
+  const saved = st && !st.videoUsesYoutube ? st.videoFolder : "";
+  const [val, setVal] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const v = val ?? saved;
+  const dirty = val !== null && val.trim() !== saved;
+  async function save(next: string) {
+    setBusy(true); setErr("");
+    try { await saveGoogleVideoFolder(next); setVal(null); onSaved(); }
+    catch (e: any) { setErr(e?.message || "Save failed."); }
+    finally { setBusy(false); }
+  }
+  return (
+    <section style={{ ...box("#fff", 2), margin: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <h3 style={{ margin: 0, fontWeight: 900, fontSize: 17 }}>Videos</h3>
+        <span style={chip(inherited ? C.paper : C.pink)}>{!st ? "Unknown" : inherited ? "Inherited from YouTube" : "Override"}</span>
+      </div>
+      <div style={{ fontSize: 13, fontWeight: 600, opacity: 0.85 }}>
+        {!st ? "Video source unavailable until automation status loads."
+          : inherited ? "Follows the existing YouTube source folder. Set a link below to override it." : "Uses this folder instead of the YouTube source. Clear and save to go back to YouTube."}
+      </div>
+      {st && <div style={{ fontSize: 12, wordBreak: "break-all" }}><span style={fieldLabel}>Effective folder</span>{st.videoFolder || "None set"}</div>}
+      <label>
+        <span style={fieldLabel}>Override folder link (empty = use YouTube source)</span>
+        <input value={v} disabled={disabled || busy || !st} placeholder="https://drive.google.com/drive/folders/..." onChange={e => setVal(e.target.value)} style={{ ...input, width: "100%", fontSize: 14 }} />
+      </label>
+      {err && <ErrorBox error={err} lift={0} />}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {st?.videoFolder && <a href={st.videoFolder} target="_blank" rel="noreferrer" style={button("#fff", "sm")}>Open folder</a>}
+        {dirty && <button style={button(C.yellow, "sm")} disabled={disabled || busy} onClick={() => save(v.trim())}>{busy ? "Saving..." : v.trim() ? "Save video folder" : "Restore YouTube source"}</button>}
+        {dirty && <button style={button("#fff", "sm")} disabled={busy} onClick={() => setVal(null)}>Discard</button>}
+        {!dirty && !inherited && <button style={button("#fff", "sm")} disabled={disabled || busy} onClick={() => save("")}>{busy ? "Saving..." : "Restore YouTube source"}</button>}
+      </div>
+    </section>
+  );
+}
 
 export const when = (ms: number | null | undefined) => ms ? new Date(ms).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" }) : "";
 
@@ -25,7 +90,7 @@ export function categoryStatus(c: GbpCheck | undefined): CatStatus {
 export function CategoryCard({ title, check, children }: { title: string; check: GbpCheck | undefined; children: React.ReactNode }) {
   const s = categoryStatus(check);
   return (
-    <section style={{ ...box("#fff", 3), margin: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+    <section style={{ ...box("#fff", 2), margin: 0, display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
         <h3 style={{ margin: 0, fontWeight: 900, fontSize: 17 }}>{title}</h3>
         <span style={chip(s.bg)}>{s.label}</span>
@@ -95,9 +160,10 @@ export function CheckRow({ c }: { c: GbpCheck }) {
   );
 }
 
-export function Collapsible({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+export function Collapsible({ title, open, onToggle, children, summary }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode; summary?: React.ReactNode }) {
   return (
     <section style={box("#fff", 2)}>
+      {summary}
       <button onClick={onToggle} aria-expanded={open} style={{ ...button("#fff", "sm"), boxShadow: "none", border: "none", padding: 0, fontSize: 15 }}>
         {open ? "−" : "+"} {title}
       </button>

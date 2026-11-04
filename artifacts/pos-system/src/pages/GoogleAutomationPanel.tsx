@@ -1,18 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   automationStatus, toggleAutomation, runAutomation, scanAutomationQueue, previewGoogleReplies,
   saveGoogleReplyTemplates, retryGoogleActivity,
   type AutomationKind, type GbpAutomationStatus, type GbpReviewPreview,
 } from "@/lib/gbp-automation";
-import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
+import { C, box, button, chip, fieldLabel, input } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
-import { when } from "./gbp-parts";
+import { ErrorBox, PinkHead, when } from "./gbp-parts";
 
 type T = GbpAutomationStatus["templates"];
 const TONES = ["positive", "neutral", "negative"] as const;
 const small: React.CSSProperties = { fontSize: 12, fontWeight: 600, margin: "4px 0 0" };
 
-export default function GoogleAutomationPanel({ month, ready }: { month: string; ready: boolean }) {
+export default function GoogleAutomationPanel({ month, ready, refreshKey = 0, onStatus }: { month: string; ready: boolean; refreshKey?: number; onStatus?: (s: GbpAutomationStatus) => void }) {
+  const onStatusRef = useRef(onStatus); onStatusRef.current = onStatus;
+  const [open, setOpen] = useState(false);
   const [st, setSt] = useState<GbpAutomationStatus | null>(null);
   const [tpl, setTpl] = useState<T>({ positive: "", neutral: "", negative: "" });
   const [preview, setPreview] = useState<GbpReviewPreview | null>(null);
@@ -22,7 +24,7 @@ export default function GoogleAutomationPanel({ month, ready }: { month: string;
   const [unavailable, setUnavailable] = useState(false);
   const [openAct, setOpenAct] = useState<string | null>(null);
 
-  function apply(s: GbpAutomationStatus) { setSt(s); setTpl(s.templates); }
+  function apply(s: GbpAutomationStatus) { setSt(s); setTpl(s.templates); onStatusRef.current?.(s); }
 
   async function run(key: string, fn: () => Promise<GbpAutomationStatus>, ok?: string) {
     setBusy(key); setError(""); setNotice("");
@@ -31,6 +33,7 @@ export default function GoogleAutomationPanel({ month, ready }: { month: string;
     finally { setBusy(""); }
   }
   useEffect(() => { run("load", automationStatus); }, []);
+  useEffect(() => { if (refreshKey) automationStatus().then(apply).catch(() => {}); }, [refreshKey]);
 
   const running = busy !== "";
   const avail = !!st?.available && !unavailable;
@@ -41,8 +44,8 @@ export default function GoogleAutomationPanel({ month, ready }: { month: string;
       const ok = await metaConfirm({
         title: kind === "publishing" ? "Start public posting to Google?" : "Start public review replies?",
         lines: kind === "publishing"
-          ? [`Photos (max ${st?.dailyPhotos ?? 3} per day total) and events (${st?.eventLeadDays ?? 4} days ahead) will be posted PUBLICLY on the HOD Google profile.`, "You can pause at any time. Already-posted items stay live."]
-          : [`Reviews from ${st?.reviewStart || "1 Sept 2026"} onward will get PUBLIC replies using your templates, max ${st?.reviewBatch ?? 5} per batch.`, "Check the preview and templates first. You can pause at any time."],
+          ? [`Daily maximum ${st?.dailyLimits ? `${st.dailyLimits.people} people, ${st.dailyLimits.food} food, ${st.dailyLimits.ambience} ambience photos and ${st.dailyLimits.videos} videos` : "per category limits"}, plus events ${st?.eventLeadDays ?? 4} days ahead, will be posted PUBLICLY on the HOD Google profile.`, `People photos work through the monthly backlog from ${st?.peopleMonth || "Sept 2026"}; unfinished months carry over, nothing is dropped at month end.`, "You can pause at any time. Already-posted items stay live."]
+          : [`ALL unanswered reviews, including older reviews, will get PUBLIC replies using your templates at ${st?.reviewSchedule || "8 AM and 6 PM IST"}. Existing replies will be preserved.`, `Up to ${st?.reviewBatch ?? 5} per batch, max ${st?.reviewSessionLimit ?? 50} per session; any more continue in the next session.`, "Check the preview and templates first. You can pause at any time."],
         okLabel: "Start", tone: "danger",
       });
       if (!ok) return;
@@ -57,8 +60,8 @@ export default function GoogleAutomationPanel({ month, ready }: { month: string;
   }
 
   if (!st) return (
-    <section style={box(C.paper, 2)}>
-      <h2 style={{ ...sectionTitle, fontSize: 17 }}>Automation</h2>
+    <section style={box("#fff", 2)}>
+      <PinkHead size={17}>Automation</PinkHead>
       {busy === "load" ? <div style={{ height: 48, background: "#EEE", borderRadius: 8 }} aria-label="Loading" /> : <>
         <p style={small}>Cannot load automation status{error ? `: ${error}` : "."} Existing jobs may still be running. Restore the connection to check or pause them.</p>
         <button style={{ ...button("#fff", "sm"), marginTop: 8 }} onClick={() => run("load", automationStatus)}>Retry</button>
@@ -82,20 +85,31 @@ export default function GoogleAutomationPanel({ month, ready }: { month: string;
     </div>
   );
 
+  const lim = st.dailyLimits;
   return (
-    <section style={box("#fff", 3)}>
-      <h2 style={sectionTitle}>Automation</h2>
-      {!avail && <p style={{ ...small, fontWeight: 800, color: C.amber }}>Automation status is unavailable. Controls are disabled until the connection is restored.</p>}
-      {!ready && <p style={{ ...small, fontWeight: 800 }}>Connect Google and choose the HOD profile first.</p>}
-      {error && <div style={box("#FFC2C2", 0)} role="alert"><b style={{ wordBreak: "break-word" }}>{error}</b></div>}
-      {notice && <div style={box(C.mint, 0)} role="status"><b>{notice}</b></div>}
+    <section style={box("#fff", 2)}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <PinkHead>Automation</PinkHead>
+        <span style={chip(st.publishingEnabled ? C.mint : C.paper)}>Publishing {st.publishingEnabled ? "enabled" : "paused"}</span>
+        <span style={chip(st.reviewsEnabled ? C.mint : C.paper)}>Reviews {st.reviewsEnabled ? "enabled" : "paused"}</span>
+        <button style={{ ...button("#fff", "sm"), marginLeft: "auto" }} aria-expanded={open} onClick={() => setOpen(o => !o)}>{open ? "Hide details" : "Show details"}</button>
+      </div>
+      <div style={{ ...box(C.paper, 0), margin: "12px 0 0", borderStyle: "solid" }}>
+        <span style={fieldLabel}>People backlog</span>
+        <b style={{ fontSize: 15 }}>Working on {st.peopleMonth || "Sept 2026"}</b>
+        <p style={small}>Monthly People photos post oldest month first, from Sept 2026 onward. Unfinished months carry over at rollover; nothing is abandoned.</p>
+      </div>
+      {error && <div style={{ marginTop: 12 }}><ErrorBox error={error} lift={0} /></div>}
+      {notice && <div style={{ ...box(C.mint, 0), marginTop: 12 }} role="status"><b>{notice}</b></div>}
+      {!avail && <p style={{ ...small, fontWeight: 800 }}>Automation status is unavailable. Restore the connection before changing controls.</p>}
+      {!ready && <p style={{ ...small, fontWeight: 800 }}>Connect Google and choose HOD to enable automation.</p>}
+      {open && <>
+      <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
+        {ctl("publishing", st.publishingEnabled, "Photo, video and event publishing", lim ? `Per day: ${lim.people} people, ${lim.food} food, ${lim.ambience} ambience, ${lim.videos} videos. Events ${st.eventLeadDays} days ahead.` : `Up to ${st.dailyPhotos} photos per day. Events ${st.eventLeadDays} days ahead.`)}
+        {ctl("reviews", st.reviewsEnabled, "Review replies", `All unanswered reviews, including older reviews, at ${st.reviewSchedule || "8 AM and 6 PM IST"}. Up to ${st.reviewBatch} per batch, session limit ${st.reviewSessionLimit}; the rest continue next session.`)}
+      </div>
       <p style={small}>Last run: {st.lastRun ? when(st.lastRun) : "never"}{st.busyUntil > Date.now() ? ` · busy until ${when(st.busyUntil)}` : ""}</p>
       {st.lastError && <p style={{ ...small, color: "#B00" }}>Last error: {st.lastError}</p>}
-
-      <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
-        {ctl("publishing", st.publishingEnabled, "Photo and event publishing", `Up to ${st.dailyPhotos} photos per day in total. Events posted ${st.eventLeadDays} days ahead.`)}
-        {ctl("reviews", st.reviewsEnabled, "Review replies", `Reviews from ${st.reviewStart} onward. Max ${st.reviewBatch} per batch.`)}
-      </div>
 
       <div style={{ ...box(C.paper, 0), marginTop: 12, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
         <div style={{ flex: 1, minWidth: 220 }}>
@@ -108,7 +122,7 @@ export default function GoogleAutomationPanel({ month, ready }: { month: string;
         </button>
       </div>
 
-      <h3 style={{ margin: "18px 0 6px", fontSize: 16, fontWeight: 900 }}>Reply templates</h3>
+      <div style={{ margin: "18px 0 6px" }}><PinkHead size={16}>Reply templates</PinkHead></div>
       <div style={{ display: "grid", gap: 10 }}>
         {TONES.map(k => (
           <label key={k}><span style={fieldLabel}>{k[0].toUpperCase() + k.slice(1)}</span>
@@ -137,7 +151,7 @@ export default function GoogleAutomationPanel({ month, ready }: { month: string;
         </div>
       )}
 
-      <h3 style={{ margin: "18px 0 6px", fontSize: 16, fontWeight: 900 }}>Activity</h3>
+      <div style={{ margin: "18px 0 6px" }}><PinkHead size={16}>Activity</PinkHead></div>
       {st.activity.length === 0 && <p style={small}>No activity yet.</p>}
       <div style={{ display: "grid", gap: 6 }}>
         {st.activity.map(a => {
@@ -161,6 +175,7 @@ export default function GoogleAutomationPanel({ month, ready }: { month: string;
           );
         })}
       </div>
+      </>}
     </section>
   );
 }
