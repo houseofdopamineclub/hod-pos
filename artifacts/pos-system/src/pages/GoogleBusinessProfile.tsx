@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { gbpRequest, type GbpStatus } from "@/lib/google-business";
 import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
+import GoogleAutomationPanel from "./GoogleAutomationPanel";
 import { CategoryCard, CheckRow, Collapsible, FolderField, LocationRow, when } from "./gbp-parts";
 
 // Boss-only Google Business Profile page. Reads only: connect, pick location,
@@ -74,7 +75,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const canCheck = connected && !!st?.location && !dirty;
 
   if (!st) return (
-    <div style={{ maxWidth: 960 }}>
+    <div style={{ width: "100%" }}>
       {error && <div style={box("#FFC2C2", 3)} role="alert"><b style={{ wordBreak: "break-word" }}>{error}</b></div>}
       <div style={box()}>
         {busy === "load" ? <div style={{ height: 60, background: "#EEE", borderRadius: 8 }} aria-label="Loading" />
@@ -86,7 +87,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const connLabel = !conn ? { t: "Not connected", bg: C.cream } : conn.broken ? { t: "Connection broken", bg: "#FFC2C2" } : !st.location ? { t: "Connected, no profile chosen", bg: C.cream } : { t: "Connected", bg: C.mint };
 
   return (
-    <div style={{ maxWidth: 960 }}>
+    <div style={{ width: "100%" }}>
       {error && <div style={box("#FFC2C2", 3)} role="alert"><b style={{ wordBreak: "break-word" }}>{error}</b></div>}
       {notice && <div style={box(C.mint, 3)} role="status"><b>{notice}</b></div>}
 
@@ -142,7 +143,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
         </div>
         {(!connected || !st.location) && <p style={{ ...note, fontWeight: 800, marginBottom: 10 }}>Connect Google and choose the HOD profile under Manage connection to check folders.</p>}
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 14 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {KEYS.map(k => (
             <CategoryCard key={k} title={TITLES[k]} check={byKey(k)}>
               <FolderField value={folders[k]} saved={savedFolders?.[k] || ""} disabled={running} onChange={v => setFolders(f => ({ ...f, [k]: v }))} />
@@ -173,13 +174,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
         ) : null}
       </section>
 
-      <section style={{ ...box(C.paper, 0), display: "grid", gap: 8 }}>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <span style={chip("#fff")}>Photo/Event automation: Not enabled</span>
-          <span style={chip("#fff")}>Review replies: Not enabled</span>
-        </div>
-        <p style={{ margin: 0, fontSize: 12, fontWeight: 600 }}>Nothing is posted to Google and no reviews are answered from here yet. This page only reads the profile and your folders.</p>
-      </section>
+      <GoogleAutomationPanel month={month} ready={connected && !!st.location} />
 
       {report && (
         <Collapsible title={`Technical report (${report.month})`} open={tech} onToggle={() => setTech(t => !t)}>

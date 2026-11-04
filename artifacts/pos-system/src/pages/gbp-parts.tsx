@@ -30,7 +30,10 @@ export function CategoryCard({ title, check, children }: { title: string; check:
         <h3 style={{ margin: 0, fontWeight: 900, fontSize: 17 }}>{title}</h3>
         <span style={chip(s.bg)}>{s.label}</span>
       </div>
-      <div style={{ fontSize: 12, fontWeight: 600, wordBreak: "break-word", opacity: 0.85 }}>{s.note}</div>
+      {s.note.length > 180 ? <details style={{ fontSize: 13, wordBreak: "break-word" }}>
+        <summary style={{ cursor: "pointer", fontWeight: 700 }}>View scan details</summary>
+        <p style={{ margin: "8px 0 0" }}>{s.note}</p>
+      </details> : <div style={{ fontSize: 13, fontWeight: 600, wordBreak: "break-word", opacity: 0.85 }}>{s.note}</div>}
       {children}
     </section>
   );
