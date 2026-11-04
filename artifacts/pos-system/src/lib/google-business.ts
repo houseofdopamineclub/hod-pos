@@ -8,9 +8,11 @@ export type GbpLocation = {
   latitude: number | null; longitude: number | null; mapsUrl: string;
 };
 export type GbpCheck = {
+  waitingForPhotos?: boolean;
   key: string; label: string; state: "passed" | "warning" | "failed"; detail: string;
   folders?: { name: string; id: string }[];
   files?: { name: string; id: string; mimeType: string }[];
+  imageCount?: number; scannedFolders?: number; truncated?: boolean; scanVersion?: number;
 };
 export type GbpStatus = {
   mode: "read_only"; setUp: boolean;
