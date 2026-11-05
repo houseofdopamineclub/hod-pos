@@ -1,16 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
   automationStatus, toggleAutomation, runAutomation, scanAutomationQueue,
-  saveGoogleReplyTemplates, retryGoogleActivity,
+  retryGoogleActivity,
   type AutomationKind, type GbpAutomationStatus, type GbpSession,
 } from "@/lib/gbp-automation";
-import { C, button, chip, fieldLabel, input } from "./meta-ui";
+import { C, button, chip } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
 import { ErrorBox, when } from "./gbp-parts";
 import { Block, Fold } from "./gbp-dashboard";
 
-type T = GbpAutomationStatus["templates"];
-const TONES = ["positive", "neutral", "negative"] as const;
 const small: React.CSSProperties = { fontSize: 12.5, fontWeight: 600, margin: "4px 0 0" };
 
 // Shared automation state. One read on mount; no polling. "Refresh results" re-reads the saved summary.
@@ -85,13 +83,11 @@ export function AutomationControls({ a, ready, month }: { a: GbpAuto; ready: boo
   const dash = st.dashboard;
   const processing = st.busyUntil > now;
   const ctl = (kind: AutomationKind, on: boolean, label: string) => {
-    const sess = dash?.sessions?.[kind];
     const badge = on ? { t: "Enabled", bg: C.mint } : { t: "Paused", bg: C.paper };
     return (
       <div style={{ border: "2px solid #000", borderRadius: 8, background: "#fff", padding: 12, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
         <div style={{ flex: 1, minWidth: 220 }}>
           <b style={{ fontSize: 15 }}>{label}</b> <span data-testid={`status-${kind}`} style={chip(badge.bg)}>{badge.t}</span>
-          <p style={small}>{sess ? `Last session ${when(sess.finishedAt)}: ${kind === "reviews" ? `${sess.replied} replied` : `${sess.submitted} submitted, ${sess.live} live`}, ${sess.failed} failed, ${sess.skipped} skipped.${sess.error ? ` Error: ${sess.error}` : ""}` : "No session recorded yet."}</p>
         </div>
         <button data-testid={`button-toggle-${kind}`} style={button(on ? "#fff" : C.yellow, "sm")} disabled={(!on && running) || !avail || !ready} onClick={() => toggle(kind, !on)}>
           {busy === "t:" + kind ? "Saving..." : on ? "Pause" : "Start"}
@@ -105,7 +101,7 @@ export function AutomationControls({ a, ready, month }: { a: GbpAuto; ready: boo
 
   return (
     <Block index="00" title="Automation" id="automation"
-      sub={dash ? `Results as of ${when(dash.at)}${dash.nextRun ? ` · next session ${when(dash.nextRun)}` : ""}` : "Sessions at 8 AM and 6 PM IST · no saved results yet"}
+      sub={`Sessions at 8 AM and 6 PM IST${dash?.nextRun ? ` · next ${when(dash.nextRun)}` : ""}`}
       right={<>{processing && <span data-testid="status-processing" style={chip(C.yellow)}>Session processing until {when(st.busyUntil)}</span>}<button data-testid="button-refresh-results" style={button("#fff", "sm")} disabled={running} onClick={() => run("refresh", automationStatus, "Results refreshed from the saved summary.")}>{busy === "refresh" ? "Refreshing..." : "Refresh results"}</button></>}>
       {a.error && <div style={{ marginBottom: 12 }}><ErrorBox error={a.error} lift={0} /></div>}
       {a.notice && <div role="status" data-testid="text-automation-notice" style={{ border: "2px solid #000", borderRadius: 8, background: C.mint, padding: 10, marginBottom: 12, fontWeight: 800, fontSize: 13 }}>{a.notice}</div>}
@@ -132,41 +128,21 @@ export function AutomationControls({ a, ready, month }: { a: GbpAuto; ready: boo
 }
 
 export function retryRow(a: GbpAuto, id: string) {
-  a.run("retry:" + id, () => retryGoogleActivity(id), "Retry queued for the next session.");
+  return a.run("retry:" + id, () => retryGoogleActivity(id), "Retry queued for the next session.");
 }
 
 export function ReviewSettings({ a }: { a: GbpAuto; ready?: boolean }) {
-  const { st, busy, run } = a;
-  const [tpl, setTpl] = useState<T>(st?.templates || { positive: "", neutral: "", negative: "" });
-  const seen = useRef(st?.templates);
-  useEffect(() => { if (st && st.templates !== seen.current) { seen.current = st.templates; setTpl(st.templates); } }, [st]);
-  if (!st) return <p style={small}>Templates load with automation status.</p>;
-  const running = busy !== "";
-  const avail = st.available && !a.unavailable;
-  const dirty = TONES.some(k => st.templates[k] !== tpl[k]);
+  const { st } = a;
+  if (!st) return <p style={small}>Reply settings load with automation status.</p>;
   return (
-    <>
-      <div data-testid="text-ai-replies" style={{ border: "2px solid #000", borderRadius: 8, background: C.pink, padding: "10px 12px" }}>
-        <b style={{ fontSize: 14 }}>Replies are written by AI per review</b>
-        <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12.5, fontWeight: 700 }}>
-          <li>At most 100 AI requests per day and 50 per session; the rest wait for the next session.</li>
-          <li>No web search. Each reply uses only the review itself.</li>
-          <li>If generation fails, that review is not answered. No generic fallback text is ever posted.</li>
-        </ul>
-        <p style={{ ...small, marginTop: 6 }}>Schedule: {st.reviewSchedule || "8 AM and 6 PM IST"}, all unanswered reviews including older ones.</p>
-      </div>
-      <p style={{ ...small, fontWeight: 800 }}>Legacy templates below are reference only. They are not used for replies.</p>
-      {TONES.map(k => (
-        <label key={k}><span style={fieldLabel}>{k[0].toUpperCase() + k.slice(1)} template (legacy reference)</span>
-          <textarea data-testid={`input-template-${k}`} value={tpl[k]} disabled={running || !avail} rows={2} onChange={e => setTpl(t => ({ ...t, [k]: e.target.value }))}
-            style={{ ...input, width: "100%", fontSize: 14, resize: "vertical" }} /></label>
-      ))}
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <button data-testid="button-save-templates" style={button(C.yellow, "sm")} disabled={running || !dirty || !avail || TONES.some(k => !tpl[k].trim())}
-          onClick={() => run("tpl", () => saveGoogleReplyTemplates({ positive: tpl.positive.trim(), neutral: tpl.neutral.trim(), negative: tpl.negative.trim() }), "Templates saved.")}>
-          {busy === "tpl" ? "Saving..." : "Save legacy templates"}</button>
-        {dirty && <button style={button("#fff", "sm")} disabled={running} onClick={() => setTpl(st.templates)}>Discard</button>}
-      </div>
-    </>
+    <div data-testid="text-ai-replies" style={{ border: "2px solid #000", borderRadius: 8, background: C.pink, padding: "10px 12px" }}>
+      <b style={{ fontSize: 14 }}>Replies are written by AI per review</b>
+      <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12.5, fontWeight: 700 }}>
+        <li>At most 100 AI requests per day and 50 per session; the rest wait for the next session.</li>
+        <li>No web search. Each reply uses only the review itself.</li>
+        <li>If generation fails, that review is not answered. No generic fallback text is ever posted.</li>
+      </ul>
+      <p style={{ ...small, marginTop: 6 }}>Schedule: {st.reviewSchedule || "8 AM and 6 PM IST"}, all unanswered reviews including older ones.</p>
+    </div>
   );
 }
