@@ -53,8 +53,9 @@ export type GbpDashCategory = {
   key: GbpCategoryKey; label: string; month: string | null; discovered: number | null; scanComplete: boolean;
   pending: number | null; submitted: number; live: number; failed: number; unknown: number; rows: GbpDashRow[];
 };
-export type GbpSession = { startedAt: number; finishedAt: number; submitted: number; live: number; replied: number; failed: number; skipped: number; error: string };
+export type GbpSession = { startedAt: number; finishedAt: number; submitted: number; live: number; replied: number; failed: number; skipped: number; error: string; note?: string };
 export type GbpDashboard = {
+  reviewsToday?: number;
   at: number; nextRun: number; policy: string; truncated?: boolean;
   coordinates?: { latitude: number; longitude: number };
   categories: GbpDashCategory[];

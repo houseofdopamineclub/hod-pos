@@ -83,6 +83,9 @@ export function CategoryBody({ cat, dash, allowance, context, banner, onOpen, ch
         {context}
       </div>}
       {banner}
+      {isReviews && dash?.sessions?.reviews?.error && <p role="alert" style={{ background: "#FFC9C9", border: "2px solid #000", borderRadius: 8, padding: 12, fontWeight: 700 }}>
+        Replies need attention: {dash.sessions.reviews.error}
+      </p>}
       {!cat ? (
         <div style={{ border: "2px dashed #000", borderRadius: 8, padding: 14, fontWeight: 700, fontSize: 13, background: "#fff" }}>
           No saved results yet. Use Refresh results to load existing receipts.
@@ -91,8 +94,8 @@ export function CategoryBody({ cat, dash, allowance, context, banner, onOpen, ch
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: 10 }}>
           {isReviews ? <>
             <Tile testId="count-reviews-awaiting" label="Awaiting reply" value={countText(pending)} bg={C.cream} hint={rc?.complete ? undefined : "Review check incomplete"} />
-            <Tile testId="count-reviews-replied" label="Replied" value={countText(cat.live)} bg={C.mint} />
-            <Tile testId="count-reviews-failed" label="Not answered" value={countText(cat.failed)} bg={cat.failed ? "#FFC9C9" : "#fff"} hint="Generation failed; never replaced with template text" />
+            <Tile testId="count-reviews-replied" label="Replied today" value={countText(dash?.reviewsToday)} bg={C.mint} />
+            <Tile testId="count-reviews-failed" label="Needs attention" value={countText(cat.failed)} bg={cat.failed ? "#FFC9C9" : "#fff"} hint="Failed or uncertain replies, never replaced with template text" />
           </> : <>
             <Tile testId={`count-${k}-found`} label="Found in source" value={countText(cat.discovered, !cat.scanComplete && cat.discovered != null)} onOpen={open("found")} hint={cat.scanComplete ? undefined : "Scan incomplete; at least this many"} />
             <Tile testId={`count-${k}-pending`} label="Pending" value={countText(cat.pending)} bg={C.cream} onOpen={open("pending")} />

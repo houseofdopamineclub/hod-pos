@@ -38,7 +38,7 @@ function sessionText(kind: AutomationKind, s: GbpSession | undefined, since: num
   const parts = kind === "reviews"
     ? [`${s.replied} replied`, `${s.failed} failed`, `${s.skipped} skipped`]
     : [`${s.submitted} submitted`, `${s.live} live`, `${s.failed} failed`, `${s.skipped} skipped`];
-  return `${kind === "publishing" ? "Publishing" : "Review"} session finished ${when(s.finishedAt)}: ${parts.join(", ")}.${s.error ? ` Error: ${s.error}` : ""}`;
+  return `${kind === "publishing" ? "Publishing" : "Review"} ${s.error || s.failed ? "run needs attention" : "run finished"}: ${parts.join(", ")}.${s.note ? ` ${s.note}` : ""}${s.error ? ` Error: ${s.error}` : ""}`;
 }
 
 export function AutomationControls({ a, ready, month }: { a: GbpAuto; ready: boolean; month: string }) {
@@ -56,8 +56,8 @@ export function AutomationControls({ a, ready, month }: { a: GbpAuto; ready: boo
           ? [`Two sessions daily at 8 AM and 6 PM IST. The morning session uses the full remaining daily allowance (${l ? `${l.people} people, ${l.food} food, ${l.ambience} ambience photos, ${l.videos} videos` : "per category limits"}); the evening session catches anything remaining or newly added.`,
              `Event posts go up ${st?.eventLeadDays ?? 4} days ahead. Everything is posted PUBLICLY on the HOD Google profile.`,
              "People photos work oldest month first; unfinished months carry over. You can pause any time; already-posted items stay live."]
-          : [`ALL unanswered reviews, including older reviews, get PUBLIC AI-written replies (max 100 AI requests/day, no generic fallback) at ${st?.reviewSchedule || "8 AM and 6 PM IST"}. Existing replies are preserved.`,
-             `Up to ${st?.reviewBatch ?? 5} per batch, max ${st?.reviewSessionLimit ?? 50} per session; the rest continue next session.`,
+          : [`ALL unanswered reviews, including older reviews, get PUBLIC AI-written replies (max 260 AI attempts/day, no generic fallback) at ${st?.reviewSchedule || "8 AM and 6 PM IST"}. Existing replies are preserved.`,
+             `Up to 100 successful replies per slot, 200 per day. New reviews first, then older history; remaining work continues automatically next session.`,
              "Failed generations are skipped, never replaced with template text. You can pause any time."],
         okLabel: "Start", tone: "danger",
       });
@@ -68,7 +68,12 @@ export function AutomationControls({ a, ready, month }: { a: GbpAuto; ready: boo
 
   function runNow(kind: AutomationKind) {
     const since = Date.now();
-    run("r:" + kind, () => runAutomation(kind), s => sessionText(kind, s.dashboard?.sessions?.[kind], since));
+    run("r:" + kind, () => runAutomation(kind), s => {
+      const receipt=s.dashboard?.sessions?.[kind];
+      const text=sessionText(kind,receipt,since);
+      if(receipt&&receipt.finishedAt>=since&&(receipt.failed>0||receipt.error))throw new Error(text);
+      return text;
+    });
   }
 
   if (!st) return (
@@ -138,7 +143,8 @@ export function ReviewSettings({ a }: { a: GbpAuto; ready?: boolean }) {
     <div data-testid="text-ai-replies" style={{ border: "2px solid #000", borderRadius: 8, background: C.pink, padding: "10px 12px" }}>
       <b style={{ fontSize: 14 }}>Replies are written by AI per review</b>
       <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12.5, fontWeight: 700 }}>
-        <li>At most 100 AI requests per day and 50 per session; the rest wait for the next session.</li>
+        <li>Up to 100 replies at 8 AM and 100 at 6 PM. New reviews first, then older unanswered reviews. No repeated clicks needed.</li>
+        <li>Safety limit: 130 attempts per slot, 260 AI attempts per day. Failed service calls stop early; time limits may reduce the total.</li>
         <li>No web search. Each reply uses only the review itself.</li>
         <li>If generation fails, that review is not answered. No generic fallback text is ever posted.</li>
       </ul>
