@@ -14,6 +14,7 @@ type Folders = { food: string; ambience: string; people: string };
 const KEYS = ["people", "food", "ambience"] as const;
 const TITLES: Record<(typeof KEYS)[number], string> = { people: "People", food: "Food", ambience: "Ambience" };
 const EMPTY: Folders = { food: "", ambience: "", people: "" };
+const istDay = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 const istMonth = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 7);
 const note: React.CSSProperties = { margin: "6px 0 0", fontSize: 13, fontWeight: 600 };
 
@@ -26,6 +27,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const [notice, setNotice] = useState("");
   const [manage, setManage] = useState<boolean | null>(null);
   const [tech, setTech] = useState(false);
+  const [day, setDay] = useState(istDay());
   const monthInit = useRef(false);
   const a = useGbpAutomation();
 
@@ -80,6 +82,9 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const cat = (k: string) => dash?.categories.find(c => c.key === k);
   const pubSub = a.st ? `Publishing ${a.st.publishingEnabled ? "enabled" : "paused"}${a.st.busyUntil > Date.now() ? " · a session is processing" : ""}` : undefined;
   const autoReady = !!a.st?.available && !a.unavailable;
+  const pubOn = a.st?.publishingEnabled;
+  const days = Array.from(new Set((dash?.history || []).map(h => h.day))).sort().reverse();
+  const hp = (k: string) => ({ catKey: k, day, enabled: k === "reviews" ? a.st?.reviewsEnabled : pubOn });
   const rowProps = { canRetry: a.busy === "" && autoReady, retryingId: a.busy.startsWith("retry:") ? a.busy.slice(6) : "", onRetry: (id: string) => retryRow(a, id) };
   const canCheck = connected && !!st?.location && !dirty;
 
@@ -155,9 +160,26 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
 
       <AutomationControls a={a} ready={ready} month={month} />
 
+      {a.st && !dash && a.st.lastError && (
+        <div role="alert" data-testid="text-gbp-last-error" style={{ border: "2px solid #000", borderRadius: 10, background: "#FFC9C9", boxShadow: "4px 4px 0 #000", padding: "14px 18px", margin: "0 0 22px" }}>
+          <div style={{ fontSize: 11, fontWeight: 900, textTransform: "uppercase", letterSpacing: 0.8 }}>No saved results · last automation error</div>
+          <div style={{ fontSize: 17, fontWeight: 900, marginTop: 4, wordBreak: "break-word" }}>{a.st.lastError}</div>
+          <div style={{ fontSize: 12, fontWeight: 700, marginTop: 4 }}>Refresh results only re-reads the saved summary; it never posts or retries.</div>
+        </div>
+      )}
+
+      <div style={{ ...box("#fff", 2), display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" }}>
+        <p style={{ ...note, flex: 1, minWidth: 220, margin: 0 }}>Results day (IST). Each category shows what the 8 AM and 6 PM sessions actually recorded. Last {dash?.history?.length ?? 0} sessions kept.</p>
+        <label>
+          <span style={fieldLabel}>Results day</span>
+          <input data-testid="input-history-day" type="date" value={day} max={istDay()} onChange={e => setDay(e.target.value || istDay())} style={{ ...input, width: 170, fontSize: 14 }} />
+        </label>
+        {days.slice(0, 5).map(d => <button key={d} data-testid={`button-day-${d}`} style={button(d === day ? C.pink : "#fff", "sm")} onClick={() => setDay(d)}>{d.slice(5)}</button>)}
+      </div>
+
       {KEYS.map((k, i) => (
         <Block key={k} id={k} index={`0${i + 1}`} title={TITLES[k]} sub={pubSub}>
-          <CategoryBody cat={cat(k)} dash={dash} allowance={lim ? `Up to ${lim[k]} per day` : undefined} {...rowProps}>
+          <CategoryBody cat={cat(k)} dash={dash} {...hp(k)} allowance={lim ? `Up to ${lim[k]} per day` : undefined} {...rowProps}>
             <CategoryCard title="Drive source" check={byKey(k)}>
               <FolderField value={folders[k]} saved={savedFolders?.[k] || ""} disabled={running} onChange={v => setFolders(f => ({ ...f, [k]: v }))} />
             </CategoryCard>
@@ -165,13 +187,13 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
         </Block>
       ))}
       <Block id="videos" index="04" title="Videos" sub={pubSub}>
-        <CategoryBody cat={cat("videos")} dash={dash} allowance={lim ? `Up to ${lim.videos} per day` : undefined}
+        <CategoryBody cat={cat("videos")} dash={dash} {...hp("videos")} allowance={lim ? `Up to ${lim.videos} per day` : undefined}
           context={a.st && <span style={chip(a.st.videoUsesYoutube ? C.paper : C.pink)}>{a.st.videoUsesYoutube ? "Source inherited from YouTube" : "Source override"}</span>} {...rowProps}>
           <VideoSourceCard st={a.st} disabled={running} onSaved={() => a.run("refresh", automationStatus, "Video source saved.")} />
         </CategoryBody>
       </Block>
       <Block id="events" index="05" title="Event posts" sub={pubSub}>
-        <CategoryBody cat={cat("events")} dash={dash} allowance={`Posted ${a.st?.eventLeadDays ?? 4} days ahead`} {...rowProps}
+        <CategoryBody cat={cat("events")} dash={dash} {...hp("events")} allowance={`Posted ${a.st?.eventLeadDays ?? 4} days ahead`} {...rowProps}
           banner={dash?.eventCheck && (
             <div data-testid="text-event-check" style={{ border: "2px solid #000", borderRadius: 8, background: dash.eventCheck.scanComplete ? "#fff" : C.cream, padding: "10px 12px", marginBottom: 12 }}>
               <div style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.6, opacity: 0.7 }}>Event check {when(dash.eventCheck.at)}{dash.eventCheck.scanComplete ? "" : " · incomplete"}</div>
@@ -191,7 +213,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
         </CategoryBody>
       </Block>
       <Block id="reviews" index="06" title="Reviews" sub={a.st ? `Replies ${a.st.reviewsEnabled ? "enabled" : "paused"}${a.st.busyUntil > Date.now() ? " · a session is processing" : ""} · all history, 8 AM and 6 PM IST` : undefined}>
-        <CategoryBody cat={cat("reviews")} dash={dash} {...rowProps}
+        <CategoryBody cat={cat("reviews")} dash={dash} {...hp("reviews")} {...rowProps}
           context={dash?.reviewCheck && <span style={chip(dash.reviewCheck.complete ? C.mint : C.cream)}>
             {`Checked ${when(dash.reviewCheck.at)}: ${dash.reviewCheck.scanned} scanned, ${dash.reviewCheck.remaining == null ? "remaining not known" : `${dash.reviewCheck.remaining} unanswered`}${dash.reviewCheck.complete ? "" : ", check incomplete"}`}</span>}>
           <ReviewSettings a={a} ready={ready} />

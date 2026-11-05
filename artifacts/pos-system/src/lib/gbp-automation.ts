@@ -41,7 +41,14 @@ export const saveGoogleVideoFolder = (folderUrl: string) =>
 
 // Saved dashboard snapshot (absent until the first run). All counts are as-of `at`; null = not known.
 export type GbpCategoryKey = "people" | "food" | "ambience" | "videos" | "events" | "reviews";
-export type GbpDashRow = { id: string; title: string; state: string; detail?: string; at: number };
+export type GbpGeo = { latitude: number; longitude: number; embedded: true };
+export type GbpDashRow = { id: string; title: string; state: string; detail?: string; at: number; sourceUrl?: string; geo?: GbpGeo };
+export type GbpHistItem = { id: string; title: string; state: string; at: number; sourceUrl?: string; geo?: GbpGeo; detail?: string };
+export type GbpHistCat = { submitted: number; live: number; replied: number; failed: number; skipped: number; items: GbpHistItem[]; reason?: string };
+export type GbpHistSession = {
+  id: string; kind: AutomationKind; startedAt: number; finishedAt: number; slot: "08:00" | "18:00" | "Manual" | "Legacy"; day: string;
+  categories: Partial<Record<GbpCategoryKey, GbpHistCat>>; error: string;
+};
 export type GbpDashCategory = {
   key: GbpCategoryKey; label: string; month: string | null; discovered: number | null; scanComplete: boolean;
   pending: number | null; submitted: number; live: number; failed: number; unknown: number; rows: GbpDashRow[];
@@ -51,6 +58,7 @@ export type GbpDashboard = {
   at: number; nextRun: number; policy: string; truncated?: boolean;
   coordinates?: { latitude: number; longitude: number };
   categories: GbpDashCategory[];
+  history?: GbpHistSession[];
   sessions: { publishing?: GbpSession; reviews?: GbpSession };
   reviewCheck?: { at: number; remaining: number | null; complete: boolean; scanned: number };
   eventCheck?: { at: number; dueCount: number | null; scanComplete: boolean; detail: string };

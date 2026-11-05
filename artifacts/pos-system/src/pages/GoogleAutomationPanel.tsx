@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  automationStatus, toggleAutomation, runAutomation, scanAutomationQueue, previewGoogleReplies,
+  automationStatus, toggleAutomation, runAutomation, scanAutomationQueue,
   saveGoogleReplyTemplates, retryGoogleActivity,
-  type AutomationKind, type GbpAutomationStatus, type GbpReviewPreview, type GbpSession,
+  type AutomationKind, type GbpAutomationStatus, type GbpSession,
 } from "@/lib/gbp-automation";
 import { C, button, chip, fieldLabel, input } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
@@ -58,9 +58,9 @@ export function AutomationControls({ a, ready, month }: { a: GbpAuto; ready: boo
           ? [`Two sessions daily at 8 AM and 6 PM IST. The morning session uses the full remaining daily allowance (${l ? `${l.people} people, ${l.food} food, ${l.ambience} ambience photos, ${l.videos} videos` : "per category limits"}); the evening session catches anything remaining or newly added.`,
              `Event posts go up ${st?.eventLeadDays ?? 4} days ahead. Everything is posted PUBLICLY on the HOD Google profile.`,
              "People photos work oldest month first; unfinished months carry over. You can pause any time; already-posted items stay live."]
-          : [`ALL unanswered reviews, including older reviews, get PUBLIC replies from your templates at ${st?.reviewSchedule || "8 AM and 6 PM IST"}. Existing replies are preserved.`,
+          : [`ALL unanswered reviews, including older reviews, get PUBLIC AI-written replies (max 100 AI requests/day, no generic fallback) at ${st?.reviewSchedule || "8 AM and 6 PM IST"}. Existing replies are preserved.`,
              `Up to ${st?.reviewBatch ?? 5} per batch, max ${st?.reviewSessionLimit ?? 50} per session; the rest continue next session.`,
-             "Check the preview and templates in the Reviews block first. You can pause any time."],
+             "Failed generations are skipped, never replaced with template text. You can pause any time."],
         okLabel: "Start", tone: "danger",
       });
       if (!ok) return;
@@ -135,49 +135,38 @@ export function retryRow(a: GbpAuto, id: string) {
   a.run("retry:" + id, () => retryGoogleActivity(id), "Retry queued for the next session.");
 }
 
-export function ReviewSettings({ a, ready }: { a: GbpAuto; ready: boolean }) {
+export function ReviewSettings({ a }: { a: GbpAuto; ready?: boolean }) {
   const { st, busy, run } = a;
   const [tpl, setTpl] = useState<T>(st?.templates || { positive: "", neutral: "", negative: "" });
-  const [preview, setPreview] = useState<GbpReviewPreview | null>(null);
   const seen = useRef(st?.templates);
   useEffect(() => { if (st && st.templates !== seen.current) { seen.current = st.templates; setTpl(st.templates); } }, [st]);
   if (!st) return <p style={small}>Templates load with automation status.</p>;
   const running = busy !== "";
   const avail = st.available && !a.unavailable;
   const dirty = TONES.some(k => st.templates[k] !== tpl[k]);
-  async function loadPreview() {
-    a.setBusy("preview"); a.setError("");
-    try { setPreview(await previewGoogleReplies()); } catch (e: any) { a.setError(e?.message || "Preview failed."); }
-    finally { a.setBusy(""); }
-  }
   return (
     <>
-      <p style={small}>All unanswered reviews, including older ones, at {st.reviewSchedule || "8 AM and 6 PM IST"}. Up to {st.reviewBatch} per batch, {st.reviewSessionLimit} per session.</p>
+      <div data-testid="text-ai-replies" style={{ border: "2px solid #000", borderRadius: 8, background: C.pink, padding: "10px 12px" }}>
+        <b style={{ fontSize: 14 }}>Replies are written by AI per review</b>
+        <ul style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12.5, fontWeight: 700 }}>
+          <li>At most 100 AI requests per day and 50 per session; the rest wait for the next session.</li>
+          <li>No web search. Each reply uses only the review itself.</li>
+          <li>If generation fails, that review is not answered. No generic fallback text is ever posted.</li>
+        </ul>
+        <p style={{ ...small, marginTop: 6 }}>Schedule: {st.reviewSchedule || "8 AM and 6 PM IST"}, all unanswered reviews including older ones.</p>
+      </div>
+      <p style={{ ...small, fontWeight: 800 }}>Legacy templates below are reference only. They are not used for replies.</p>
       {TONES.map(k => (
-        <label key={k}><span style={fieldLabel}>{k[0].toUpperCase() + k.slice(1)} template</span>
+        <label key={k}><span style={fieldLabel}>{k[0].toUpperCase() + k.slice(1)} template (legacy reference)</span>
           <textarea data-testid={`input-template-${k}`} value={tpl[k]} disabled={running || !avail} rows={2} onChange={e => setTpl(t => ({ ...t, [k]: e.target.value }))}
             style={{ ...input, width: "100%", fontSize: 14, resize: "vertical" }} /></label>
       ))}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button data-testid="button-save-templates" style={button(C.yellow, "sm")} disabled={running || !dirty || !avail || TONES.some(k => !tpl[k].trim())}
           onClick={() => run("tpl", () => saveGoogleReplyTemplates({ positive: tpl.positive.trim(), neutral: tpl.neutral.trim(), negative: tpl.negative.trim() }), "Templates saved.")}>
-          {busy === "tpl" ? "Saving..." : "Save templates"}</button>
+          {busy === "tpl" ? "Saving..." : "Save legacy templates"}</button>
         {dirty && <button style={button("#fff", "sm")} disabled={running} onClick={() => setTpl(st.templates)}>Discard</button>}
-        <button data-testid="button-preview-replies" style={button(C.pink, "sm")} disabled={running || !avail || !ready} onClick={loadPreview}>{busy === "preview" ? "Loading..." : "Preview replies"}</button>
       </div>
-      {preview && (
-        <div style={{ display: "grid", gap: 8 }}>
-          {preview.reviews.length === 0 && <p style={small}>No reviews waiting for a reply.</p>}
-          {preview.reviews.map(r => (
-            <div key={r.id} style={{ border: "2px solid #000", borderRadius: 8, background: "#fff", padding: 10 }}>
-              <div style={{ fontSize: 12, fontWeight: 800 }}>{r.stars} stars · {r.created}</div>
-              <div style={{ fontSize: 13, marginTop: 4 }}>{r.text || "(no text)"}</div>
-              <div style={{ fontSize: 13, fontWeight: 700, marginTop: 6 }}>Reply: {r.reply}</div>
-            </div>
-          ))}
-          {preview.hasMore && <p style={small}>More reviews pending beyond this batch.</p>}
-        </div>
-      )}
     </>
   );
 }
