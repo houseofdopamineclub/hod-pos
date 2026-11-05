@@ -62,5 +62,5 @@ export type GbpDashboard = {
   history?: GbpHistSession[];
   sessions: { publishing?: GbpSession; reviews?: GbpSession };
   reviewCheck?: { at: number; remaining: number | null; complete: boolean; scanned: number };
-  eventCheck?: { at: number; dueCount: number | null; scanComplete: boolean; detail: string };
+  eventCheck?: { at: number; dueCount?: number | null; scanComplete?: boolean; detail?: string; eligible?:number; live?:number; submitted?:number; attention?:number; pending?:number; partial?:boolean; nextEligibleAt?:number|null; nextEventDate?:string|null };
 };

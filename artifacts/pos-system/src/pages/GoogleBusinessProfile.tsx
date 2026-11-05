@@ -167,8 +167,14 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
         <CategoryBody cat={cat("events")} dash={dash} allowance={`Posted ${a.st?.eventLeadDays ?? 4} days ahead`} {...rowProps("events")}
           banner={dash?.eventCheck && (
             <div data-testid="text-event-check" style={{ border: "2px solid #000", borderRadius: 8, background: dash.eventCheck.scanComplete ? "#fff" : C.cream, padding: "10px 12px", marginBottom: 12 }}>
-              <div style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.6, opacity: 0.7 }}>Event check{dash.eventCheck.scanComplete ? "" : " · incomplete"}</div>
-              <div style={{ fontSize: 15, fontWeight: 800, marginTop: 3 }}>{dash.eventCheck.dueCount == null ? "Due events not known." : `${dash.eventCheck.dueCount} events due.`}</div>
+              <div style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.6, opacity: 0.7 }}>Events within the next four days</div>
+              <div style={{ fontSize: 15, fontWeight: 800, marginTop: 3 }}>{dash.eventCheck.eligible == null ? "Refresh results to check which events still need posting." : `${dash.eventCheck.live ?? 0} already live · ${dash.eventCheck.submitted ?? 0} submitted · ${dash.eventCheck.pending ?? 0} waiting to post · ${dash.eventCheck.attention ?? 0} need attention${dash.eventCheck.partial ? " (partial check)" : ""}`}</div>
+              <div style={{fontSize:12,marginTop:6}}>
+                {(dash.eventCheck.pending ?? 0)>0 ? "Waiting events will be attempted at the next 8 AM / 6 PM session, once matching artwork is ready." :
+                 dash.eventCheck.nextEligibleAt ? `Next eligible event: ${dash.eventCheck.nextEventDate}. Upload window opens ${new Date(dash.eventCheck.nextEligibleAt).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",dateStyle:"medium",timeStyle:"short"})} IST, subject to artwork readiness.` :
+                 "No later unposted event identified in the next 35 days. This is not a guarantee that the Drive scan is complete."}
+                {dash.eventCheck.scanComplete === false && " Artwork scan is still incomplete; this does not mean existing live events are unposted."}
+              </div>
             </div>)}>
           <CategoryCard title="Event artwork source" check={byKey("eventFolder")}>
             <div>
