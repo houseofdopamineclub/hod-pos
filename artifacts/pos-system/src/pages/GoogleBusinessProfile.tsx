@@ -2,16 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { gbpRequest, type GbpStatus } from "@/lib/google-business";
 import { C, box, button, chip, fieldLabel, input } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
-import GoogleAutomationPanel from "./GoogleAutomationPanel";
-import { CategoryCard, CheckRow, Collapsible, ErrorBox, FolderField, LocationRow, PinkHead, VideoSourceCard, when } from "./gbp-parts";
-import { automationStatus, type GbpAutomationStatus } from "@/lib/gbp-automation";
+import { AutomationControls, ReviewSettings, retryRow, useGbpAutomation } from "./GoogleAutomationPanel";
+import { CategoryCard, CheckRow, ErrorBox, FolderField, LocationRow, VideoSourceCard, when } from "./gbp-parts";
+import { Block, CategoryBody } from "./gbp-dashboard";
+import { automationStatus } from "@/lib/gbp-automation";
 
 // Boss-only Google Business Profile page. Reads only: connect, pick location,
 // link Drive folders, scan folder status. No posting or replies happen here.
 
 type Folders = { food: string; ambience: string; people: string };
-const KEYS = ["food", "ambience", "people"] as const;
-const TITLES: Record<(typeof KEYS)[number], string> = { food: "Food", ambience: "Property / Ambience", people: "People" };
+const KEYS = ["people", "food", "ambience"] as const;
+const TITLES: Record<(typeof KEYS)[number], string> = { people: "People", food: "Food", ambience: "Ambience" };
 const EMPTY: Folders = { food: "", ambience: "", people: "" };
 const istMonth = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 7);
 const note: React.CSSProperties = { margin: "6px 0 0", fontSize: 13, fontWeight: 600 };
@@ -26,10 +27,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const [manage, setManage] = useState<boolean | null>(null);
   const [tech, setTech] = useState(false);
   const monthInit = useRef(false);
-  const [auto, setAuto] = useState<GbpAutomationStatus | null>(null);
-  const [autoKey, setAutoKey] = useState(0);
-  const refreshAuto = () => { automationStatus().then(setAuto).catch(() => {}); setAutoKey(k => k + 1); };
-  useEffect(() => { automationStatus().then(setAuto).catch(() => {}); }, []);
+  const a = useGbpAutomation();
 
   function apply(s: GbpStatus) {
     setSt(s); setFolders({ ...EMPTY, ...s.settings.folders });
@@ -77,6 +75,12 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
   const report = !dirty && st?.report && st.report.month === month ? st.report : null;
   const byKey = (k: string) => report?.checks.find(c => c.key === k);
   const manageOpen = manage ?? (!!st && (!connected || !st.location));
+  const dash = a.st?.dashboard;
+  const lim = a.st?.dailyLimits;
+  const cat = (k: string) => dash?.categories.find(c => c.key === k);
+  const pubSub = a.st ? `Publishing ${a.st.publishingEnabled ? "enabled" : "paused"}${a.st.busyUntil > Date.now() ? " · a session is processing" : ""}` : undefined;
+  const autoReady = !!a.st?.available && !a.unavailable;
+  const rowProps = { canRetry: a.busy === "" && autoReady, retryingId: a.busy.startsWith("retry:") ? a.busy.slice(6) : "", onRetry: (id: string) => retryRow(a, id) };
   const canCheck = connected && !!st?.location && !dirty;
 
   if (!st) return (
@@ -89,6 +93,7 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
     </div>
   );
 
+  const ready = connected && !!st.location;
   const connLabel = !conn ? { t: "Not connected", bg: C.cream } : conn.broken ? { t: "Connection broken", bg: "#FFC2C2" } : !st.location ? { t: "Connected, no profile chosen", bg: C.cream } : { t: "Connected", bg: C.mint };
 
   return (
@@ -96,22 +101,16 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
       <ErrorBox error={error} />
       {notice && <div style={box(C.mint, 2)} role="status"><b>{notice}</b></div>}
 
-      {/* Compact connection status. A stored connection is not proof of live health. */}
-      <section style={{ ...box("#fff", 2), display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-        <span style={chip(connLabel.bg)}>{connLabel.t}</span>
-        <div style={{ flex: 1, minWidth: 200, fontSize: 13, fontWeight: 700 }}>
-          {st.location ? st.location.title : "No HOD profile selected"}
-          <div style={{ fontSize: 12, fontWeight: 600, opacity: 0.75 }}>
-            {conn ? `Saved since ${when(conn.connectedAt)}` : "No saved Google login"}
-            {" · "}{report ? `Folders last checked ${when(report.at)}` : "Folders not checked for this month"}
-          </div>
+      <Block id="profile" title="Google profile" sub={st.location ? st.location.title : "No HOD profile selected"}
+        right={<><span data-testid="status-connection" style={chip(connLabel.bg)}>{connLabel.t}</span>
+          <button data-testid="button-manage-connection" style={button("#fff", "sm")} onClick={() => setManage(!manageOpen)} aria-expanded={manageOpen}>{manageOpen ? "Hide connection" : "Manage connection"}</button></>}>
+        <div style={{ fontSize: 12.5, fontWeight: 700, opacity: 0.8 }}>
+          {conn ? `Saved since ${when(conn.connectedAt)}` : "No saved Google login"}
+          {" · "}{report ? `Folders last checked ${when(report.at)}` : "Folders not checked for this month"}
         </div>
-        <button style={button("#fff", "sm")} onClick={() => setManage(!manageOpen)} aria-expanded={manageOpen}>{manageOpen ? "Hide connection" : "Manage connection"}</button>
-      </section>
-
       {manageOpen && (
-        <section style={box("#fff", 2)}>
-          <PinkHead size={17}>Manage connection</PinkHead>
+        <div style={{ borderTop: "2px dashed #000", marginTop: 14, paddingTop: 12 }}>
+          <b style={{ fontSize: 15 }}>Manage connection</b>
           {!st.setUp && <p style={{ ...note, fontWeight: 800, color: C.amber }}>The server is not set up for Google Business Profile yet: the Firebase OAuth secret bindings are missing. Connecting will fail until they are added.</p>}
           <p style={note}>{conn?.broken ? "Google revoked or expired the connection. Connect again." : connected ? "Signed in with the Google account that manages HOD." : "Sign in with the Google account that manages the HOD listing. Read-only access."}</p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
@@ -129,32 +128,56 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
             </div>
           )}
           {conn && conn.scopes.length > 0 && <div style={{ fontSize: 11, fontWeight: 600, marginTop: 10, wordBreak: "break-all", opacity: 0.7 }}>Scopes: {conn.scopes.join(", ")}</div>}
-        </section>
+        </div>
+      )}
+      </Block>
+
+      <div style={{ ...box("#fff", 2), display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" }}>
+        <p style={{ ...note, flex: 1, minWidth: 220, margin: 0 }}>Six categories below, each with its own results and status. Source links and settings sit folded inside each block.</p>
+        <label>
+          <span style={fieldLabel}>Folder check month (IST)</span>
+          <input data-testid="input-check-month" type="month" value={month} disabled={running} onChange={e => setMonth(e.target.value || istMonth())} style={{ ...input, width: 170, fontSize: 14 }} />
+        </label>
+        <button data-testid="button-check-folders" style={button(C.green, "sm")} disabled={running || !canCheck} onClick={() => run("check", () => gbpRequest("check", { month }), "Folder status refreshed.")}>
+          {busy === "check" ? "Checking..." : "Refresh folder status"}
+        </button>
+      </div>
+      {dirty && (
+        <div style={{ ...box(C.cream, 2), display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <b style={{ flex: 1, fontSize: 13 }}>Unsaved folder link changes. Folder status is hidden until saved.</b>
+          <button data-testid="button-save-folders" style={button(C.yellow, "sm")} disabled={running}
+            onClick={() => run("save", () => gbpRequest("saveFolders", { folders: { food: folders.food.trim(), ambience: folders.ambience.trim(), people: folders.people.trim() } }), "Folder links saved.")}>
+            {busy === "save" ? "Saving..." : "Save folders"}
+          </button>
+          <button style={button("#fff", "sm")} disabled={running} onClick={() => setFolders({ ...EMPTY, ...savedFolders })}>Discard</button>
+        </div>
       )}
 
-      <section style={box("#fff", 2)}>
-        <div style={{ display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 14 }}>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <PinkHead>Photo and video sources</PinkHead>
-            <p style={note}>Google Drive folders HOD photos come from. Status is a quick file scan, not a content review.</p>
-          </div>
-          <label>
-            <span style={fieldLabel}>Month (IST)</span>
-            <input type="month" value={month} disabled={running} onChange={e => setMonth(e.target.value || istMonth())} style={{ ...input, width: 170, fontSize: 14 }} />
-          </label>
-          <button style={button(C.green)} disabled={running || !canCheck} onClick={() => run("check", () => gbpRequest("check", { month }), "Folder status refreshed.")}>
-            {busy === "check" ? "Checking..." : "Refresh folder status"}
-          </button>
-        </div>
-        {(!connected || !st.location) && <p style={{ ...note, fontWeight: 800, marginBottom: 10 }}>Connect Google and choose the HOD profile under Manage connection to check folders.</p>}
+      <AutomationControls a={a} ready={ready} month={month} />
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {KEYS.map(k => (
-            <CategoryCard key={k} title={TITLES[k]} check={byKey(k)}>
+      {KEYS.map((k, i) => (
+        <Block key={k} id={k} index={`0${i + 1}`} title={TITLES[k]} sub={pubSub}>
+          <CategoryBody cat={cat(k)} dash={dash} allowance={lim ? `Up to ${lim[k]} per day` : undefined} {...rowProps}>
+            <CategoryCard title="Drive source" check={byKey(k)}>
               <FolderField value={folders[k]} saved={savedFolders?.[k] || ""} disabled={running} onChange={v => setFolders(f => ({ ...f, [k]: v }))} />
             </CategoryCard>
-          ))}
-          <CategoryCard title="Google Event posts" check={byKey("eventFolder")}>
+          </CategoryBody>
+        </Block>
+      ))}
+      <Block id="videos" index="04" title="Videos" sub={pubSub}>
+        <CategoryBody cat={cat("videos")} dash={dash} allowance={lim ? `Up to ${lim.videos} per day` : undefined}
+          context={a.st && <span style={chip(a.st.videoUsesYoutube ? C.paper : C.pink)}>{a.st.videoUsesYoutube ? "Source inherited from YouTube" : "Source override"}</span>} {...rowProps}>
+          <VideoSourceCard st={a.st} disabled={running} onSaved={() => a.run("refresh", automationStatus, "Video source saved.")} />
+        </CategoryBody>
+      </Block>
+      <Block id="events" index="05" title="Event posts" sub={pubSub}>
+        <CategoryBody cat={cat("events")} dash={dash} allowance={`Posted ${a.st?.eventLeadDays ?? 4} days ahead`} {...rowProps}
+          banner={dash?.eventCheck && (
+            <div data-testid="text-event-check" style={{ border: "2px solid #000", borderRadius: 8, background: dash.eventCheck.scanComplete ? "#fff" : C.cream, padding: "10px 12px", marginBottom: 12 }}>
+              <div style={{ fontSize: 11, fontWeight: 800, textTransform: "uppercase", letterSpacing: 0.6, opacity: 0.7 }}>Event check {when(dash.eventCheck.at)}{dash.eventCheck.scanComplete ? "" : " · incomplete"}</div>
+              <div style={{ fontSize: 15, fontWeight: 800, marginTop: 3, wordBreak: "break-word" }}>{dash.eventCheck.detail || (dash.eventCheck.dueCount == null ? "Due events not known." : `${dash.eventCheck.dueCount} events due.`)}</div>
+            </div>)}>
+          <CategoryCard title="Event artwork source" check={byKey("eventFolder")}>
             <div>
               <span style={fieldLabel}>Listings folder for {month}</span>
               <div style={{ fontSize: 12, fontWeight: 600 }}>{sharedFolder ? "Uses the shared event artwork folder set in Listings." : "No Listings folder set for this month."}</div>
@@ -165,29 +188,22 @@ export default function GoogleBusinessProfile({ onOpenListings }: { onOpenListin
               </div>
             </div>
           </CategoryCard>
-          <VideoSourceCard st={auto} disabled={running} onSaved={refreshAuto} />
-        </div>
-
-        {dirty ? (
-          <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 14, flexWrap: "wrap" }}>
-            <button style={button(C.yellow)} disabled={running}
-              onClick={() => run("save", () => gbpRequest("saveFolders", { folders: { food: folders.food.trim(), ambience: folders.ambience.trim(), people: folders.people.trim() } }), "Folder links saved.")}>
-              {busy === "save" ? "Saving..." : "Save folders"}
-            </button>
-            <button style={button("#fff", "sm")} disabled={running} onClick={() => setFolders({ ...EMPTY, ...savedFolders })}>Discard</button>
-            <span style={{ fontSize: 12, fontWeight: 800, color: C.amber }}>Unsaved changes. Folder status is hidden until saved.</span>
-          </div>
-        ) : null}
-      </section>
-
-      <GoogleAutomationPanel month={month} ready={connected && !!st.location} refreshKey={autoKey} onStatus={setAuto} />
+        </CategoryBody>
+      </Block>
+      <Block id="reviews" index="06" title="Reviews" sub={a.st ? `Replies ${a.st.reviewsEnabled ? "enabled" : "paused"}${a.st.busyUntil > Date.now() ? " · a session is processing" : ""} · all history, 8 AM and 6 PM IST` : undefined}>
+        <CategoryBody cat={cat("reviews")} dash={dash} {...rowProps}
+          context={dash?.reviewCheck && <span style={chip(dash.reviewCheck.complete ? C.mint : C.cream)}>
+            {`Checked ${when(dash.reviewCheck.at)}: ${dash.reviewCheck.scanned} scanned, ${dash.reviewCheck.remaining == null ? "remaining not known" : `${dash.reviewCheck.remaining} unanswered`}${dash.reviewCheck.complete ? "" : ", check incomplete"}`}</span>}>
+          <ReviewSettings a={a} ready={ready} />
+        </CategoryBody>
+      </Block>
 
       {report && (
-        <Collapsible title={`Technical report (${report.month})`} open={tech} onToggle={() => setTech(t => !t)}>
+        <Block id="tech" title="Technical report" sub={`Folder scan ${report.month}`} right={<button style={button("#fff", "sm")} aria-expanded={tech} onClick={() => setTech(t => !t)}>{tech ? "Hide" : "Show"}</button>}>{tech && <>
           <p style={{ fontSize: 12, fontWeight: 700, margin: "0 0 10px" }}>Run {when(report.at)}. File names only, no downloads or previews.</p>
           {report.checks.length === 0 && <b>No checks returned.</b>}
           <div style={{ display: "grid", gap: 8 }}>{report.checks.map(c => <CheckRow key={c.key} c={c} />)}</div>
-        </Collapsible>
+        </>}</Block>
       )}
     </div>
   );
