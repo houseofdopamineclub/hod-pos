@@ -5,7 +5,23 @@ import { canAccessBossMode } from "@/lib/mode-access";
 import { serverAcknowledgeWhatsAppBotFailure, serverFetchBotInboundFailures, type BotInboundFailure, type WhatsAppInboxCursor } from "@/lib/staff-auth";
 import WhatsAppInboxPage from "./WhatsAppInboxPage";
 import DmEnquiriesPage from "./DmEnquiriesPage";
-import AcademyCampaign from "./AcademyCampaign";
+import AcademyCampaign, { type AcademyView } from "./AcademyCampaign";
+import { DEFAULT_CAMPAIGN_ID } from "@/lib/academy-campaign";
+
+type Group = "club" | "academy";
+type ClubTab = "whatsapp-inbox" | "dm-enquiries" | "bot-failures";
+type AcademyTab = "inbox" | AcademyView;
+const CLUB_TABS: { id: ClubTab; label: string }[] = [
+  { id: "whatsapp-inbox", label: "Inbox" },
+  { id: "dm-enquiries", label: "DM Enquiries" },
+  { id: "bot-failures", label: "Bot Failures" },
+];
+const ACADEMY_TABS: { id: AcademyTab; label: string }[] = [
+  { id: "inbox", label: "Inbox" },
+  { id: "leads", label: "Leads" },
+  { id: "campaigns", label: "Campaigns" },
+  { id: "templates", label: "Templates" },
+];
 
 const SHADOW_SM = "2px 2px 0px #000";
 
@@ -131,7 +147,14 @@ function BotFailuresPanel({ onOpenInbox }: { onOpenInbox: (failure: BotInboundFa
 export default function MessagingMode() {
   const { currentStaff, logout } = useStaff();
   const [, setLocation] = useLocation();
-  const [tab, setTab] = useState<"whatsapp-inbox" | "dm-enquiries" | "bot-failures" | "campaigns">("whatsapp-inbox");
+  const initialAcademy = /(^|[#&])workspace=academy(&|$)/.test(window.location.hash);
+  const [group, setGroup] = useState<Group>(initialAcademy ? "academy" : "club");
+  const [tab, setTab] = useState<ClubTab>("whatsapp-inbox");
+  const [aTab, setATab] = useState<AcademyTab>("inbox");
+  // Shared so the selected campaign survives Leads / Campaigns / Templates navigation.
+  const [campaignId, setCampaignId] = useState(DEFAULT_CAMPAIGN_ID);
+  const [templatesFromCampaign, setTemplatesFromCampaign] = useState(false);
+  const goAcademy = (t: AcademyTab) => { setGroup("academy"); setATab(t); if (t !== "templates") setTemplatesFromCampaign(false); };
   const shellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -267,39 +290,45 @@ export default function MessagingMode() {
           </div>
         </div>
 
-        <div className="flex gap-2 overflow-x-auto pb-3 md:pb-4" style={{ msOverflowStyle: "none", scrollbarWidth: "none" }}>
-          {[
-            { id: "whatsapp-inbox", label: "WhatsApp Inbox" },
-            { id: "dm-enquiries", label: "DM Enquiries" },
-            { id: "bot-failures", label: "Bot Failures" },
-            { id: "campaigns", label: "Campaigns" },
-          ].map(t => (
-            <button key={t.id} onClick={() => setTab(t.id as any)}
-              className={`px-3 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-black uppercase whitespace-nowrap transition-transform active:translate-y-0 focus:outline-none ${
-                tab === t.id
-                  ? 'bg-[#FF90E8] shadow-[2px_2px_0px_#000] md:shadow-[3px_3px_0px_#000] -translate-x-[2px] -translate-y-[2px]'
-                  : 'bg-white shadow-[2px_2px_0px_#000]'
-              }`}
-              style={{
-                border: "2px solid #000",
-                cursor: "pointer"
-              }}
-              data-testid={`tab-${t.id}`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="flex flex-col gap-2 pb-3 md:pb-4">
+          <div className="flex gap-2" role="tablist" aria-label="Workspace">
+            {([["club", "HOD Club"], ["academy", "DJ Academy"]] as [Group, string][]).map(([id, label]) => (
+              <button key={id} role="tab" aria-selected={group === id} onClick={() => setGroup(id)}
+                className={`px-3 md:px-5 py-1.5 md:py-2 text-xs md:text-sm font-black uppercase tracking-wider border-2 border-black ${group === id ? (id === "club" ? "bg-[#F2C744]" : "bg-[#FF90E8]") + " shadow-[3px_3px_0px_#000] -translate-x-[2px] -translate-y-[2px]" : "bg-white shadow-[2px_2px_0px_#000]"}`}
+                data-testid={`tab-group-${id}`}>{label}</button>
+            ))}
+          </div>
+          <div className="flex gap-2 overflow-x-auto" style={{ msOverflowStyle: "none", scrollbarWidth: "none" }}>
+            {group === "club"
+              ? CLUB_TABS.map(t => (
+                <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={tab === t.id}
+                  className={`px-3 py-1 text-[11px] md:text-xs font-black uppercase whitespace-nowrap border-2 border-black ${tab === t.id ? "bg-black text-white" : "bg-white"}`}
+                  data-testid={`tab-${t.id}`}>{t.label}</button>
+              ))
+              : ACADEMY_TABS.map(t => (
+                <button key={t.id} onClick={() => goAcademy(t.id)} aria-pressed={aTab === t.id}
+                  className={`px-3 py-1 text-[11px] md:text-xs font-black uppercase whitespace-nowrap border-2 border-black ${aTab === t.id ? "bg-black text-white" : "bg-white"}`}
+                  data-testid={`tab-academy-${t.id}`}>{t.label}</button>
+              ))}
+          </div>
         </div>
       </div>
 
       <div className="flex-1 min-h-0 min-w-0 flex flex-col p-0 md:p-4 lg:p-6 overflow-hidden">
-        {tab === "whatsapp-inbox" && <WhatsAppInboxPage />}
-        {tab === "dm-enquiries" && <DmEnquiriesPage />}
-        {tab === "campaigns" && <AcademyCampaign onOpenInbox={phone => {
-          window.location.hash = `#thread=${phone}`;
-          setTab("whatsapp-inbox");
-        }} />}
-        {tab === "bot-failures" && <BotFailuresPanel onOpenInbox={failure => {
+        {group === "club" && tab === "whatsapp-inbox" && <WhatsAppInboxPage key="club" workspace="club" />}
+        {group === "club" && tab === "dm-enquiries" && <DmEnquiriesPage />}
+        {group === "academy" && aTab === "inbox" && <WhatsAppInboxPage key="academy" workspace="academy" />}
+        {group === "academy" && aTab !== "inbox" && <AcademyCampaign
+          view={aTab}
+          campaignId={campaignId}
+          onCampaignChange={setCampaignId}
+          onOpenTemplates={() => { setTemplatesFromCampaign(true); setATab("templates"); }}
+          onReturnToCampaign={templatesFromCampaign ? () => { setTemplatesFromCampaign(false); setATab("campaigns"); } : undefined}
+          onOpenInbox={phone => {
+            window.location.hash = `#workspace=academy&thread=${phone}`;
+            goAcademy("inbox");
+          }} />}
+        {group === "club" && tab === "bot-failures" && <BotFailuresPanel onOpenInbox={failure => {
           window.location.hash = `#thread=${failure.conversationKey}`;
           setTab("whatsapp-inbox");
         }} />}

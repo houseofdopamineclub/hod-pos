@@ -413,6 +413,7 @@ export async function serverRollbackBotInstructions(version: number): Promise<Bo
   return json.data as unknown as BotInstructionState;
 }
 
+export type InboxWorkspace = "club" | "academy";
 export interface WhatsAppInboxCursor {
   atMs: number;
   id: string;
@@ -443,6 +444,13 @@ export interface WhatsAppInboxConversation {
   botPaused: boolean;
   takeoverBy?: string;
   takeoverByName?: string;
+  workspace?: InboxWorkspace;
+  needsRouting?: boolean;
+  replyWindowOpen?: boolean;
+  replyWindowClosesAtMs?: number;
+  academyBlocked?: boolean;
+  academyQualified?: boolean;
+  lastInboundMetaTimestampMs?: number;
   botFailure?: {
     id: string;
     reason: string;
@@ -470,6 +478,7 @@ export interface WhatsAppInboxMessage {
   staffId?: string;
   staffName?: string;
   errorCode?: string;
+  workspace?: InboxWorkspace | "review";
 }
 
 export class WhatsAppInboxApiError extends Error {
@@ -495,6 +504,8 @@ async function whatsappInboxPost(body: Record<string, unknown>): Promise<Record<
   if (reason === "invalid_attachment") throw new WhatsAppInboxApiError(reason, "Attachment is invalid, unsafe, or larger than 5 MiB");
   if (reason === "reply_status_unknown") throw new WhatsAppInboxApiError(reason, "Delivery status is unknown. Do not send again; refresh this conversation.");
   if (reason === "reply_in_progress") throw new WhatsAppInboxApiError(reason, "This reply is still being processed. Do not send again; refresh shortly.");
+  if (reason === "academy_opted_out") throw new WhatsAppInboxApiError(reason, "This person opted out of HOD DJ Academy messages. Do not contact them.");
+  if (reason === "wrong_workspace") throw new WhatsAppInboxApiError(reason, "This message belongs to another inbox. Refresh and try again.");
   if (reason === "reply_retryable") throw new WhatsAppInboxApiError(reason, "WhatsApp rejected the reply before delivery. You may correct it and try again.");
   throw new WhatsAppInboxApiError(reason, "WhatsApp inbox service unavailable");
 }
@@ -502,8 +513,9 @@ async function whatsappInboxPost(body: Record<string, unknown>): Promise<Record<
 export async function serverFetchWhatsAppConversations(
   cursor: WhatsAppInboxCursor | null = null,
   pageSize = 30,
+  workspace: InboxWorkspace = "club",
 ): Promise<{ data: WhatsAppInboxConversation[]; nextCursor: WhatsAppInboxCursor | null }> {
-  const json = await whatsappInboxPost({ action: "list", cursor, pageSize });
+  const json = await whatsappInboxPost({ action: "list", cursor, pageSize, workspace });
   return {
     data: Array.isArray(json.data) ? json.data as unknown as WhatsAppInboxConversation[] : [],
     nextCursor: json.nextCursor && typeof json.nextCursor === "object"
@@ -513,8 +525,8 @@ export async function serverFetchWhatsAppConversations(
 }
 
 /** Exact Boss-authorised lookup for a campaign deep link, not a collection scan. */
-export async function serverFetchWhatsAppConversation(conversationId: string): Promise<WhatsAppInboxConversation> {
-  const json = await whatsappInboxPost({ action: "conversation", conversationId });
+export async function serverFetchWhatsAppConversation(conversationId: string, workspace: InboxWorkspace = "club"): Promise<WhatsAppInboxConversation> {
+  const json = await whatsappInboxPost({ action: "conversation", conversationId, workspace });
   if (!json.data || typeof json.data !== "object") throw new WhatsAppInboxApiError("not_found", "Conversation not found");
   return json.data as unknown as WhatsAppInboxConversation;
 }
@@ -523,12 +535,14 @@ export async function serverFetchWhatsAppMessages(
   conversationId: string,
   cursor: WhatsAppInboxCursor | null = null,
   pageSize = 50,
+  workspace: InboxWorkspace = "club",
 ): Promise<{ data: WhatsAppInboxMessage[]; nextCursor: WhatsAppInboxCursor | null }> {
   const json = await whatsappInboxPost({
     action: "messages",
     conversationId,
     cursor,
     pageSize,
+    workspace,
   });
   return {
     data: Array.isArray(json.data) ? json.data as unknown as WhatsAppInboxMessage[] : [],
@@ -547,12 +561,14 @@ export async function serverSendWhatsAppInboxReply(
     mimeType: string;
     base64: string;
   },
+  workspace: InboxWorkspace = "club",
 ): Promise<{ messageId: string; metaMessageId: string }> {
   const json = await whatsappInboxPost({
     action: "reply",
     conversationId,
     text,
     requestKey,
+    workspace,
     ...(attachment ? { attachment } : {}),
   });
   return {
@@ -569,8 +585,13 @@ export async function serverResumeWhatsAppBot(conversationId: string): Promise<v
   await whatsappInboxPost({ action: "resume", conversationId });
 }
 
-export async function serverMarkWhatsAppConversationRead(conversationId: string): Promise<void> {
-  await whatsappInboxPost({ action: "mark_read", conversationId });
+export async function serverMarkWhatsAppConversationRead(conversationId: string, workspace: InboxWorkspace = "club"): Promise<void> {
+  await whatsappInboxPost({ action: "mark_read", conversationId, workspace });
+}
+
+/** Moves only the chosen messages; history stays, the bot is never resumed. */
+export async function serverMoveWhatsAppMessages(conversationId: string, messageIds: string[], targetWorkspace: InboxWorkspace): Promise<void> {
+  await whatsappInboxPost({ action: "move_messages", conversationId, messageIds, targetWorkspace });
 }
 
 export async function serverAcknowledgeWhatsAppBotFailure(conversationId: string, failureId: string): Promise<void> {

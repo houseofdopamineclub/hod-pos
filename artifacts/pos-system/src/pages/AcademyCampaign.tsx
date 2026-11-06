@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import TemplateEditor, { RichText } from "@/components/academy/TemplateEditor";
+import TemplateEditor, { RichText, varsIn } from "@/components/academy/TemplateEditor";
 import { onAuthStateChanged } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import { useStaff } from "@/lib/staff-context";
 import {
   academyChat, academyExport, academyFollowUp, academyImport, academyList, academyPause,
   academyTemplateStatus, fileToBase64, currentUid, CATEGORY_LABEL, JOINING_LABEL, ADVANCE_LABEL, isQualified, human,
-  FOLLOW_UPS, DEFAULT_CAMPAIGN_ID, getWorkspace, createCampaign, launchPreview, startWithPreview, failureGroup, FAILURE_GROUP_LABEL,
+  FOLLOW_UPS, DEFAULT_CAMPAIGN_ID, getWorkspace, selectTemplate, type Template, createCampaign, launchPreview, startWithPreview, failureGroup, FAILURE_GROUP_LABEL,
   type FailureGroup, type CampaignSummary, type LaunchPreview, type AcademyChat, type AcademyCounts, type AcademyLead, type AcademyListResult, type ExportScope, type FollowUp,
 } from "@/lib/academy-campaign";
 
@@ -60,11 +60,21 @@ function download(filename: string, base64: string, mimeType: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: string) => void }) {
+export type AcademyView = "leads" | "campaigns" | "templates";
+const STEPS = ["Name", "Import", "Template", "Review", "Launch"];
+interface Props {
+  onOpenInbox: (phone: string) => void; view: AcademyView; campaignId: string; onCampaignChange: (id: string) => void;
+  onOpenTemplates: () => void; onReturnToCampaign?: () => void;
+}
+
+export default function AcademyCampaign({ onOpenInbox, view, campaignId, onCampaignChange, onOpenTemplates, onReturnToCampaign }: Props) {
   const { currentStaff } = useStaff();
-  const [campaignId, setCampaignId] = useState(DEFAULT_CAMPAIGN_ID);
   const campRef = useRef(campaignId); campRef.current = campaignId;
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [step, setStep] = useState(0);
+  const [pick, setPick] = useState<string | null>(null);
+  const [pickAck, setPickAck] = useState(false);
   const [newName, setNewName] = useState("");
   const [preview, setPreview] = useState<LaunchPreview | null>(null);
   const [failGroup, setFailGroup] = useState<FailureGroup | "any">("any");
@@ -102,12 +112,11 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
 
   const loadCampaigns = async () => {
     const sid = ident();
-    try { const w = await getWorkspace(); if (live(sid)) setCampaigns(w.campaigns); } catch { /* list still usable with default */ }
+    try { const w = await getWorkspace(); if (live(sid)) { setCampaigns(w.campaigns); setTemplates(w.templates); } } catch { /* list still usable with default */ }
   };
   const switchCampaign = (id: string) => {
     if (id === campRef.current) return;
-    campRef.current = id; setCampaignId(id); clearAll();
-    if (staffRef.current && currentUid()) void load(); // read-only list; never imports or sends
+    onCampaignChange(id); // parent owns the ID; the effect below reloads read-only data
   };
   const load = async () => {
     const req = ++reqRef.current; const sid = ident();
@@ -131,6 +140,12 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
     if (uid !== uidRef.current) { uidRef.current = uid; clearAll(); if (uid && staffRef.current) { void load(); void loadCampaigns(); } }
   }), []);
   useEffect(() => { clearAll(); if (staffId && currentUid()) { void load(); void loadCampaigns(); } }, [staffId]);
+  const prevCamp = useRef(campaignId);
+  useEffect(() => {
+    if (prevCamp.current === campaignId) return; prevCamp.current = campaignId;
+    clearAll(); setPick(null); setPickAck(false);
+    if (staffRef.current && currentUid()) { void load(); void loadCampaigns(); } // read-only; never imports or sends
+  }, [campaignId]);
 
   // Keep the page cream behind the campaign scroller while mounted (restored on leave).
   useEffect(() => {
@@ -196,6 +211,7 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
   const visible = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE);
   const running = (campaign?.state || "").toLowerCase() === "running";
   const approved = ((selTpl?.status || campaign?.templateStatus) || "").toUpperCase() === "APPROVED";
+  const pickable = templates.filter(t => t.status === "APPROVED" && t.matches === true && t.actualCategory === "MARKETING" && t.button?.type === "ACADEMY" && varsIn(t.body || "").every(n => n <= 1));
   const tile = TILES.find(t => t.key === filter);
   const heading = filter === "all" ? "All leads" : tile?.heading || "Leads";
 
@@ -220,6 +236,16 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
         {notice && <p role="status" className="border-2 border-black bg-[#C4F1F9] p-2 text-xs font-bold" data-testid="status-academy-notice">{notice}</p>}
         {campaign?.lastError && <p className="border-2 border-black bg-[#FFF9C4] p-2 text-xs font-bold" data-testid="text-last-error">Last campaign error: {campaign.lastError}</p>}
 
+        {view === "campaigns" && <>
+          <nav aria-label="Campaign steps" className="grid grid-cols-5 gap-1" data-testid="nav-campaign-steps">
+            {STEPS.map((label, i) => (
+              <button key={label} onClick={() => setStep(i)} aria-current={step === i ? "step" : undefined}
+                className={`border-2 border-black px-1 py-2 text-[10px] md:text-xs font-black uppercase ${step === i ? "bg-black text-white" : i < step ? "bg-[#B8F2E6]" : "bg-white"}`} data-testid={`button-step-${i}`}>
+                {i + 1}. {label}
+              </button>
+            ))}
+          </nav>
+          {step === 0 && <>
         <section aria-label="Campaigns" className="border-2 border-black bg-white shadow-[4px_4px_0_#000] p-3 flex flex-wrap items-end gap-3">
           <label className="text-xs font-black uppercase flex flex-col gap-1 min-w-[220px]">Campaign
             <select value={campaignId} disabled={!!busy} onChange={e => switchCampaign(e.target.value)} className="border-2 border-black bg-white px-2 py-1.5 font-black text-xs" data-testid="select-campaign">
@@ -235,29 +261,17 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
           <p className="text-[11px] font-bold basis-full">Switching campaigns only changes what you see. It never imports, selects a template or sends.</p>
         </section>
 
-        <section aria-label="Lead counts" className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-            {TILES.map(t => {
-              const active = filter === t.key;
-              return (
-                <button key={t.key} onClick={() => selectFilter(t.key)} aria-pressed={active}
-                  className={`border-2 border-black p-3 text-left transition-transform focus-visible:outline focus-visible:outline-2 focus-visible:outline-black ${active ? "-translate-x-[2px] -translate-y-[2px] shadow-[4px_4px_0_#000] ring-2 ring-black" : "shadow-[2px_2px_0_#000] hover:-translate-y-px"}`}
-                  style={{ background: t.bg }} data-testid={`tile-count-${t.key}`}>
-                  {counts ? <span className="block text-2xl font-black tabular-nums" data-testid={`text-count-${t.key}`}>{counts[t.key]}</span>
-                    : <span className="block h-8 w-12 bg-black/10 animate-pulse" />}
-                  <span className="block text-[10px] font-black uppercase tracking-wider mt-1">{t.label}</span>
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button className={`${btn} ${filter === "all" ? "bg-black text-white" : "bg-white"}`} onClick={() => selectFilter("all")} aria-pressed={filter === "all"} data-testid="button-show-all">Show all leads</button>
-            <p className="text-[11px] font-bold">Sent means Meta accepted the message; it can overlap with later delivery failures. Read is included in Delivered. Sending is in progress and is not the same as Unknown.</p>
-          </div>
-          {(counts?.unknown || 0) > 0 && <p className="border-2 border-black bg-[#E0D6FF] p-2 text-xs font-bold">Unknown means Meta did not confirm whether the message was sent. These are never retried automatically. Check with the lead before contacting again.</p>}
-        </section>
-
-        <div className="grid gap-4 lg:grid-cols-[1fr_1.1fr]">
+          {campaigns.length > 0 && <ul className="grid gap-2 sm:grid-cols-2" data-testid="list-campaigns">
+            {campaigns.map(c => (
+              <li key={c.id}><button onClick={() => switchCampaign(c.id)} disabled={!!busy} aria-pressed={c.id === campaignId}
+                className={`w-full text-left border-2 border-black p-2 text-xs ${c.id === campaignId ? "bg-[#FF90E8] shadow-[3px_3px_0_#000]" : "bg-white"}`} data-testid={`row-campaign-${c.id}`}>
+                <span className="block font-black">{c.name || c.id}</span>
+                <span className="block font-bold opacity-70">{human(String(c.state || "")) || "idle"}{c.selectedTemplateId ? " · template chosen" : " · no template"}</span>
+              </button></li>
+            ))}
+          </ul>}
+          </>}
+          {step === 1 && <div className="flex flex-col gap-2">
           <section className="border-2 border-black bg-white shadow-[4px_4px_0_#000]">
             <h3 className="border-b-2 border-black bg-[#F2C744] px-3 py-2 text-sm font-black uppercase">Import Meta leads</h3>
             <div className="p-3 flex flex-col gap-3">
@@ -280,8 +294,9 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
             </div>
           </section>
 
-          <section className="border-2 border-black bg-white shadow-[4px_4px_0_#000]">
-            <h3 className="border-b-2 border-black bg-[#90A8ED] px-3 py-2 text-sm font-black uppercase">WhatsApp invite</h3>
+          </div>}
+          {step === 2 && <section className="border-2 border-black bg-white shadow-[4px_4px_0_#000]">
+            <h3 className="border-b-2 border-black bg-[#90A8ED] px-3 py-2 text-sm font-black uppercase">Invite template for "{campName}"</h3>
             <div className="p-3 flex flex-col gap-3">
               {selTpl ? <>
                 <p className="text-[11px] font-black uppercase" data-testid="text-selected-template">Selected: {selTpl.name} · {selTpl.category || "—"} · {selTpl.status || "—"}</p>
@@ -290,7 +305,40 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
                   {selTpl.button && selTpl.button.type !== "NONE" && <div className="mt-2 border-t border-black/30 pt-2 text-center font-black text-[#075E54]">{selTpl.button.text}</div>}
                 </div>
               </> : <p className="border-2 border-dashed border-black p-3 text-xs font-bold" data-testid="text-no-template">{data ? "No template selected for this campaign. Pick an approved Marketing template below." : "Loading template…"}</p>}
-              <p className="border-2 border-black bg-[#F4F4F0] p-2 text-[11px] font-bold" data-testid="text-routing-note">Replies from academy leads are routed to admissions with the venue bot paused, so they never get venue auto-replies. Answer them from WhatsApp Inbox.</p>
+
+              <p className="text-xs font-black uppercase">Approved templates you can use</p>
+              {pickable.length === 0 && <p className="border-2 border-dashed border-black p-3 text-xs font-bold">No approved Marketing template with the Academy button yet. Create one and submit it to Meta.</p>}
+              <ul className="flex flex-col gap-2">
+                {pickable.map(t => (
+                  <li key={t.id} className={`border-2 border-black p-2 text-xs ${pick === t.id ? "bg-[#FFF9C4]" : "bg-[#F4F4F0]"}`}>
+                    <label className="flex items-start gap-2 font-bold"><input type="radio" name="pick-template" checked={pick === t.id} onChange={() => { setPick(t.id); setPickAck(false); }} className="mt-0.5 accent-black" data-testid={`radio-template-${t.id}`} />
+                      <span className="min-w-0"><span className="font-black">{t.label || t.name}</span>{t.id === campaign?.selectedTemplateId && <span className="ml-1 border border-black bg-black text-white px-1 text-[10px] font-black uppercase">Selected</span>}
+                        <span className="block font-medium opacity-80 line-clamp-2">{t.body}</span></span></label>
+                  </li>
+                ))}
+              </ul>
+              {pick && pick !== campaign?.selectedTemplateId && <>
+                <label className="flex items-start gap-2 text-xs font-bold"><input type="checkbox" checked={pickAck} onChange={e => setPickAck(e.target.checked)} className="mt-0.5 h-4 w-4 accent-black" data-testid="checkbox-pick-ack" />Future invites in "{campName}" use this template. Nothing is sent now.</label>
+                <button className={`${btn} bg-[#23A094] text-white self-start`} disabled={!pickAck || !!busy} onClick={() => { const id = pick; void run("pick", async () => { await selectTemplate(id, sid0()); return () => { setPick(null); setPickAck(false); return "Template selected. No messages were sent."; }; }); }} data-testid="button-pick-template">{busy === "pick" ? "Selecting…" : "Use this template"}</button>
+              </>}
+              <button className={`${btn} bg-white self-start`} onClick={onOpenTemplates} data-testid="button-create-template">Create or edit templates</button>
+            </div>
+          </section>}
+          {step === 3 && <section className="border-2 border-black bg-white shadow-[4px_4px_0_#000] p-3 flex flex-col gap-3" data-testid="panel-review">
+            <h3 className="text-sm font-black uppercase">Review "{campName}"</h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {([["Imported", counts?.imported], ["Pending", counts?.pending], ["Sent", counts?.sent], ["Opt-outs", counts?.optedOut]] as const).map(([l, v]) => (
+                <div key={l} className="border-2 border-black bg-[#F4F4F0] p-2"><span className="block text-xl font-black tabular-nums">{v ?? "—"}</span><span className="text-[10px] font-black uppercase">{l}</span></div>
+              ))}
+            </div>
+            <p className="text-xs font-bold">Template: {selTpl ? `${selTpl.name} (${selTpl.status || "—"})` : "none selected"}</p>
+            {!selTpl && <p className="text-xs font-bold text-[#B83227]">Pick a template in step 3 before launching.</p>}
+            <p className="text-[11px] font-bold">The next step asks the server for a launch preview with the exact recipients and message. Nothing is sent until you confirm.</p>
+          </section>}
+          {step === 4 && <section className="border-2 border-black bg-white shadow-[4px_4px_0_#000]">
+            <h3 className="border-b-2 border-black bg-[#FF90E8] px-3 py-2 text-sm font-black uppercase">Launch</h3>
+            <div className="p-3 flex flex-col gap-3">
+              <p className="border-2 border-black bg-[#F4F4F0] p-2 text-[11px] font-bold" data-testid="text-routing-note">Replies from academy leads are routed to admissions with the venue bot paused, so they never get venue auto-replies. Answer them from the DJ Academy inbox.</p>
               <div className="flex flex-wrap gap-2">
                 <button className={`${btn} bg-white`} disabled={!!busy} onClick={() => void run("tpl", async () => { const t = await academyTemplateStatus(sid0()); return () => `Template status: ${t}`; })} data-testid="button-template-status">{busy === "tpl" ? "Checking…" : "Check Meta status"}</button>
                 {running
@@ -320,13 +368,45 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
                   </div>
                 </div>
               )}
-            </div>
-          </section>
-        </div>
 
+            </div>
+          </section>}
+          <div className="flex justify-between gap-2">
+            <button className={`${btn} bg-white`} disabled={step === 0} onClick={() => setStep(step - 1)} data-testid="button-step-back">Back</button>
+            {step < 4 && <button className={`${btn} bg-black text-white`} onClick={() => setStep(step + 1)} data-testid="button-step-next">Next: {STEPS[step + 1]}</button>}
+          </div>
+        </>}
+
+        {view === "templates" && <>
+          {onReturnToCampaign && <button className={`${btn} bg-[#F2C744] self-start`} onClick={onReturnToCampaign} data-testid="button-return-campaign">Return to campaign "{campName}"</button>}
         {staffId && uidNow && <TemplateEditor key={`${uidNow}-${staffId}-${campaignId}`} campaignId={campaignId} campaignName={campName}
-          selectedTemplateId={campaign?.selectedTemplateId ?? (selTpl?.id || null)} onSelected={() => void load()}
+          selectedTemplateId={campaign?.selectedTemplateId ?? (selTpl?.id || null)} onSelected={() => { void load(); void loadCampaigns(); }}
           isLive={() => mounted.current && staffRef.current === staffId && campRef.current === campaignId && currentUid() === uidNow && uidRef.current === uidNow} />}
+
+        </>}
+
+        {view === "leads" && <>
+        <section aria-label="Lead counts" className="flex flex-col gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+            {TILES.map(t => {
+              const active = filter === t.key;
+              return (
+                <button key={t.key} onClick={() => selectFilter(t.key)} aria-pressed={active}
+                  className={`border-2 border-black p-3 text-left transition-transform focus-visible:outline focus-visible:outline-2 focus-visible:outline-black ${active ? "-translate-x-[2px] -translate-y-[2px] shadow-[4px_4px_0_#000] ring-2 ring-black" : "shadow-[2px_2px_0_#000] hover:-translate-y-px"}`}
+                  style={{ background: t.bg }} data-testid={`tile-count-${t.key}`}>
+                  {counts ? <span className="block text-2xl font-black tabular-nums" data-testid={`text-count-${t.key}`}>{counts[t.key]}</span>
+                    : <span className="block h-8 w-12 bg-black/10 animate-pulse" />}
+                  <span className="block text-[10px] font-black uppercase tracking-wider mt-1">{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className={`${btn} ${filter === "all" ? "bg-black text-white" : "bg-white"}`} onClick={() => selectFilter("all")} aria-pressed={filter === "all"} data-testid="button-show-all">Show all leads</button>
+            <p className="text-[11px] font-bold">Sent means Meta accepted the message; it can overlap with later delivery failures. Read is included in Delivered. Sending is in progress and is not the same as Unknown.</p>
+          </div>
+          {(counts?.unknown || 0) > 0 && <p className="border-2 border-black bg-[#E0D6FF] p-2 text-xs font-bold">Unknown means Meta did not confirm whether the message was sent. These are never retried automatically. Check with the lead before contacting again.</p>}
+        </section>
 
         <section ref={resultsRef} className="border-2 border-black bg-white shadow-[4px_4px_0_#000] scroll-mt-3" aria-live="polite">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-black px-3 py-2" style={{ background: tile?.bg || "#C4F1F9" }}>
@@ -353,7 +433,7 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
             {data && filtered.length === 0 && (
               <div className="border-2 border-dashed border-black p-6 text-center" data-testid="status-leads-empty">
                 <p className="text-sm font-black uppercase">{data.leads.length ? "No one in this view" : "No leads yet"}</p>
-                <p className="text-xs font-bold mt-1">{data.leads.length ? "Pick another count or show all leads." : "Import a Meta lead export above to start the waitlist."}</p>
+                <p className="text-xs font-bold mt-1">{data.leads.length ? "Pick another count or show all leads." : "Import a Meta lead export in Campaigns to start the waitlist."}</p>
               </div>
             )}
             <ul className="flex flex-col gap-2">
@@ -378,6 +458,7 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
                           {FOLLOW_UPS.map(f => <option key={f} value={f}>{FU_LABEL[f]}</option>)}
                         </select>
                       </label>
+                      <a href={`tel:+${l.phone.replace(/[^\d]/g, "")}`} className={`${btn} bg-white py-1.5`} data-testid={`link-call-${l.id}`}>Call</a>
                       <button className={`${btn} bg-[#DCF8C6] py-1.5`} disabled={!!busy} onClick={() => void openChat(l)} data-testid={`button-chat-${l.id}`}>{busy === `chat-${l.id}` ? "Checking…" : "Open WhatsApp chat"}</button>
                     </div>
                   </div>
@@ -410,6 +491,7 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
             )}
           </div>
         </section>
+        </>}
       </div>
     </div>
   );

@@ -15,10 +15,25 @@ import {
   serverResumeWhatsAppBot,
   serverMarkWhatsAppConversationRead,
   serverAcknowledgeWhatsAppBotFailure,
+  serverMoveWhatsAppMessages,
+  type InboxWorkspace,
   type WhatsAppInboxConversation,
   type WhatsAppInboxMessage,
   type WhatsAppInboxCursor,
 } from "@/lib/staff-auth";
+import { AcademyLeadDetails, AcademyTemplateFollowUp } from "@/components/academy/AcademyInboxPanels";
+
+/** Club uses "#thread=ID"; Academy uses "#workspace=academy&thread=ID". A hash for the other inbox is ignored. */
+export function threadFromHash(hash: string, workspace: InboxWorkspace): string | null {
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const ws = params.get("workspace") || "club";
+  if (ws !== workspace) return null;
+  return params.get("thread") || null;
+}
+export function threadHash(threadId: string, workspace: InboxWorkspace) {
+  return workspace === "academy" ? `#workspace=academy&thread=${threadId}` : `#thread=${threadId}`;
+}
+const MSG_WS_LABEL: Record<string, string> = { club: "Club", academy: "Academy", review: "Needs routing" };
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const ATTACHMENT_MIMES: Record<string, string> = {
@@ -98,6 +113,23 @@ export function messageReloadState(
   return { messages: [...response.data].reverse(), msgCursor: response.nextCursor, hasMoreMsg: !!response.nextCursor };
 }
 
+// Scoped pages can be empty while the raw cursor continues (e.g. old campaign
+// outbounds filling the first pages). Follow at most 5 empty pages per request.
+const MAX_EMPTY_PAGE_HOPS = 5;
+async function fetchUntilRows<T>(
+  first: WhatsAppInboxCursor | null,
+  fetchPage: (c: WhatsAppInboxCursor | null) => Promise<{ data: T[]; nextCursor: WhatsAppInboxCursor | null }>,
+  stillCurrent: () => boolean,
+) {
+  let res = await fetchPage(first);
+  let hops = 0;
+  while (res.data.length === 0 && res.nextCursor && hops < MAX_EMPTY_PAGE_HOPS && stillCurrent()) {
+    hops += 1;
+    res = await fetchPage(res.nextCursor);
+  }
+  return res;
+}
+
 function formatTime(ms: number) {
   if (!ms) return "";
   const d = new Date(ms);
@@ -108,11 +140,17 @@ function formatTime(ms: number) {
   return d.toLocaleDateString("en-IN", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-export default function WhatsAppInboxPage() {
+export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: InboxWorkspace } = {}) {
   const { currentStaff } = useStaff();
   const staffId = currentStaff?.id || null;
   const firebaseUid = auth.currentUser?.uid || null;
-  const sessionIdentity = staffId ? `${staffId}:${firebaseUid || "firebase-pending"}` : null;
+  // Workspace is part of the identity so caches, fences and drafts never mix Club and Academy.
+  const sessionIdentity = staffId ? `${staffId}:${firebaseUid || "firebase-pending"}:${workspace}` : null;
+  const [moveMode, setMoveMode] = useState(false);
+  const [selectedMsgs, setSelectedMsgs] = useState<Set<string>>(new Set());
+  const [moving, setMoving] = useState(false);
+  const [moveError, setMoveError] = useState("");
+  const [showDetails, setShowDetails] = useState(false);
   const [conversations, setConversations] = useState<WhatsAppInboxConversation[]>([]);
   const [convCursor, setConvCursor] = useState<WhatsAppInboxCursor | null>(null);
   const [hasMoreConv, setHasMoreConv] = useState(false);
@@ -122,6 +160,7 @@ export default function WhatsAppInboxPage() {
   const [reviewError, setReviewError] = useState<{ conversationId: string; failureId: string; message: string } | null>(null);
 
   const [search, setSearch] = useState("");
+  const [inboxFilter,setInboxFilter]=useState("all");
   // Summary for a deep-linked thread that is not in the loaded list page.
   const [deepLinked, setDeepLinked] = useState<{ identity: string; conv: WhatsAppInboxConversation } | null>(null);
   const deepLinkAttemptRef = useRef<string | null>(null);
@@ -258,7 +297,7 @@ export default function WhatsAppInboxPage() {
   useEffect(() => {
     const onHashChange = () => {
       const hash = window.location.hash;
-      const threadId = hash.startsWith("#thread=") ? hash.replace("#thread=", "") : null;
+      const threadId = threadFromHash(hash, workspace);
       if (threadId !== activeThreadId) {
         if (!threadId) historyPushedRef.current = false;
         handleSelectThreadInternal(threadId);
@@ -268,7 +307,7 @@ export default function WhatsAppInboxPage() {
 
     // Initial check
     const initialHash = window.location.hash;
-    const initialThreadId = initialHash.startsWith("#thread=") ? initialHash.replace("#thread=", "") : null;
+    const initialThreadId = threadFromHash(initialHash, workspace);
     if (initialThreadId && initialThreadId !== activeThreadId) {
       handleSelectThreadInternal(initialThreadId);
     }
@@ -352,7 +391,7 @@ export default function WhatsAppInboxPage() {
     }
 
     try {
-      const res = await serverFetchWhatsAppConversations(cursor, 30);
+      const res = await fetchUntilRows(cursor, c => serverFetchWhatsAppConversations(c, 30, workspace), isCurrent);
       if (!isCurrent()) return;
       const page: ConversationPage = { data: [...res.data], nextCursor: res.nextCursor };
       conversationCache.write(identity, cursorCacheKey(cursor), page);
@@ -392,7 +431,7 @@ export default function WhatsAppInboxPage() {
       activeThreadReqGenRef.current === reqGen;
     setMsgError("");
     try {
-      const res = await serverFetchWhatsAppMessages(threadId, cursor, 50);
+      const res = await fetchUntilRows(cursor, c => serverFetchWhatsAppMessages(threadId, c, 50, workspace), isCurrent);
       if (!isCurrent()) return; // Stale request guard
       const page: MessagePage = { data: [...res.data], nextCursor: res.nextCursor };
       messageCache.write(identity, `messages:${threadId}:${cursorCacheKey(cursor)}`, page);
@@ -479,10 +518,10 @@ export default function WhatsAppInboxPage() {
   const handleSelectThread = (threadId: string) => {
     if (activeThreadId) {
       // Replace state to avoid double back button history
-      window.history.replaceState(null, "", `#thread=${threadId}`);
+      window.history.replaceState(null, "", threadHash(threadId, workspace));
       handleSelectThreadInternal(threadId);
     } else {
-      window.location.hash = `#thread=${threadId}`;
+      window.location.hash = threadHash(threadId, workspace);
       historyPushedRef.current = true;
     }
   };
@@ -508,6 +547,10 @@ export default function WhatsAppInboxPage() {
     if (fileInputRef.current) fileInputRef.current.value = "";
     setSendError("");
     setReviewError(null);
+    setMoveMode(false);
+    setSelectedMsgs(new Set());
+    setMoveError("");
+    setShowDetails(false);
 
     if (threadId) {
       isFirstLoadRef.current = true;
@@ -533,7 +576,7 @@ export default function WhatsAppInboxPage() {
       if (conv && conv.unreadCount > 0 && !pendingMarkReadRef.current.has(threadId)) {
         pendingMarkReadRef.current.add(threadId);
         const authGeneration = authGenerationRef.current;
-        serverMarkWhatsAppConversationRead(threadId).then(() => {
+        serverMarkWhatsAppConversationRead(threadId, workspace).then(() => {
           if (identityRef.current !== sessionIdentity || authGenerationRef.current !== authGeneration) return;
           conversationCache.update(sessionIdentity, page => ({
             ...page,
@@ -549,7 +592,7 @@ export default function WhatsAppInboxPage() {
   };
 
   const handleBackToList = () => {
-    if (historyPushedRef.current && window.location.hash.startsWith("#thread=")) {
+    if (historyPushedRef.current && threadFromHash(window.location.hash, workspace) !== null) {
       window.history.back();
       // historyPushedRef will be set to false in hashchange listener
     } else {
@@ -595,7 +638,7 @@ export default function WhatsAppInboxPage() {
         activeThreadRef.current !== activeThreadId ||
         activeThreadReqGenRef.current !== currentReqGen
       ) return;
-      await serverSendWhatsAppInboxReply(activeThreadId, text, currentReqKey, encodedAttachment);
+      await serverSendWhatsAppInboxReply(activeThreadId, text, currentReqKey, encodedAttachment, workspace);
 
       if (
         activeThreadReqGenRef.current !== currentReqGen ||
@@ -618,7 +661,7 @@ export default function WhatsAppInboxPage() {
           authGenerationRef.current !== currentAuthGeneration ||
           activeThreadRef.current !== activeThreadId
         ) return;
-        serverFetchWhatsAppMessages(activeThreadId, null, 50).then(res => {
+        serverFetchWhatsAppMessages(activeThreadId, null, 50, workspace).then(res => {
           if (
             activeThreadReqGenRef.current === currentReqGen &&
             identityRef.current === currentIdentity &&
@@ -706,7 +749,7 @@ export default function WhatsAppInboxPage() {
   };
 
   const handleResumeBot = async () => {
-    if (!activeThreadId) return;
+    if (!activeThreadId || workspace !== "club") return; // Academy never resumes the venue bot
     const identity = sessionIdentity;
     const authGeneration = authGenerationRef.current;
     try {
@@ -755,6 +798,34 @@ export default function WhatsAppInboxPage() {
     }
   };
 
+  const handleMoveMessages = async (target: InboxWorkspace) => {
+    if (!activeThreadId || moving || selectedMsgs.size === 0) return;
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    const threadId = activeThreadId;
+    const reqGen = activeThreadReqGenRef.current;
+    const ids = [...selectedMsgs];
+    const fresh = () => identityRef.current === identity && authGenerationRef.current === authGeneration &&
+      activeThreadRef.current === threadId && activeThreadReqGenRef.current === reqGen;
+    setMoving(true);
+    setMoveError("");
+    try {
+      await serverMoveWhatsAppMessages(threadId, ids, target);
+      if (!fresh()) return;
+      setSelectedMsgs(new Set());
+      setMoveMode(false);
+      if (identity) {
+        messageCache.invalidate(identity, `messages:${threadId}:${WHATSAPP_FIRST_PAGE_KEY}`);
+        conversationCache.markStale(identity, WHATSAPP_FIRST_PAGE_KEY);
+      }
+      await handleManualRefresh();
+    } catch (e) {
+      if (fresh()) setMoveError(e instanceof Error ? e.message : "Could not move messages.");
+    } finally {
+      if (identityRef.current === identity && authGenerationRef.current === authGeneration) setMoving(false);
+    }
+  };
+
   const loadMoreMessages = async () => {
     if (!activeThreadId || !msgCursor || msgLoading) return;
     const reqGen = activeThreadReqGenRef.current;
@@ -764,7 +835,8 @@ export default function WhatsAppInboxPage() {
     setMsgLoading(true);
     setMsgError("");
     try {
-      const res = await serverFetchWhatsAppMessages(activeThreadId, msgCursor, 50);
+      const res = await fetchUntilRows(msgCursor, c => serverFetchWhatsAppMessages(activeThreadId, c, 50, workspace), () =>
+        activeThreadReqGenRef.current === reqGen && identityRef.current === identity && authGenerationRef.current === authGeneration);
       if (
         activeThreadReqGenRef.current !== reqGen ||
         identityRef.current !== identity ||
@@ -806,7 +878,8 @@ export default function WhatsAppInboxPage() {
     setConvLoading(true);
     setConvError("");
     try {
-      const res = await serverFetchWhatsAppConversations(convCursor, 30);
+      const res = await fetchUntilRows(convCursor, c => serverFetchWhatsAppConversations(c, 30, workspace), () =>
+        identityRef.current === identity && authGenerationRef.current === authGeneration && convRequestGenRef.current === requestGeneration);
       if (
         identityRef.current !== identity ||
         authGenerationRef.current !== authGeneration ||
@@ -859,7 +932,7 @@ export default function WhatsAppInboxPage() {
     const authGeneration = authGenerationRef.current;
     const threadId = activeThreadId;
     const uid = auth.currentUser?.uid || null;
-    serverFetchWhatsAppConversation(threadId).then(conv => {
+    serverFetchWhatsAppConversation(threadId, workspace).then(conv => {
       if (identityRef.current !== identity || authGenerationRef.current !== authGeneration) return;
       if ((auth.currentUser?.uid || null) !== uid || activeThreadRef.current !== threadId) return;
       if (conv && conv.id === threadId) setDeepLinked({ identity, conv });
@@ -882,7 +955,23 @@ export default function WhatsAppInboxPage() {
   const activeConv = viewConversations.find(c => c.id === viewActiveThreadId)
     || (deepLinked && deepLinked.identity === sessionIdentity && deepLinked.conv.id === viewActiveThreadId ? deepLinked.conv : undefined);
 
+  const academy = workspace === "academy";
+  const blocked = academy && activeConv?.academyBlocked === true;
+  const metaTs = activeConv?.lastInboundMetaTimestampMs;
+  const closesAtMs = activeConv?.replyWindowClosesAtMs || (metaTs ? metaTs + 24 * 60 * 60 * 1000 : 0);
+  // Server field is authoritative; the Meta-timestamp check is a fallback during rollout.
+  const windowClosed = activeConv?.replyWindowOpen === false || (activeConv?.replyWindowOpen === undefined && !!metaTs && Date.now() >= closesAtMs);
+  const panelGuard = (() => {
+    const id = sessionIdentity; const gen = authGenerationRef.current; const t = viewActiveThreadId;
+    return () => identityRef.current === id && authGenerationRef.current === gen && activeThreadRef.current === t;
+  })();
+  const panelKey = `${sessionIdentity}|${viewActiveThreadId}`;
+  const activePhone = activeConv?.phone || viewActiveThreadId || "";
+
   const displayedConversations = viewConversations.filter(c => {
+    if(inboxFilter==="unread"&&!(c.unreadCount>0))return false;
+    if(inboxFilter==="needs-reply"&&c.lastMessageDirection!=="inbound")return false;
+    if(inboxFilter==="qualified"&&!c.academyQualified)return false;
     if (!search) return true;
     const term = search.toLowerCase();
     return (c.profileName || "").toLowerCase().includes(term) || (c.phone || "").toLowerCase().includes(term);
@@ -894,7 +983,7 @@ export default function WhatsAppInboxPage() {
       {/* Header Diagnostics */}
           <div className={`items-center justify-between p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] ${viewActiveThreadId ? 'hidden md:flex' : 'flex'}`}>
         <div className="flex flex-wrap items-center gap-2 md:gap-3">
-          <div className="font-black uppercase text-sm md:text-lg">Inbox Cockpit</div>
+          <div className="font-black uppercase text-sm md:text-lg" data-testid="text-inbox-title">{academy ? "Academy Inbox" : "Club Inbox"}</div>
           <div className="text-[10px] md:text-xs font-bold bg-white px-2 py-1 border-2 border-black">
             {conversations.length} Threads
           </div>
@@ -934,6 +1023,11 @@ export default function WhatsAppInboxPage() {
               className="w-full p-2 text-xs md:text-sm font-bold border-2 border-black focus:outline-none focus:ring-2 focus:ring-[#FF90E8] shadow-[2px_2px_0px_#000]"
               data-testid="input-search-conversations"
             />
+            <select aria-label="Filter conversations" value={inboxFilter} onChange={e=>setInboxFilter(e.target.value)}
+              className="mt-2 w-full border-2 border-black bg-white px-2 py-1 text-xs font-bold" data-testid="select-inbox-filter">
+              <option value="all">All conversations</option><option value="unread">Unread</option>
+              <option value="needs-reply">Needs reply</option>{workspace==="academy"&&<option value="qualified">Qualified leads</option>}
+            </select>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-2 md:px-3 md:pb-3 flex flex-col gap-2" style={{ WebkitOverflowScrolling: "touch" }}>
             {convError && (
@@ -947,7 +1041,7 @@ export default function WhatsAppInboxPage() {
               </div>
             )}
             {displayedConversations.length === 0 && !convLoading && (
-              <div className="p-4 text-center text-sm font-bold text-gray-500">No conversations found.</div>
+              <div className="p-4 text-center text-sm font-bold text-gray-500" data-testid="status-conversations-empty">{hasMoreConv ? "No conversations in the loaded pages. Older ones may exist; use Load More." : "No conversations found."}</div>
             )}
             {displayedConversations.map(c => {
               const isActive = c.id === viewActiveThreadId;
@@ -1001,6 +1095,12 @@ export default function WhatsAppInboxPage() {
                       </div>
                     )}
                   </div>
+                  {(c.needsRouting || c.academyBlocked) && (
+                    <div className="flex flex-wrap gap-1">
+                      {c.needsRouting && <span className="border border-black bg-[#E0D6FF] px-1.5 py-0.5 text-[10px] font-black uppercase" data-testid={`badge-needs-routing-${c.id}`}>Needs routing</span>}
+                      {academy && c.academyBlocked && <span className="border border-black bg-[#D9D9D2] px-1.5 py-0.5 text-[10px] font-black uppercase" data-testid={`badge-academy-blocked-${c.id}`}>Opted out</span>}
+                    </div>
+                  )}
                   {c.botFailure?.unresolved === true && (
                     <div className="self-start border border-[#B83227] bg-[#FFF0F0] px-1.5 py-0.5 text-[10px] font-black text-[#B83227]" data-testid={`badge-bot-failure-${c.id}`}>
                       Bot needs review
@@ -1053,8 +1153,30 @@ export default function WhatsAppInboxPage() {
                     <div className="text-[10px] md:text-xs font-bold text-gray-600 truncate">{activeConv?.phone}</div>
                   </div>
                 </div>
-                <div className="flex-shrink-0 ml-2">
-                  {activeConv?.botPaused ? (
+                <div className="flex-shrink-0 ml-2 flex items-center gap-2">
+                  {academy && (
+                    <button
+                      onClick={() => setShowDetails(v => !v)}
+                      aria-pressed={showDetails}
+                      className="xl:hidden px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-black uppercase bg-white border-2 border-black shadow-[2px_2px_0px_#000]"
+                      data-testid="button-toggle-lead-details"
+                    >
+                      {showDetails ? "Chat" : "Lead"}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => { setMoveMode(v => !v); setSelectedMsgs(new Set()); setMoveError(""); }}
+                    aria-pressed={moveMode}
+                    className={`px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-black uppercase border-2 border-black shadow-[2px_2px_0px_#000] ${moveMode ? "bg-black text-white" : "bg-white"}`}
+                    data-testid="button-move-mode"
+                  >
+                    {moveMode ? "Cancel move" : "Move"}
+                  </button>
+                  {academy ? (
+                    activeConv?.botPaused
+                      ? <span className="px-2 py-1.5 text-[10px] md:text-xs font-black uppercase bg-[#F4F4F0] border-2 border-black" data-testid="status-academy-bot-paused">Venue bot off</span>
+                      : <button onClick={handleTakeOver} className="px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-black uppercase bg-[#FFC900] text-black border-2 border-black shadow-[2px_2px_0px_#000]" data-testid="button-take-over">Take Over</button>
+                  ) : activeConv?.botPaused ? (
                     <button
                       onClick={handleResumeBot}
                       className="px-2 md:px-3 py-1.5 text-[10px] md:text-xs font-black uppercase bg-[#23A094] text-white border-2 border-black hover:-translate-y-px transition-transform shadow-[2px_2px_0px_#000] active:translate-y-0 active:shadow-none"
@@ -1097,9 +1219,31 @@ export default function WhatsAppInboxPage() {
                 </div>
               )}
 
+              {moveMode && (
+                <div className="flex-none border-b-2 border-black bg-[#E0D6FF] p-2 text-xs flex flex-wrap items-center gap-2" data-testid="panel-move-messages">
+                  <span className="font-black">{selectedMsgs.size} selected.</span>
+                  <span className="font-bold">Moves only the selected messages. History is kept and the bot is not resumed.</span>
+                  {(["club", "academy"] as InboxWorkspace[]).map(target => (
+                    <button key={target} type="button" disabled={moving || selectedMsgs.size === 0}
+                      onClick={() => void handleMoveMessages(target)}
+                      className="border-2 border-black bg-white px-2 py-1 font-black uppercase shadow-[2px_2px_0px_#000] disabled:opacity-50"
+                      data-testid={`button-move-to-${target}`}>
+                      {moving ? "Moving…" : `Move to ${target === "club" ? "Club" : "Academy"}`}
+                    </button>
+                  ))}
+                  {moveError && <span role="alert" className="basis-full font-bold text-[#B83227]" data-testid="error-move">{moveError}</span>}
+                </div>
+              )}
+
+              {academy && showDetails && (
+                <div className="xl:hidden flex-1 min-h-0 overflow-y-auto bg-white">
+                  <AcademyLeadDetails key={`m-${panelKey}`} phone={activePhone} isCurrent={panelGuard} />
+                </div>
+              )}
+
               {/* Messages Area */}
               <div
-                className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto p-3 md:p-4 flex flex-col gap-3 bg-[#FAFAFA]"
+                className={`${academy && showDetails ? "hidden xl:flex" : "flex"} flex-1 min-h-0 overflow-x-hidden overflow-y-auto p-3 md:p-4 flex-col gap-3 bg-[#FAFAFA]`}
                 ref={messagesContainerRef}
                 style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "none" }}
               >
@@ -1112,6 +1256,9 @@ export default function WhatsAppInboxPage() {
                   <div className="mx-auto text-xs font-bold text-gray-500" data-testid="status-messages-loading">
                     Loading messages…
                   </div>
+                )}
+                {hasMoreMsg && viewMessages.length === 0 && !msgLoading && (
+                  <div className="mx-auto text-xs font-bold text-gray-500" data-testid="status-messages-partial">No messages for this inbox in the loaded pages. Load previous to check older history.</div>
                 )}
                 {hasMoreMsg && (
                   <button
@@ -1143,6 +1290,18 @@ export default function WhatsAppInboxPage() {
                         </div>
                       )}
                       <div className={`flex min-w-0 flex-col max-w-[90%] md:max-w-[75%] ${isOut ? "self-end items-end" : "self-start items-start"}`}>
+                        {(moveMode || (m.workspace && m.workspace !== workspace)) && (
+                          <div className="flex items-center gap-1 mb-0.5">
+                            {moveMode && (
+                              <input type="checkbox" checked={selectedMsgs.has(m.id)} aria-label="Select message to move"
+                                onChange={e => setSelectedMsgs(prev => { const n = new Set(prev); if (e.target.checked) n.add(m.id); else n.delete(m.id); return n; })}
+                                className="h-4 w-4 accent-black" data-testid={`checkbox-move-${m.id}`} />
+                            )}
+                            {m.workspace && (moveMode || m.workspace !== workspace) && (
+                              <span className={`border border-black px-1 text-[9px] font-black uppercase ${m.workspace === "review" ? "bg-[#E0D6FF]" : "bg-white"}`} data-testid={`label-workspace-${m.id}`}>{MSG_WS_LABEL[m.workspace] || m.workspace}</span>
+                            )}
+                          </div>
+                        )}
 
                         {showSender && (
                           <div className="text-[10px] font-bold text-gray-500 mb-0.5 px-1 uppercase">
@@ -1201,7 +1360,19 @@ export default function WhatsAppInboxPage() {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Input Area */}
+              {blocked ? (
+                <div className="flex-shrink-0 border-t-2 border-black bg-[#D9D9D2] p-3 text-xs font-bold" data-testid="status-composer-blocked">
+                  This person opted out of HOD DJ Academy messages. Replies and templates are disabled. Do not contact them from another number.
+                </div>
+              ) : windowClosed ? (
+                <div className="flex-shrink-0 border-t-2 border-black bg-white p-3 text-xs flex flex-col gap-2 max-h-[70%] overflow-y-auto" data-testid="status-window-closed">
+                  <p className="font-bold">The 24-hour reply window is closed, so a normal message cannot be sent. Reading your message, opening the waitlist link or submitting the website form does not reopen it. The customer needs to reply on WhatsApp.</p>
+                  {academy
+                    ? <AcademyTemplateFollowUp key={`t-${panelKey}`} phone={activePhone} defaultName={activeConv?.profileName || ""} isCurrent={panelGuard} onSent={() => void handleManualRefresh()} />
+                    : <p className="font-bold">Wait for the customer to message again.</p>}
+                </div>
+              ) : (
+              /* Input Area */
               <div className="flex-shrink-0 max-h-[calc(var(--messaging-visible-height,100dvh)-56px)] overflow-visible p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:p-4 border-t-2 border-black bg-white flex flex-col gap-2">
                 <div className="max-h-20 shrink overflow-y-auto flex flex-col gap-2">
                   {sendError && (
@@ -1324,10 +1495,19 @@ export default function WhatsAppInboxPage() {
                     {sending ? "..." : "Send"}
                   </button>
                 </div>
+                {academy && !!closesAtMs && (
+                  <p className="text-[10px] font-bold text-gray-600" data-testid="text-window-closes">Reply window closes {formatTime(closesAtMs)}.</p>
+                )}
               </div>
+              )}
             </>
           )}
         </div>
+        {academy && viewActiveThreadId && (
+          <aside className="hidden xl:flex w-72 shrink-0 flex-col border-l-2 border-black bg-[#F4F4F0] overflow-y-auto" data-testid="aside-lead-details">
+            <AcademyLeadDetails key={`d-${panelKey}`} phone={activePhone} isCurrent={panelGuard} />
+          </aside>
+        )}
       </div>
     </div>
   );

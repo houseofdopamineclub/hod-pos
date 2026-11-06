@@ -39,7 +39,7 @@ const REASONS: Record<string, string> = {
   import_first: "Import leads before launching.",
   no_pending_recipients: "All invitations have already been processed. Nothing will be resent.",
   form_not_ready: "Publish the branded HOD form before launching any new invitations.",
-  template_not_approved: "The WhatsApp template is not approved yet.",
+  template_not_approved: "This template is not approved by Meta (checked again just now).",
   wrong_sender: "The WhatsApp sender number does not match the academy campaign.",
   sender_not_configured: "WhatsApp sender is not configured.",
   meta_rejected: "Meta rejected the request. Check the template and sender in Meta.",
@@ -52,6 +52,9 @@ const REASONS: Record<string, string> = {
   invalid_template: "The template is not valid. Check body, examples and button.",
   name_taken: "A campaign with this name already exists.",
   template_invalid: "The template is not valid.",
+  academy_opted_out: "This person opted out of HOD DJ Academy messages. Do not contact them.",
+  invitation_expired: "This lead's form invitation has expired, so the Academy button cannot be sent.",
+  followup_rate_limited: "A template follow-up was already sent to this person in the last 24 hours. Wait before sending another.",
   template_immutable: "This template cannot be changed. Edit it as a new version.",
   template_capacity: "Template limit reached. Remove unused drafts in Meta or contact support.",
   template_not_selected: "Select an approved template for this campaign before launching.",
@@ -213,4 +216,23 @@ export function failureGroup(l: AcademyLead): FailureGroup | null {
   if (/131026|1013|not.*whatsapp|undeliver|invalid/.test(c)) return "undeliverable";
   if (/131000|131016|130429|131048|temporar|timeout|throttl|rate/.test(c)) return "temporary";
   return "other";
+}
+
+// ---------- Academy inbox (1:1 follow-ups) ----------
+export interface InboxLead {
+  name: string; email: string; phone: string; joining?: string; advance?: string; category?: string;
+  followUp?: FollowUp; submittedAtMs?: number; campaignId?: string; campaignName?: string;
+}
+export async function inboxLead(phone: string): Promise<InboxLead | null> {
+  const j = await academyWorkspace("inbox_lead", { phone });
+  return (j.lead as InboxLead) || null;
+}
+export async function inboxTemplates(phone: string): Promise<{ templates: Template[]; blocked: boolean }> {
+  const j = await academyWorkspace("inbox_templates", { phone });
+  const list = Array.isArray(j.templates) ? (j.templates as Template[]) : [];
+  return { templates: list.filter(t => t.status === "APPROVED" && t.category !== "AUTHENTICATION" && t.actualCategory !== "AUTHENTICATION"), blocked: j.blocked === true };
+}
+export async function inboxTemplateSend(phone: string, templateId: string, values: string[], requestId: string): Promise<TestResult> {
+  const j = await academyWorkspace("inbox_template_send", { phone, templateId, values, requestId, confirmSend: true });
+  return { state: (j.state as TestResult["state"]) || "unknown", errorCode: j.errorCode ? String(j.errorCode) : undefined, messageId: j.messageId ? String(j.messageId) : undefined };
 }
