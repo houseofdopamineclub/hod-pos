@@ -295,7 +295,10 @@ export default function MessagingMode() {
       <div className="flex-1 min-h-0 min-w-0 flex flex-col p-0 md:p-4 lg:p-6 overflow-hidden">
         {tab === "whatsapp-inbox" && <WhatsAppInboxPage />}
         {tab === "dm-enquiries" && <DmEnquiriesPage />}
-        {tab === "campaigns" && <AcademyCampaign />}
+        {tab === "campaigns" && <AcademyCampaign onOpenInbox={phone => {
+          window.location.hash = `#thread=${phone}`;
+          setTab("whatsapp-inbox");
+        }} />}
         {tab === "bot-failures" && <BotFailuresPanel onOpenInbox={failure => {
           window.location.hash = `#thread=${failure.conversationKey}`;
           setTab("whatsapp-inbox");

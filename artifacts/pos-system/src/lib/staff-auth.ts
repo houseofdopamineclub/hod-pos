@@ -512,6 +512,13 @@ export async function serverFetchWhatsAppConversations(
   };
 }
 
+/** Exact Boss-authorised lookup for a campaign deep link, not a collection scan. */
+export async function serverFetchWhatsAppConversation(conversationId: string): Promise<WhatsAppInboxConversation> {
+  const json = await whatsappInboxPost({ action: "conversation", conversationId });
+  if (!json.data || typeof json.data !== "object") throw new WhatsAppInboxApiError("not_found", "Conversation not found");
+  return json.data as unknown as WhatsAppInboxConversation;
+}
+
 export async function serverFetchWhatsAppMessages(
   conversationId: string,
   cursor: WhatsAppInboxCursor | null = null,

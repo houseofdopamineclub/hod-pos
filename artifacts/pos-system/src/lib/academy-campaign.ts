@@ -9,12 +9,14 @@ export const FOLLOW_UPS: FollowUp[] = ["not_contacted", "contacted", "advance_pa
 
 export interface AcademyLead {
   id: string; name: string; email: string; phone: string; state: string;
-  deliveryStatus: string; joining?: string; advance?: string; category?: string;
+  deliveryStatus: string; joining?: string; advance?: string; category?: string; optedOut?: boolean;
   followUp?: FollowUp; submittedAtMs?: number; sentAtMs?: number;
+  errorCode?: string | null; errorMessage?: string | null;
 }
 export interface AcademyCounts {
   imported: number; sent: number; delivered: number; read: number; completed: number;
   qualified: number; advancePaid: number; failed: number; unknown: number; optedOut: number;
+  sending: number; pending: number; awaitingDelivery: number;
 }
 export interface AcademyCampaign {
   state: string; templateStatus: string; lastError?: string | null;
@@ -33,6 +35,8 @@ const REASONS: Record<string, string> = {
   pause_before_import: "Pause the campaign before importing more leads.",
   campaign_capacity: "This campaign has reached its lead limit.",
   import_first: "Import leads before launching.",
+  no_pending_recipients: "All invitations have already been processed. Nothing will be resent.",
+  form_not_ready: "Publish the branded HOD form before launching any new invitations.",
   template_not_approved: "The WhatsApp template is not approved yet.",
   wrong_sender: "The WhatsApp sender number does not match the academy campaign.",
   sender_not_configured: "WhatsApp sender is not configured.",
@@ -70,7 +74,7 @@ async function call(body: Record<string, unknown>): Promise<Record<string, unkno
   throw new AcademyApiError(reason, REASONS[reason] || "Academy campaign service unavailable.");
 }
 
-const ZERO: AcademyCounts = { imported: 0, sent: 0, delivered: 0, read: 0, completed: 0, qualified: 0, advancePaid: 0, failed: 0, unknown: 0, optedOut: 0 };
+const ZERO: AcademyCounts = { imported: 0, sent: 0, delivered: 0, read: 0, completed: 0, qualified: 0, advancePaid: 0, failed: 0, unknown: 0, optedOut: 0, sending: 0, pending: 0, awaitingDelivery: 0 };
 
 export async function academyList(): Promise<AcademyListResult> {
   const j = await call({ action: "list" });
@@ -92,9 +96,20 @@ export async function academyTemplateStatus(): Promise<string> {
 export async function academyStart() { await call({ action: "start", confirmLaunch: true }); }
 export async function academyPause() { await call({ action: "pause" }); }
 export async function academyFollowUp(leadId: string, followUp: FollowUp) { await call({ action: "follow_up", leadId, followUp }); }
-export async function academyExport(qualifiedOnly: boolean) {
-  const j = await call({ action: "export", qualifiedOnly });
+export type ExportScope = "all" | "qualified" | "completed";
+export async function academyExport(scope: ExportScope) {
+  const j = await call({ action: "export", scope });
   return { filename: String(j.filename || "academy-leads.xlsx"), base64: String(j.base64 || ""), mimeType: String(j.mimeType || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") };
+}
+export interface AcademyChat { phone: string; lastInboundAtMs: number | null; replyWindowOpen: boolean; optedOut: boolean }
+export async function academyChat(leadId: string): Promise<AcademyChat> {
+  const j = await call({ action: "chat", leadId });
+  return {
+    phone: String(j.phone || ""),
+    lastInboundAtMs: typeof j.lastInboundAtMs === "number" ? j.lastInboundAtMs : null,
+    replyWindowOpen: j.replyWindowOpen === true,
+    optedOut: j.optedOut === true,
+  };
 }
 
 export function fileToBase64(file: File): Promise<string> {
@@ -106,7 +121,7 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
-export const TEMPLATE_PREVIEW = "Hi {{1}}, thank you for your interest in HOD DJ Academy! Learn DJing in 12 weeks with experienced DJs and hands-on practice at HOD, Koramangala, Bengaluru. Early-bird course fees start at INR 50,000. Join our priority waitlist and tell us when you are ready to begin. Our admissions team will contact you with batch details and next steps. Joining the waitlist does not confirm a seat. Reply STOP to opt out.";
+export const TEMPLATE_PREVIEW = "Hi {{1}}, *you’ve been selected to join HOD DJ Academy’s priority waitlist!*\n\nThank you for expressing your interest in learning to DJ with us.\n\nLearn DJing in *12 weeks* with experienced DJs and hands-on practice at *HOD, Koramangala, Bengaluru.*\n\n*Early-bird course fees start at ₹50,000.*\n\nTell us how soon you’d like to join and whether you’re ready to pay a booking advance if the batch suits you.\n\nTap below to complete your details. Our admissions team will contact you with batch information and next steps.\n\n*This invitation does not confirm admission or reserve a seat.*\nReply STOP to opt out.";
 export const TEMPLATE_CTA = "Join the waitlist";
 
 export const CATEGORY_LABEL: Record<string, string> = { priority: "Priority", ready: "Ready", needs_discussion: "Needs discussion", exploring: "Exploring" };

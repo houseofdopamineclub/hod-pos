@@ -7,6 +7,7 @@ import {
   registerInboxPerformanceLifecycle,
 } from "@/lib/inbox-performance-cache";
 import {
+  serverFetchWhatsAppConversation,
   serverFetchWhatsAppConversations,
   serverFetchWhatsAppMessages,
   serverSendWhatsAppInboxReply,
@@ -121,6 +122,9 @@ export default function WhatsAppInboxPage() {
   const [reviewError, setReviewError] = useState<{ conversationId: string; failureId: string; message: string } | null>(null);
 
   const [search, setSearch] = useState("");
+  // Summary for a deep-linked thread that is not in the loaded list page.
+  const [deepLinked, setDeepLinked] = useState<{ identity: string; conv: WhatsAppInboxConversation } | null>(null);
+  const deepLinkAttemptRef = useRef<string | null>(null);
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<WhatsAppInboxMessage[]>([]);
@@ -843,6 +847,31 @@ export default function WhatsAppInboxPage() {
     }
   };
 
+  // Fetch a single conversation summary once per (identity, thread) when a
+  // deep link targets a thread outside the loaded page. No retry loop.
+  useEffect(() => {
+    if (!sessionIdentity || !activeThreadId || convLoading) return;
+    if (conversations.some(c => c.id === activeThreadId)) return;
+    const attemptKey = `${sessionIdentity}|${activeThreadId}`;
+    if (deepLinkAttemptRef.current === attemptKey) return;
+    deepLinkAttemptRef.current = attemptKey;
+    const identity = sessionIdentity;
+    const authGeneration = authGenerationRef.current;
+    const threadId = activeThreadId;
+    const uid = auth.currentUser?.uid || null;
+    serverFetchWhatsAppConversation(threadId).then(conv => {
+      if (identityRef.current !== identity || authGenerationRef.current !== authGeneration) return;
+      if ((auth.currentUser?.uid || null) !== uid || activeThreadRef.current !== threadId) return;
+      if (conv && conv.id === threadId) setDeepLinked({ identity, conv });
+    }).catch(e => {
+      if (identityRef.current === identity && activeThreadRef.current === threadId) {
+        setMsgError(e instanceof Error ? e.message : "Could not load this conversation.");
+      }
+    });
+  }, [sessionIdentity, activeThreadId, convLoading, conversations]);
+
+  useEffect(() => { setDeepLinked(null); deepLinkAttemptRef.current = null; }, [sessionIdentity]);
+
   // During an identity transition the effect that clears state runs after
   // render. Do not paint the previous staffer's rows or selected thread for
   // that single transition render.
@@ -850,7 +879,8 @@ export default function WhatsAppInboxPage() {
   const viewActiveThreadId = identityReadyForView ? activeThreadId : null;
   const viewConversations = identityReadyForView ? conversations : [];
   const viewMessages = identityReadyForView ? messages : [];
-  const activeConv = viewConversations.find(c => c.id === viewActiveThreadId);
+  const activeConv = viewConversations.find(c => c.id === viewActiveThreadId)
+    || (deepLinked && deepLinked.identity === sessionIdentity && deepLinked.conv.id === viewActiveThreadId ? deepLinked.conv : undefined);
 
   const displayedConversations = viewConversations.filter(c => {
     if (!search) return true;
