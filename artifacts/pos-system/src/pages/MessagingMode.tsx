@@ -5,6 +5,7 @@ import { canAccessBossMode } from "@/lib/mode-access";
 import { serverAcknowledgeWhatsAppBotFailure, serverFetchBotInboundFailures, type BotInboundFailure, type WhatsAppInboxCursor } from "@/lib/staff-auth";
 import WhatsAppInboxPage from "./WhatsAppInboxPage";
 import DmEnquiriesPage from "./DmEnquiriesPage";
+import AcademyCampaign from "./AcademyCampaign";
 
 const SHADOW_SM = "2px 2px 0px #000";
 
@@ -130,7 +131,7 @@ function BotFailuresPanel({ onOpenInbox }: { onOpenInbox: (failure: BotInboundFa
 export default function MessagingMode() {
   const { currentStaff, logout } = useStaff();
   const [, setLocation] = useLocation();
-  const [tab, setTab] = useState<"whatsapp-inbox" | "dm-enquiries" | "bot-failures">("whatsapp-inbox");
+  const [tab, setTab] = useState<"whatsapp-inbox" | "dm-enquiries" | "bot-failures" | "campaigns">("whatsapp-inbox");
   const shellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -271,6 +272,7 @@ export default function MessagingMode() {
             { id: "whatsapp-inbox", label: "WhatsApp Inbox" },
             { id: "dm-enquiries", label: "DM Enquiries" },
             { id: "bot-failures", label: "Bot Failures" },
+            { id: "campaigns", label: "Campaigns" },
           ].map(t => (
             <button key={t.id} onClick={() => setTab(t.id as any)}
               className={`px-3 md:px-4 py-1.5 md:py-2 text-xs md:text-sm font-black uppercase whitespace-nowrap transition-transform active:translate-y-0 focus:outline-none ${
@@ -293,6 +295,7 @@ export default function MessagingMode() {
       <div className="flex-1 min-h-0 min-w-0 flex flex-col p-0 md:p-4 lg:p-6 overflow-hidden">
         {tab === "whatsapp-inbox" && <WhatsAppInboxPage />}
         {tab === "dm-enquiries" && <DmEnquiriesPage />}
+        {tab === "campaigns" && <AcademyCampaign />}
         {tab === "bot-failures" && <BotFailuresPanel onOpenInbox={failure => {
           window.location.hash = `#thread=${failure.conversationKey}`;
           setTab("whatsapp-inbox");
