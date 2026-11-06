@@ -20,7 +20,7 @@ export interface AcademyCounts {
 }
 export interface AcademyCampaign {
   state: string; templateStatus: string; lastError?: string | null;
-  importReport?: { added?: number; duplicates?: number; invalid?: number } | null;
+  importReport?: { added?: number; blocked?: number; duplicates?: number; invalid?: number } | null;
 }
 export interface AcademyListResult { campaign: AcademyCampaign; leads: AcademyLead[]; counts: AcademyCounts }
 
@@ -87,7 +87,7 @@ export async function academyList(): Promise<AcademyListResult> {
 export async function academyImport(filename: string, base64: string) {
   const j = await call({ action: "import", filename, base64, consentConfirmed: true });
   const r = (j.importReport || j) as Record<string, unknown>;
-  return { added: Number(r.added) || 0, duplicates: Number(r.duplicates) || 0, invalid: Number(r.invalid) || 0 };
+  return { added: Number(r.added) || 0, blocked: Number(r.blocked) || 0, duplicates: Number(r.duplicates) || 0, invalid: Number(r.invalid) || 0 };
 }
 export async function academyTemplateStatus(): Promise<string> {
   const j = await call({ action: "template_status" });
@@ -122,6 +122,7 @@ export function fileToBase64(file: File): Promise<string> {
 }
 
 export const TEMPLATE_PREVIEW = "Hi {{1}}, *you’ve been selected to join HOD DJ Academy’s priority waitlist!*\n\nThank you for expressing your interest in learning to DJ with us.\n\nLearn DJing in *12 weeks* with experienced DJs and hands-on practice at *HOD, Koramangala, Bengaluru.*\n\n*Early-bird course fees start at ₹50,000.*\n\nTell us how soon you’d like to join and whether you’re ready to pay a booking advance if the batch suits you.\n\nTap below to complete your details. Our admissions team will contact you with batch information and next steps.\n\n*This invitation does not confirm admission or reserve a seat.*\nReply STOP to opt out.";
+export const SCOPED_TEMPLATE_PREVIEW = TEMPLATE_PREVIEW.replace("Reply STOP to opt out.", "Reply STOP to stop HOD DJ Academy updates.");
 export const TEMPLATE_CTA = "Join the waitlist";
 
 export const CATEGORY_LABEL: Record<string, string> = { priority: "Priority", ready: "Ready", needs_discussion: "Needs discussion", exploring: "Exploring" };

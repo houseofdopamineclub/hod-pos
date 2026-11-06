@@ -5,7 +5,7 @@ import { useStaff } from "@/lib/staff-context";
 import {
   academyChat, academyExport, academyFollowUp, academyImport, academyList, academyPause, academyStart,
   academyTemplateStatus, fileToBase64, currentUid, CATEGORY_LABEL, JOINING_LABEL, ADVANCE_LABEL, isQualified, human,
-  FOLLOW_UPS, TEMPLATE_CTA, TEMPLATE_PREVIEW,
+  FOLLOW_UPS, TEMPLATE_CTA, SCOPED_TEMPLATE_PREVIEW as TEMPLATE_PREVIEW,
   type AcademyChat, type AcademyCounts, type AcademyLead, type AcademyListResult, type ExportScope, type FollowUp,
 } from "@/lib/academy-campaign";
 
@@ -26,7 +26,7 @@ const TILES: { key: keyof AcademyCounts; label: string; heading: string; bg: str
   { key: "advancePaid", label: "Advance paid", heading: "Advance paid", bg: "#F2C744" },
   { key: "failed", label: "Failed", heading: "Failed sends", bg: "#FFB4A8" },
   { key: "unknown", label: "Unknown", heading: "Unknown outcome", bg: "#E0D6FF" },
-  { key: "optedOut", label: "Opted out", heading: "Opted out", bg: "#D9D9D2" },
+  { key: "optedOut", label: "Academy opt-outs", heading: "Academy opt-outs", bg: "#D9D9D2" },
 ];
 
 const FU_LABEL: Record<FollowUp, string> = { not_contacted: "Not contacted", contacted: "Contacted", advance_paid: "Advance paid", enrolled: "Enrolled" };
@@ -87,7 +87,7 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
   const [page, setPage] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [consent, setConsent] = useState(false);
-  const [report, setReport] = useState<{ added: number; duplicates: number; invalid: number } | null>(null);
+  const [report, setReport] = useState<{ added: number; duplicates: number; invalid: number; blocked?: number } | null>(null);
   const [confirmLaunch, setConfirmLaunch] = useState(false);
   const [launchAck, setLaunchAck] = useState(false);
   const [fuWarned, setFuWarned] = useState(false);
@@ -112,7 +112,15 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
   const load = async () => {
     const req = ++reqRef.current; const sid = ident();
     setLoading(true); setError("");
-    try { const r = await academyList(); if (live(sid, req)) setData(r); }
+    try {
+      const r = await academyList();
+      if (live(sid, req)) {
+        setData(r);
+        const saved = r.campaign.importReport;
+        if (saved) setReport({added:saved.added || 0, blocked:saved.blocked || 0,
+          duplicates:saved.duplicates || 0, invalid:saved.invalid || 0});
+      }
+    }
     catch (e) { if (live(sid, req)) setError(e instanceof Error ? e.message : "Could not load campaign."); }
     finally { if (live(sid, req)) setLoading(false); }
   };
@@ -236,8 +244,8 @@ export default function AcademyCampaign({ onOpenInbox }: { onOpenInbox: (phone: 
               </label>
               <button className={`${btn} bg-black text-white self-start`} disabled={!file || !consent || file.size > MAX_BYTES || !!busy} onClick={() => void doImport()} data-testid="button-import">{busy === "import" ? "Importing…" : "Import leads"}</button>
               {report && (
-                <div className="grid grid-cols-3 gap-2" data-testid="panel-import-report">
-                  {([["Added", report.added, "#23A094"], ["Duplicates", report.duplicates, "#FFF9C4"], ["Invalid", report.invalid, "#FFB4A8"]] as const).map(([l, v, c]) => (
+                <div className="grid grid-cols-2 gap-2" data-testid="panel-import-report">
+                  {([["Added", report.added, "#23A094"], ["Academy blocked — skipped", report.blocked || 0, "#D9D9D2"], ["Duplicates", report.duplicates, "#FFF9C4"], ["Invalid", report.invalid, "#FFB4A8"]] as const).map(([l, v, c]) => (
                     <div key={l} className="border-2 border-black p-2" style={{ background: c }}><span className="block text-xl font-black">{v}</span><span className="text-[10px] font-black uppercase">{l}</span></div>
                   ))}
                 </div>
