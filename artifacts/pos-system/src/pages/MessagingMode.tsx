@@ -274,8 +274,8 @@ export default function MessagingMode() {
 
   return (
     <div ref={shellRef} className="h-[100dvh] min-h-0 min-w-0 w-full overflow-hidden bg-[#F4F4F0] text-black flex flex-col font-sans">
-      <div className="global-messaging-header flex-none p-3 md:p-4 pb-0 bg-[#F4F4F0] border-b-2 border-black sticky top-0 z-40">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3 md:mb-4">
+      <div className="global-messaging-header flex-none p-2 md:px-3 pb-0 bg-[#F4F4F0] border-b-2 border-black sticky top-0 z-40">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 md:pr-72">
           <div className="flex items-center gap-3">
             <button onClick={() => setLocation("/")} className="px-2 md:px-3 py-1 text-xs md:text-sm font-black uppercase transition-transform hover:-translate-y-px active:translate-y-0 focus:outline-none bg-white" style={{ border: "2px solid #000", boxShadow: SHADOW_SM }} data-testid="button-back-home">
               ← Back
@@ -290,11 +290,11 @@ export default function MessagingMode() {
           </div>
         </div>
 
-        <div className="flex flex-col gap-2 pb-3 md:pb-4">
-          <div className="flex gap-2" role="tablist" aria-label="Workspace">
+        <div className="flex flex-col gap-2 pb-2">
+          <div className="flex gap-2 md:absolute md:top-2 md:right-3" role="tablist" aria-label="Workspace">
             {([["club", "HOD Club"], ["academy", "DJ Academy"]] as [Group, string][]).map(([id, label]) => (
               <button key={id} role="tab" aria-selected={group === id} onClick={() => setGroup(id)}
-                className={`px-3 md:px-5 py-1.5 md:py-2 text-xs md:text-sm font-black uppercase tracking-wider border-2 border-black ${group === id ? (id === "club" ? "bg-[#F2C744]" : "bg-[#FF90E8]") + " shadow-[3px_3px_0px_#000] -translate-x-[2px] -translate-y-[2px]" : "bg-white shadow-[2px_2px_0px_#000]"}`}
+                className={`px-3 py-1 text-xs font-black uppercase tracking-wider border-2 border-black ${group === id ? (id === "club" ? "bg-[#F2C744]" : "bg-[#FF90E8]") + " shadow-[3px_3px_0px_#000] -translate-x-[2px] -translate-y-[2px]" : "bg-white shadow-[2px_2px_0px_#000]"}`}
                 data-testid={`tab-group-${id}`}>{label}</button>
             ))}
           </div>
@@ -314,7 +314,7 @@ export default function MessagingMode() {
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 min-w-0 flex flex-col p-0 md:p-4 lg:p-6 overflow-hidden">
+      <div className="flex-1 min-h-0 min-w-0 flex flex-col p-0 md:p-2 overflow-hidden">
         {group === "club" && tab === "whatsapp-inbox" && <WhatsAppInboxPage key="club" workspace="club" />}
         {group === "club" && tab === "dm-enquiries" && <DmEnquiriesPage />}
         {group === "academy" && aTab === "inbox" && <WhatsAppInboxPage key="academy" workspace="academy" />}

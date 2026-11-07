@@ -113,6 +113,8 @@ export function messageReloadState(
   return { messages: [...response.data].reverse(), msgCursor: response.nextCursor, hasMoreMsg: !!response.nextCursor };
 }
 
+import { fillInboxPage } from "@/lib/inbox-page-fill";
+
 // Scoped pages can be empty while the raw cursor continues (e.g. old campaign
 // outbounds filling the first pages). Follow at most 5 empty pages per request.
 const MAX_EMPTY_PAGE_HOPS = 5;
@@ -152,6 +154,8 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
   const [moveError, setMoveError] = useState("");
   const [showDetails, setShowDetails] = useState(false);
   const [conversations, setConversations] = useState<WhatsAppInboxConversation[]>([]);
+  const conversationsRef = useRef(conversations);
+  conversationsRef.current = conversations;
   const [convCursor, setConvCursor] = useState<WhatsAppInboxCursor | null>(null);
   const [hasMoreConv, setHasMoreConv] = useState(false);
   const [convLoading, setConvLoading] = useState(false);
@@ -202,6 +206,7 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
   const isPollingRef = useRef(false);
   const convRequestGenRef = useRef(0);
   const convCursorRef = useRef<WhatsAppInboxCursor | null>(null);
+  const moreConversationsInFlight = useRef(false);
   const convLoadedOlderRef = useRef(false);
 
   const updateConvCursor = (next: WhatsAppInboxCursor | null) => {
@@ -391,10 +396,15 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
     }
 
     try {
-      const res = await fetchUntilRows(cursor, c => serverFetchWhatsAppConversations(c, 30, workspace), isCurrent);
+      // Poll just the newest raw page; keep older rows/cursor already loaded.
+      // Initial load fills a visible page even when most raw rows are Academy.
+      const refreshing = append && !cursor && conversationsRef.current.length > 0;
+      const res = refreshing
+        ? await serverFetchWhatsAppConversations(null, 25, workspace)
+        : await fillInboxPage(cursor, (c, size) => serverFetchWhatsAppConversations(c, size, workspace), isCurrent);
       if (!isCurrent()) return;
       const page: ConversationPage = { data: [...res.data], nextCursor: res.nextCursor };
-      conversationCache.write(identity, cursorCacheKey(cursor), page);
+      if (!refreshing) conversationCache.write(identity, cursorCacheKey(cursor), page);
       setConversations(prev => {
         if (!append) return res.data;
         const merged = [...prev];
@@ -408,10 +418,10 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
         }
         return merged.sort((a, b) => b.lastActivityAtMs - a.lastActivityAtMs);
       });
-      const preserveDeepestCursor = append && !cursor && convLoadedOlderRef.current && !!convCursorRef.current;
+      const preserveDeepestCursor = refreshing;
       const nextCursor = preserveDeepestCursor ? convCursorRef.current : res.nextCursor;
       updateConvCursor(nextCursor);
-      setHasMoreConv(preserveDeepestCursor ? true : !!res.nextCursor);
+      setHasMoreConv(!!nextCursor);
       if (!append) convLoadedOlderRef.current = false;
       setLastSync(new Date());
     } catch (e) {
@@ -471,12 +481,13 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
     if (!sessionIdentity) return () => { alive = false; };
 
     setConvLoading(true);
+    isPollingRef.current = true;
     void loadConvs(null, false, true).finally(() => {
-      if (alive) setConvLoading(false);
+      if (alive) { setConvLoading(false); isPollingRef.current = false; }
     });
 
     const pollInterval = setInterval(async () => {
-      if (!alive || document.hidden || isPollingRef.current) return;
+      if (!alive || document.hidden || isPollingRef.current || moreConversationsInFlight.current) return;
       isPollingRef.current = true;
       try {
         setConvLoading(true);
@@ -503,7 +514,7 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
     conversationCache.invalidate(sessionIdentity, WHATSAPP_FIRST_PAGE_KEY);
     setConvLoading(true);
     setConvError("");
-    await loadConvs(null, false);
+    await loadConvs(null, conversationsRef.current.length > 0);
     if (activeThreadId) {
       messageCache.invalidate(sessionIdentity, `messages:${activeThreadId}:${WHATSAPP_FIRST_PAGE_KEY}`);
       setMsgLoading(true);
@@ -870,15 +881,16 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
   };
 
   const loadMoreConversations = async () => {
-    if (!convCursor || convLoading) return;
+    if (!convCursor || convLoading || moreConversationsInFlight.current) return;
     if (!sessionIdentity) return;
+    moreConversationsInFlight.current = true;
     const identity = sessionIdentity;
     const authGeneration = authGenerationRef.current;
     const requestGeneration = ++convRequestGenRef.current;
     setConvLoading(true);
     setConvError("");
     try {
-      const res = await fetchUntilRows(convCursor, c => serverFetchWhatsAppConversations(c, 30, workspace), () =>
+      const res = await fillInboxPage(convCursor, (c, size) => serverFetchWhatsAppConversations(c, size, workspace), () =>
         identityRef.current === identity && authGenerationRef.current === authGeneration && convRequestGenRef.current === requestGeneration);
       if (
         identityRef.current !== identity ||
@@ -912,6 +924,7 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
       ) setConvError("Could not load more conversations. Check the connection and retry.");
       console.error(e);
     } finally {
+      moreConversationsInFlight.current = false;
       if (
         identityRef.current === identity &&
         authGenerationRef.current === authGeneration &&
@@ -978,7 +991,7 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
   });
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full max-w-7xl mx-auto overflow-hidden bg-white md:border-2 md:border-black md:shadow-[4px_4px_0px_#000]">
+    <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full mx-auto overflow-hidden bg-white md:border-2 md:border-black md:shadow-[4px_4px_0px_#000]">
 
       {/* Header Diagnostics */}
           <div className={`items-center justify-between p-2 md:p-3 border-b-2 border-black bg-[#F4F4F0] ${viewActiveThreadId ? 'hidden md:flex' : 'flex'}`}>
@@ -1029,7 +1042,12 @@ export default function WhatsAppInboxPage({ workspace = "club" }: { workspace?: 
               <option value="needs-reply">Needs reply</option>{workspace==="academy"&&<option value="qualified">Qualified leads</option>}
             </select>
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-2 md:px-3 md:pb-3 flex flex-col gap-2" style={{ WebkitOverflowScrolling: "touch" }}>
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pb-2 md:px-3 md:pb-3 flex flex-col gap-2" style={{ WebkitOverflowScrolling: "touch", overflowAnchor: "none" }}
+            data-testid="conversation-scroll-list"
+            onScroll={e => {
+              const list=e.currentTarget;
+              if (hasMoreConv && !convError && list.scrollHeight-list.scrollTop-list.clientHeight < 220) void loadMoreConversations();
+            }}>
             {convError && (
               <div className="p-2 text-xs font-bold text-[#B83227] bg-[#FFF0F0] border-2 border-[#B83227]" data-testid="error-conversations">
                 {convError}
