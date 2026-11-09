@@ -97,6 +97,9 @@ export const CAROUSEL_MAX_BYTES = 30 * 1024 * 1024;
 
 // Fixed, reviewed text only; backend responses never reach the screen verbatim.
 const MESSAGES: Record<string, string> = {
+  invalid_multi_event: "Check the campaign title, selected upcoming events, one reel, budget and schedule. Stop no later than the final event date.",
+  group_already_published: "This campaign is already published or awaiting review. Reload to see its status; do not create a second copy.",
+  group_title_taken: "Another campaign uses this title. Open that saved campaign or choose a different title.",
   forbidden: "Meta ads planning needs a signed-in Boss account.",
   forbidden_origin: "Use the official POS website.",
   rate_limited: "Too many requests today. Try again tomorrow.",
@@ -268,3 +271,21 @@ export const liveTotalOf = (r: LiveRecord) =>
   r.totalBudget ?? (r.budgetMode === "campaign" && r.campaignBudget != null
     ? r.campaignBudget
     : r.budget + (r.reelAdsetId ? r.reelBudget : 0) + (r.carouselAdsetId ? r.carouselBudget ?? 0 : 0));
+
+/** One reel promoting 2–6 events of the month (e.g. an anniversary week). */
+export type MultiEventGroup = {
+  id?: string; month: string; title: string; intro: string; eventIds: string[];
+  startAt: string; endAt: string; options: EventOptions;
+};
+export type GroupLiveRecord = LiveRecord & { groupId?: string; groupTitle?: string; eventIds?: string[] };
+export type GroupPreview = {
+  events: { id: string; title: string; date: string; url: string }[];
+  replyTable: string; replyTicket: string; iceBreakers: string[];
+  start: string; end: string; totalBudget: number;
+};
+export const groupList = (month: string) =>
+  post<{ groups: MultiEventGroup[]; live: GroupLiveRecord[] }>({ action: "groupList", month });
+export const groupSave = (group: MultiEventGroup) => post<{ group: MultiEventGroup }>({ action: "groupSave", group });
+export const groupPreview = (group: MultiEventGroup) => post<{ preview: GroupPreview }>({ action: "groupPreview", group });
+export const groupPublish = (group: MultiEventGroup) =>
+  post<{ group: MultiEventGroup; live: GroupLiveRecord | PublishFailure }>({ action: "groupPublish", group });

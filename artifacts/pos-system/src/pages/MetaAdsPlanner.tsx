@@ -6,6 +6,7 @@ import {
   type MetaAdsSettings, type MonthPlan, type WeekDay,
 } from "@/lib/meta-ads";
 import MetaConnectionCard from "./MetaConnectionCard";
+import MetaMultiEventCampaign from "./MetaMultiEventCampaign";
 import MetaEventCard, { canPublish, cardTotal, defaultOptions, optionProblems, rupees, summaryLines } from "./MetaEventCard";
 
 // Boss-only Meta ads page. Nothing is automatic: Preview lists the month's
@@ -173,6 +174,7 @@ export default function MetaAdsPlanner() {
 
       <MetaConnectionCard />
 
+      {plan && <MetaMultiEventCampaign key={`g${planVersion}`} plan={plan} />}
       {plan && <PlanView key={planVersion} plan={plan} />}
     </div>
   );
