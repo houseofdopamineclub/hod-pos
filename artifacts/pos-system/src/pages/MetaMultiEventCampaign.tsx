@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   adsManagerLink, groupList, groupPreview, groupPublish, groupSave, liveTotalOf, setLiveStatus, uploadMetaReel,
-  type EventOptions, type GroupLiveRecord, type GroupPreview, type MonthPlan, type MultiEventGroup, type PlannedEvent,
+  type EventOptions, type GroupLiveRecord, type MonthPlan, type MultiEventGroup, type PlannedEvent,
 } from "@/lib/meta-ads";
 import { defaultOptions, optionProblems, rupees } from "./meta-options";
 import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
@@ -49,7 +49,7 @@ function blankGroup(plan: MonthPlan, first?: PlannedEvent): MultiEventGroup {
   return { month: plan.monthKey, title: DEFAULT_TITLE, intro: DEFAULT_INTRO, eventIds: [], startAt: "", endAt: "", options };
 }
 
-export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
+export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }: { plan: MonthPlan; initialGroupId?: string; onBack: () => void }) {
   const today = new Date(Date.now() + IST).toISOString().slice(0, 10);
   const byId = useMemo(() => new Map(plan.events.map(e => [e.eventId, e])), [plan]);
   const selectable = plan.events.filter(e => e.status !== "finished" && e.date >= today);
@@ -60,7 +60,11 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
   const [listError, setListError] = useState("");
   const [g, setG] = useState<MultiEventGroup | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [preview, setPreview] = useState<GroupPreview | null>(null);
+  const [file, setFile] = useState<{ name: string; url: string } | null>(null);
+  const [videoErr, setVideoErr] = useState(false);
+  const openedInitial = useRef(false);
+  // Local preview of the chosen file; revoke the object URL when replaced/unmounted.
+  useEffect(() => () => { if (file) URL.revokeObjectURL(file.url); }, [file]);
   const [busy, setBusy] = useState<"" | "save" | "preview" | "publish" | "status" | "upload">("");
   const [pct, setPct] = useState(0);
   const [err, setErr] = useState("");
@@ -71,12 +75,17 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
     try {
       const r = await groupList(plan.monthKey);
       setGroups(r.groups); setLives(r.live); setListState("ok");
+      if (!openedInitial.current && initialGroupId) {
+        openedInitial.current = true;
+        const x = r.groups.find(y => y.id === initialGroupId);
+        if (x) open(x); else setErr("That saved campaign was not found for this month. Reload or pick it below.");
+      }
     } catch (e: any) { setListError(e.message); setListState("error"); }
   }
   useEffect(() => { reload(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [plan.monthKey]);
 
   const edit = (p: Partial<MultiEventGroup>) => {
-    setG(prev => (prev ? { ...prev, ...p } : prev)); setDirty(true); setPreview(null); setNote("");
+    setG(prev => (prev ? { ...prev, ...p } : prev)); setDirty(true); setNote("");
   };
   const editOpt = (p: Partial<EventOptions>) => g && edit({ options: force({ ...g.options, ...p }) });
 
@@ -102,11 +111,13 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
   }
 
   function startNew() {
+    setFile(null); setVideoErr(false);
     const first = selectable[0];
-    setG(blankGroup(plan, first)); setDirty(true); setPreview(null); setErr(""); setNote("");
+    setG(blankGroup(plan, first)); setDirty(true); setErr(""); setNote("");
   }
   function open(x: MultiEventGroup) {
-    setG({ ...x, options: force(x.options) }); setDirty(false); setPreview(null); setErr(""); setNote("");
+    setFile(null); setVideoErr(false);
+    setG({ ...x, options: force(x.options) }); setDirty(false); setErr(""); setNote("");
   }
 
   async function save() {
@@ -114,22 +125,21 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
     setBusy("save"); setErr(""); setNote("");
     try {
       const r = await groupSave({ ...g, options: force(g.options) });
-      setG({ ...r.group, options: force(r.group.options) }); setDirty(false); setPreview(null);
-      setNote("Draft saved."); await reload();
+      setG({ ...r.group, options: force(r.group.options) }); setDirty(false);       setNote("Draft saved."); await reload();
     } catch (e: any) { setErr(e.message); } finally { setBusy(""); }
   }
-  async function runPreview() {
-    if (!g?.id || dirty) return;
-    setBusy("preview"); setErr("");
-    try { setPreview((await groupPreview(g)).preview); } catch (e: any) { setErr(e.message); } finally { setBusy(""); }
-  }
   async function publish() {
-    if (!g?.id || dirty || !preview) return;
+    if (!g?.id || dirty) return;
+    // Read-only server validation first; nothing is sent to Meta here.
+    setBusy("preview"); setErr(""); setNote("");
+    let preview;
+    try { preview = (await groupPreview(g)).preview; } catch (e: any) { setErr(e.message); setBusy(""); return; }
+    setBusy("");
     if (!(await metaConfirm({
       tone: "publish",
       title: `Publish "${g.title}" to Meta now?`,
       lines: [
-        `One reel for ${preview.events.length} events: ${preview.events.map(e => e.title).join(", ")}.`,
+        `One reel for ${preview.events.length} events: ${preview.events.map(e => `${e.title} (${e.date})`).join(", ")}.`,
         "Destination: WhatsApp + Instagram messages.",
         `Runs ${fmt(preview.start)} to ${fmt(preview.end)}.`,
         `Ads go LIVE immediately and can spend up to ${rupees(preview.totalBudget)} in total.`,
@@ -156,12 +166,16 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
       await reload();
     } catch (e: any) { setErr(e.message); } finally { setBusy(""); }
   }
-  async function upload(file: File) {
+  async function upload(f: File) {
+    if (readOnly) return;
+    setFile(prev => { if (prev) URL.revokeObjectURL(prev.url); return { name: f.name, url: URL.createObjectURL(f) }; });
+    setVideoErr(false);
     setBusy("upload"); setPct(0); setErr("");
+    const file = f;
     try {
       const r = await uploadMetaReel(file, setPct);
       editOpt({ reelUploads: [{ storagePath: r.storagePath, name: r.name, url: r.url, enabled: true }] });
-    } catch (e: any) { setErr(e.message); } finally { setBusy(""); }
+    } catch (e: any) { setFile(null); setErr(`Reel upload failed. The saved reel has not changed. ${e.message}`); } finally { setBusy(""); }
   }
 
   const toggle = (id: string, on: boolean) => {
@@ -171,18 +185,24 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
     edit({ eventIds: ids });
   };
   const icebreakers = g ? [`I would like to book a table | ${g.title}`, `I would like to book an event | ${g.title}`] : [];
+  async function back() {
+    if (dirty && g && !readOnly && !(await metaConfirm({ tone: "neutral", title: "Leave without saving?", lines: ["Your unsaved changes to this multi-event campaign will be lost."], okLabel: "Leave" }))) return;
+    onBack();
+  }
+  const reelSrc = file?.url ?? reel?.url ?? "";
   const msgBox = (bg: string) => ({ marginTop: 10, fontWeight: 800, padding: "8px 12px", border: "2px solid #000", borderRadius: 8, background: bg });
 
   return (
     <div style={{ ...box(C.sky), marginTop: 20 }} data-testid="section-multi-event">
+      <button type="button" style={{ ...button("#fff"), marginBottom: 14 }} disabled={busy === "publish" || busy === "upload"} onClick={back} data-testid="button-back-meta">&larr; Back to Meta Ads</button>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
         <div>
-          <h3 style={sectionTitle}>Multi-event campaign · one reel</h3>
+          <h2 style={{ ...sectionTitle, fontSize: 24 }}>Multi-event campaign</h2>
           <div style={{ fontSize: 13, fontWeight: 700 }}>One reel linked to 2–6 events of {plan.monthKey}. Destination: WhatsApp + Instagram messages.</div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button type="button" style={button("#fff", "sm")} disabled={listState === "loading"} onClick={reload} data-testid="button-group-reload">{listState === "loading" ? "Loading…" : "Reload list"}</button>
-          <button type="button" style={button(C.yellow, "sm")} disabled={!!busy} onClick={startNew} data-testid="button-group-new">Create multi-event campaign</button>
+          <button type="button" style={button(C.yellow, "sm")} disabled={!!busy} onClick={startNew} data-testid="button-group-new">New campaign</button>
         </div>
       </div>
 
@@ -208,6 +228,14 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
 
       {g && (
         <div style={{ marginTop: 16, display: "grid", gap: 14 }}>
+          <div style={{ ...box(C.pink, 3), marginBottom: 0, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }} data-testid="panel-group-budget">
+            <div>
+              <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6 }}>TOTAL CAMPAIGN BUDGET</div>
+              <div style={{ fontSize: 32, fontWeight: 900, lineHeight: 1.1 }} data-testid="text-group-budget">{rupees(live ? liveTotalOf(live) : g.options.campaignBudget)}</div>
+              <div style={{ fontSize: 12, fontWeight: 700 }}>One budget shared by all {g.eventIds.length} selected events, not per event.</div>
+            </div>
+            <span style={chip(live ? (live.status === "PAUSED" ? C.yellow : C.green) : dirty ? "#fff" : C.mint)}>{live ? (live.status === "PAUSED" ? "Paused in Meta" : "Live in Meta") : dirty ? "Unsaved draft" : g.id ? "Saved draft" : "New draft"}</span>
+          </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
             <label><span style={fieldLabel}>Title ({g.title.length}/40)</span>
               <input style={{ ...input, width: "100%" }} maxLength={40} disabled={readOnly} value={g.title} onChange={e => edit({ title: e.target.value })} data-testid="input-group-title" /></label>
@@ -251,12 +279,30 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
 
           <div style={{ border: "2px solid #000", borderRadius: 10, padding: 12, background: C.cream }}>
             <span style={fieldLabel}>Reel (uploaded once, used for all selected events)</span>
-            {reel ? <div style={{ fontWeight: 800, fontSize: 13 }} data-testid="text-group-reel">Using: {reel.name}</div> : <div style={{ fontSize: 13 }}>No reel uploaded yet.</div>}
-            {!readOnly && (
-              <input type="file" accept=".mp4,.mov,video/mp4,video/quicktime" disabled={!!busy} style={{ marginTop: 8 }}
-                onChange={e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} data-testid="input-group-reel" />
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              {!readOnly && (
+                <label style={{ ...button(C.yellow, "lg"), cursor: busy ? "not-allowed" : "pointer", opacity: busy ? 0.6 : 1 }} data-testid="button-group-choose-reel">
+                  {reel ? "Replace reel" : "Choose reel"}
+                  <input type="file" accept=".mp4,.mov,video/mp4,video/quicktime" disabled={!!busy}
+                    style={{ position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden" }}
+                    onChange={e => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f); }} data-testid="input-group-reel" />
+                </label>
+              )}
+              <div style={{ fontWeight: 800, fontSize: 13, minWidth: 0, overflowWrap: "anywhere" }} data-testid="text-group-reel">
+                {busy === "upload" ? `Uploading ${file?.name ?? ""}… ${pct}%` : reel ? `Using: ${reel.name}` : "No reel chosen yet."}
+              </div>
+            </div>
+            {busy === "upload" && (
+              <div role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Reel upload" style={{ marginTop: 8, height: 10, border: "2px solid #000", borderRadius: 6, background: "#fff", overflow: "hidden" }}>
+                <div style={{ height: "100%", width: "100%", background: C.green, transform: `scaleX(${pct / 100})`, transformOrigin: "left", transition: "transform .2s" }} />
+              </div>
             )}
-            {busy === "upload" && <div style={{ fontWeight: 800, marginTop: 6 }}>Uploading… {pct}%</div>}
+            {readOnly && <div style={{ fontSize: 12, fontWeight: 700, marginTop: 6 }}>Published campaigns can't change their reel here.</div>}
+            {reelSrc && (
+              <video key={reelSrc} src={reelSrc} controls playsInline preload="metadata" onError={() => setVideoErr(true)} onLoadedData={() => setVideoErr(false)}
+                style={{ display: "block", marginTop: 10, width: "100%", maxWidth: 260, aspectRatio: "9 / 16", background: "#111", border: "2px solid #000", borderRadius: 8 }} data-testid="video-group-reel" />
+            )}
+            {reelSrc && videoErr && <div style={{ fontSize: 12, fontWeight: 800, color: C.amber, marginTop: 6 }}>This browser can't play this video (common with some MOV/HEVC files). The upload is still fine for Meta.</div>}
           </div>
 
           <div style={{ display: "grid", gap: 10 }}>
@@ -280,29 +326,12 @@ export default function MetaMultiEventCampaign({ plan }: { plan: MonthPlan }) {
           {!readOnly && (
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
               <button type="button" style={button("#fff")} disabled={!!busy || !dirty} onClick={save} data-testid="button-group-save">{busy === "save" ? "Saving…" : dirty ? "Save draft" : "Saved"}</button>
-              <button type="button" style={button(C.blue)} disabled={!!busy || dirty || !g.id || problems.length > 0} onClick={runPreview} data-testid="button-group-preview">{busy === "preview" ? "Loading preview…" : "Server preview"}</button>
-              <button type="button" style={button(C.green, "lg")} disabled={!!busy || dirty || !g.id || !preview || problems.length > 0} onClick={publish} data-testid="button-group-publish">
-                {busy === "publish" ? "Publishing… (up to 3 min)" : preview ? `Publish · ${rupees(preview.totalBudget)}` : "Publish (review preview first)"}
+              <button type="button" style={button(C.green, "lg")} disabled={!!busy || dirty || !g.id || problems.length > 0} onClick={publish} data-testid="button-group-publish">
+                {busy === "preview" ? "Checking…" : busy === "publish" ? "Publishing… (up to 3 min)" : `Publish · ${rupees(g.options.campaignBudget)}`}
               </button>
             </div>
           )}
-          {!readOnly && dirty && <div style={{ fontSize: 13, fontWeight: 700 }}>Unsaved changes. Save, then load the server preview before publishing.</div>}
-
-          {preview && !dirty && (
-            <div style={{ ...box("#fff", 3) }} data-testid="panel-group-preview">
-              <div style={{ fontWeight: 900, marginBottom: 6 }}>Server preview (read-only, nothing sent)</div>
-              <div style={{ fontSize: 13, fontWeight: 700 }}>{fmt(preview.start)} → {fmt(preview.end)} · total {rupees(preview.totalBudget)} · WhatsApp + Instagram messages</div>
-              <ul style={{ margin: "8px 0", paddingLeft: 18 }}>
-                {preview.events.map(e => <li key={e.id}>{e.date} · {e.title} · <a href={e.url} target="_blank" rel="noreferrer">{e.url}</a></li>)}
-              </ul>
-              <div style={{ fontSize: 12, fontWeight: 900 }}>Icebreakers</div>
-              <ul style={{ margin: "4px 0 8px", paddingLeft: 18 }}>{preview.iceBreakers.map(t => <li key={t}>{t}</li>)}</ul>
-              <div style={{ fontSize: 12, fontWeight: 900 }}>Bot reply: table</div>
-              <pre style={{ whiteSpace: "pre-wrap", background: C.cream, padding: 8, border: "2px solid #000", borderRadius: 8, fontFamily: "inherit" }}>{preview.replyTable}</pre>
-              <div style={{ fontSize: 12, fontWeight: 900 }}>Bot reply: ticket</div>
-              <pre style={{ whiteSpace: "pre-wrap", background: C.cream, padding: 8, border: "2px solid #000", borderRadius: 8, fontFamily: "inherit" }}>{preview.replyTicket}</pre>
-            </div>
-          )}
+          {!readOnly && dirty && <div style={{ fontSize: 13, fontWeight: 700 }}>Unsaved changes. Save the draft before publishing.</div>}
 
           {live && (
             <div style={{ ...box(live.status === "PAUSED" ? C.cream : C.mint, 3), display: "grid", gap: 8 }} data-testid="panel-group-live">

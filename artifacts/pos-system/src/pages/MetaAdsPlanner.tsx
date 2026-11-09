@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   getMetaAdsSettings, previewMetaAdsMonth, saveMetaAdsSettings,
   listLive, liveTotalOf, publishEvent, saveEventDraft,
-  type DriveScan, type EventOptions, type LiveRecord, type TestRecord,
+  adsManagerLink,
+  type DriveScan, type EventOptions, type GroupLiveRecord, type LiveRecord, type TestRecord,
   type MetaAdsSettings, type MonthPlan, type WeekDay,
 } from "@/lib/meta-ads";
 import MetaConnectionCard from "./MetaConnectionCard";
@@ -15,6 +16,7 @@ import MetaEventCard, { canPublish, cardTotal, defaultOptions, optionProblems, r
 
 import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
+import { summarizeLive } from "@/lib/meta-live-summary";
 
 const DAYS: WeekDay[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const card = box();
@@ -34,6 +36,9 @@ export default function MetaAdsPlanner() {
   const [notice, setNotice] = useState("");
   const [planVersion, setPlanVersion] = useState(0);
   const [drive, setDrive] = useState<DriveScan>(null);
+  // Multi-event screen replaces the event list (PlanView stays mounted, hidden, so single-event state survives).
+  const [multi, setMulti] = useState<{ groupId?: string; n: number } | null>(null);
+  const [liveVersion, setLiveVersion] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -51,6 +56,7 @@ export default function MetaAdsPlanner() {
     setFolder(settings?.driveFolders[month] ?? "");
     setPlan(null);
     setDrive(null);
+    setMulti(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month, loaded]);
 
@@ -174,15 +180,23 @@ export default function MetaAdsPlanner() {
 
       <MetaConnectionCard />
 
-      {plan && <MetaMultiEventCampaign key={`g${planVersion}`} plan={plan} />}
-      {plan && <PlanView key={planVersion} plan={plan} />}
+      {plan && multi && (
+        <MetaMultiEventCampaign key={`g${planVersion}-${multi.n}`} plan={plan} initialGroupId={multi.groupId}
+          onBack={() => { setMulti(null); setLiveVersion(v => v + 1); }} />
+      )}
+      {plan && (
+        <div hidden={!!multi} style={multi ? { display: "none" } : undefined}>
+          <PlanView key={planVersion} plan={plan} refreshKey={liveVersion}
+            onOpenMulti={groupId => { setMulti({ groupId, n: Date.now() }); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
+        </div>
+      )}
     </div>
   );
 }
 
 type Msg = { kind: "ok" | "error" | "warn"; text: string }[];
 
-function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
+function PlanView({ plan: fullPlan, refreshKey, onOpenMulti }: { plan: MonthPlan; refreshKey: number; onOpenMulti: (groupId?: string) => void }) {
   // Hide finished/past-date events from this planner, not from stored history.
   const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
   const plan = useMemo(() => ({ ...fullPlan, events: fullPlan.events.filter(e =>
@@ -193,6 +207,10 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
   const [selected, setSelected] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(plan.events.map(e => { const o = defaultOptions(e); return [keyOf(e), e.status === "ready" && optionProblems(e, o).length === 0]; })));
   const [live, setLive] = useState<Record<string, LiveRecord>>({});
+  const [groupLive, setGroupLive] = useState<GroupLiveRecord[]>([]);
+  const [liveState, setLiveState] = useState<"loading" | "ok" | "error">("loading");
+  const [liveError, setLiveError] = useState("");
+  const [liveTick, setLiveTick] = useState(0);
   const [tests, setTests] = useState<Record<string, TestRecord>>({});
   const [publishing, setPublishing] = useState<Record<string, boolean>>({});
   const [messages, setMessages] = useState<Record<string, Msg>>({});
@@ -202,15 +220,20 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
 
   useEffect(() => {
     let alive = true;
+    setLiveState("loading"); setLiveError("");
     listLive(plan.monthKey)
       .then(r => {
         if (!alive) return;
-        setLive(Object.fromEntries(r.live.filter(t => plan.events.some(e => keyOf(e) === keyOf(t))).map(t => [keyOf(t), t])));
+        const s = summarizeLive(r.live as GroupLiveRecord[], new Set(plan.events.map(keyOf)));
+        setLive(s.singles);
+        setGroupLive(s.groups);
         setTests(Object.fromEntries(r.tests.map(t => [keyOf(t), t])));
+        setLiveState("ok");
       })
-      .catch(() => { /* list is optional; publish still refuses duplicates server-side */ });
+      .catch((e: Error) => { if (alive) { setLiveError(e.message); setLiveState("error"); } });
     return () => { alive = false; };
-  }, [plan.monthKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan.monthKey, refreshKey, liveTick]);
 
   const byKey = useMemo(() => new Map(plan.events.map(e => [keyOf(e), e])), [plan]);
   const pickable = plan.events.filter(e => canPublish(e, options[keyOf(e)]) && !live[keyOf(e)]);
@@ -219,7 +242,10 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
   const visiblePickable = pickable.filter(e => visible.includes(e));
   const chosen = visiblePickable.filter(e => selected[keyOf(e)]);
   const total = chosen.reduce((sum, e) => sum + cardTotal(e, options[keyOf(e)]), 0);
-  const liveTotal = Object.values(live).reduce((sum, r) => sum + liveTotalOf(r), 0);
+  // Singles are keyed per event; each multi-event campaign counts once (deduped by campaignId).
+  const liveTotal = Object.values(live).reduce((sum, r) => sum + liveTotalOf(r), 0) + groupLive.reduce((sum, r) => sum + liveTotalOf(r), 0);
+  const liveCount = Object.keys(live).length + groupLive.length;
+  const titleOf = (id: string) => plan.events.find(e => e.eventId === id)?.title ?? fullPlan.events.find(e => e.eventId === id)?.title ?? id;
   const blocked = chosen.filter(e => optionProblems(e, options[keyOf(e)]).length > 0);
 
   const draftWrites = useRef<Record<string, Promise<unknown>>>({});
@@ -296,8 +322,35 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
         <Stat disabled={filtersDisabled} bg={C.yellow} label="Events this month" value={String(plan.events.length)} active={view === "all"} onClick={() => setView("all")} />
         <Stat disabled={filtersDisabled} bg={C.blue} label="Ready to publish" value={String(ready.length)} active={view === "ready"} onClick={() => setView("ready")} />
-        <Stat disabled={filtersDisabled} bg={C.mint} label="Already live" value={`${Object.keys(live).length} · ${rupees(liveTotal)}`} active={view === "live"} onClick={() => setView("live")} />
+        <Stat disabled={filtersDisabled} bg={C.mint} label="Already live" value={liveState === "loading" ? "…" : `${liveCount} · ${rupees(liveTotal)}`} active={view === "live"} onClick={() => setView("live")} />
       </div>
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: -4, marginBottom: 18 }}>
+        <button type="button" style={{ ...button(C.pink, "lg"), whiteSpace: "normal" }} disabled={filtersDisabled}
+          onClick={() => onOpenMulti()} data-testid="button-open-multi">Multi-event campaign &rarr;</button>
+      </div>
+      {liveState === "error" && (
+        <div role="alert" style={{ ...box("#FFD6DC", 3), display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }} data-testid="alert-live-error">
+          <span style={{ fontWeight: 800 }}>Couldn't load live campaigns, so the Already live count may be wrong: {liveError}</span>
+          <button type="button" style={button("#fff", "sm")} onClick={() => setLiveTick(t => t + 1)} data-testid="button-live-retry">Retry</button>
+        </div>
+      )}
+      {view === "live" && groupLive.map(g => (
+        <div key={g.campaignId || g.groupId} style={{ ...box(C.sky, 3), display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }} data-testid={`card-live-group-${g.groupId}`}>
+          <div style={{ minWidth: 0, flex: "1 1 260px" }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, background: C.pink, border: "2px solid #000", borderRadius: 6, padding: "2px 6px" }}>MULTI-EVENT</span>
+              <span style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6 }}>{g.status === "PAUSED" ? "PAUSED" : "LIVE"}</span>
+            </div>
+            <div style={{ fontWeight: 900, fontSize: 18, marginTop: 4 }}>{g.groupTitle || g.title}</div>
+            <div style={{ fontSize: 13, fontWeight: 700 }}>One campaign · {(g.eventIds ?? []).length} events: {(g.eventIds ?? []).map(titleOf).join(", ")}</div>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ fontWeight: 900, fontSize: 20 }}>{rupees(liveTotalOf(g))}</span>
+            <a href={adsManagerLink(g.campaignId)} target="_blank" rel="noreferrer" style={button("#fff", "sm")}>Ads Manager</a>
+            <button type="button" style={button(C.yellow, "sm")} onClick={() => onOpenMulti(g.groupId)} data-testid={`button-open-group-${g.groupId}`}>Open campaign</button>
+          </div>
+        </div>
+      ))}
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", marginBottom: 18 }}>
         {visiblePickable.length > 0 && (
           <label style={{ ...button("#fff"), cursor: "pointer" }}>
@@ -309,7 +362,7 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
         {plan.driveWarnings.map((w, i) => <div key={i} style={{ flexBasis: "100%", color: C.amber, fontWeight: 700 }}>⚠ {w.message}</div>)}
       </div>
       {plan.events.length === 0 && <div style={card}>No events found for this month.</div>}
-        {visible.length === 0 && <div role="status" style={box("#fff")}>{view === "live" ? "No live Meta campaigns for these events." : view === "ready" ? "No events are ready to publish. Open Events this month to finish their setup." : "No upcoming events."}</div>}
+        {visible.length === 0 && !(view === "live" && groupLive.length > 0) && <div role="status" style={box("#fff")}>{view === "live" ? "No live Meta campaigns for these events." : view === "ready" ? "No events are ready to publish. Open Events this month to finish their setup." : "No upcoming events."}</div>}
         {visible.map(e => {
         const key = keyOf(e);
         return (
@@ -340,7 +393,7 @@ function PlanView({ plan: fullPlan }: { plan: MonthPlan }) {
           </div>
           {total + liveTotal > plan.monthlyCap && (
             <div style={{ marginTop: 8, color: C.amber, fontWeight: 800 }}>
-              ⚠ Live {rupees(liveTotal)} + selected {rupees(total)} is over your monthly limit of {rupees(plan.monthlyCap)}. Make sure the ad account has enough prepaid funds.
+              Live {rupees(liveTotal)} + selected {rupees(total)} is over your monthly limit of {rupees(plan.monthlyCap)}. Make sure the ad account has enough prepaid funds.
             </div>
           )}
           {blocked.length > 0 && <div style={{ marginTop: 8, color: C.red, fontWeight: 800 }}>Fix the red notes on {blocked.length} selected card{blocked.length > 1 ? "s" : ""} first.</div>}
