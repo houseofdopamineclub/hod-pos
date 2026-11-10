@@ -9,6 +9,7 @@ import {
 } from "@/lib/event-listing";
 import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
+import DistrictListingPanel from "./DistrictListingPanel";
 import ListingEventCard, { fullyListed, awaitingApproval, type CardMessage, type ListingText } from "./ListingEventCard";
 
 // Boss-only listing bot, laid out like the Meta Ads tab: pick a month, tick
@@ -49,6 +50,7 @@ export default function EventListings() {
   const [otp, setOtp] = useState("");
   const [authStatus, setAuthStatus] = useState("");
   const [needsOtp, setNeedsOtp] = useState(false);
+  const [districtOpen, setDistrictOpen] = useState(false);
   const textsRef = useRef(texts);
   textsRef.current = texts;
   const stopRef = useRef(false);
@@ -349,6 +351,12 @@ export default function EventListings() {
           </div>
         )}
       </div>
+
+      <details style={{ border: "1px solid #999", borderRadius: 6, background: "#fafaf7", marginBottom: 18, padding: "8px 10px" }}
+        open={districtOpen} onToggle={e => setDistrictOpen((e.target as HTMLDetailsElement).open)}>
+        <summary style={{ fontWeight: 700, fontSize: 13, cursor: "pointer" }} data-testid="toggle-district">District listing</summary>
+        {districtOpen && <div style={{ marginTop: 8 }}><DistrictListingPanel events={events || []} /></div>}
+      </details>
 
       {error && <div style={box("#FFC2C2", 3)}><b>{error}</b></div>}
       {notice && <div role="status" style={box(C.cream, 3)}><b>{notice}</b></div>}
