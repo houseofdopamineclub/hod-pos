@@ -173,7 +173,7 @@ export default function DistrictListingPanel({ events }: { events: ListingEvent[
       {confirm && (
         <div style={{ border: "1px solid #444", borderRadius: 4, padding: 8, background: "#fff" }} data-testid="district-confirm">
           <div style={{ marginBottom: 6 }}>
-            {confirm === "submit" && `Submit ${chosen.length} selected event(s) and approve only matching HOD venue requests? Missing category, venue-guide, contact and saved payout selection will reuse your completed 11 November HOD listing. Existing manual settings are preserved; music genres are not copied across nights. No contracts are signed or bank details changed. District decides when each event goes live. Login codes may be required.`}
+            {confirm === "submit" && `Submit ${chosen.length} selected event(s) and approve only matching HOD venue requests? Missing category, venue-guide, contact and saved payout selection will reuse your completed 11 November HOD listing. All events use Bollywood, Hip-Hop and Electronic, as instructed. Blank Instagram links use HOD's profile. Other manual settings are preserved. No contracts are signed or bank details changed. District decides when each event goes live. Login codes may be required.`}
             {confirm === "approve" && "Approve the events awaiting venue approval on District? This makes them eligible to go live."}
             {confirm === "cancel" && "Cancel this batch? Work already sent to District is not undone."}
           </div>
