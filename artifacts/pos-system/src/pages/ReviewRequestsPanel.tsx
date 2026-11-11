@@ -1,5 +1,6 @@
 // Google review requests — server-only (guestReviewAdmin). No Firestore reads here.
 import { useEffect, useState } from "react";
+import { AlertDialog, AlertDialogTrigger, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import { GUEST_MESSAGE, GUEST_TEMPLATE, OWNER_TEMPLATE, guestReviewRequest, type ReviewSettings, type ReviewStatus } from "@/lib/guest-review";
 
 const SHADOW = "3px 3px 0px #000";
@@ -13,6 +14,12 @@ function padOwners(s: ReviewSettings): ReviewSettings {
   return { ...s, owners };
 }
 
+function settingsKey(s: ReviewSettings | null | undefined) {
+  if (!s) return "";
+  return JSON.stringify({ wabaId: s.wabaId, enabled: s.enabled, consentConfirmed: s.consentConfirmed,
+    owners: s.owners.filter(o => o.phone.trim()).map(o => ({ phone: o.phone.replace(/[\s-]/g, ""), consent: o.consent })) });
+}
+
 export default function ReviewRequestsPanel({ night }: { night: string }) {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<ReviewStatus | null>(null);
@@ -22,20 +29,17 @@ export default function ReviewRequestsPanel({ night }: { night: string }) {
   const [note, setNote] = useState("");
   const [supPhone, setSupPhone] = useState("");
 
-  const apply = (r: Partial<ReviewStatus>) => {
+  const apply = (r: Partial<ReviewStatus>, saved = false) => {
     setData(d => ({ ...(d || {}), ...r } as ReviewStatus));
-    if (r.settings) setDraft(padOwners(r.settings));
+    if (r.settings) setDraft(current => saved || !current ? padOwners(r.settings!) : current);
   };
 
   async function run(name: string, body: Record<string, unknown>, ok?: string) {
     setBusy(name); setErr(""); setNote("");
     try {
-      const r = await guestReviewRequest(body);
-      apply(r as Partial<ReviewStatus>);
-      if (name !== "status") {
-        const s = await guestReviewRequest({ action: "status", night });
-        apply(s as Partial<ReviewStatus>);
-      }
+      const r = await guestReviewRequest({ night, ...body });
+      apply(r as Partial<ReviewStatus>, name === "save");
+      if ((name === "verify" || name === "submit") && r.readiness?.error) throw new Error(r.readiness.error);
       if (ok) setNote(ok);
     } catch (e: any) { setErr(e?.message || "Request failed."); }
     finally { setBusy(""); }
@@ -50,6 +54,9 @@ export default function ReviewRequestsPanel({ night }: { night: string }) {
   const sm = data?.summary;
   const rd = data?.readiness;
   const b = busy !== "";
+  const unsaved = settingsKey(draft) !== settingsKey(data?.settings);
+  const templatesBlocked = b || unsaved || !data?.settings?.wabaId;
+  const canEnable = !!rd?.google && !rd.error && [rd.guest, rd.owner].every(t => t.status === "APPROVED" && t.category === "UTILITY");
 
   return (
     <div className="mb-4" style={{ ...BOX, boxShadow: SHADOW }} data-testid="panel-review-requests">
@@ -84,8 +91,8 @@ export default function ReviewRequestsPanel({ night }: { night: string }) {
                 </div>
               ))}
               <div className="px-3 py-2" style={BOX} data-testid="status-google-link">
-                <div className="text-[11px] font-black">Google review link</div>
-                <div className="font-black" style={{ color: rd.google ? "#1F7A3A" : "#B3261E" }}>{rd.google ? "Configured" : "Missing"}</div>
+                <div className="text-[11px] font-black">Google review access</div>
+                <div className="font-black" style={{ color: rd.google ? "#1F7A3A" : "#B3261E" }}>{rd.google ? "Verified" : "Not verified"}</div>
               </div>
               {rd.error && <div className="px-3 py-2 font-bold" style={{ ...BOX, background: "#FFE7A3" }}>{rd.error}</div>}
             </div>
@@ -93,11 +100,31 @@ export default function ReviewRequestsPanel({ night }: { night: string }) {
 
           {data && (
             <div className="flex flex-wrap gap-2">
-              <button disabled={b} style={btn("#fff", b)} className="px-3 py-1 text-xs font-black" data-testid="button-verify-templates"
+              {(unsaved || !data.settings?.wabaId) && <div className="w-full text-xs font-bold">Save settings with review requests OFF before verifying or submitting templates.</div>}
+              <button disabled={templatesBlocked} style={btn("#fff", templatesBlocked)} className="px-3 py-1 text-xs font-black" data-testid="button-verify-templates"
                 onClick={() => run("verify", { action: "verifyTemplates" }, "Template status refreshed from Meta. Nothing was created.")}>{busy === "verify" ? "Checking…" : "Verify templates"}</button>
-              <button disabled={b} style={btn("#FFC900", b)} className="px-3 py-1 text-xs font-black" data-testid="button-submit-templates"
-                onClick={() => window.confirm("Create the two required WhatsApp templates on Meta? Meta must approve them before any message can be sent.") &&
-                  run("submit", { action: "submitTemplates" }, "Templates submitted to Meta. They stay unusable until Meta approves them.")}>{busy === "submit" ? "Submitting…" : "Submit templates to Meta"}</button>
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <button disabled={templatesBlocked} style={btn("#FFC900", templatesBlocked)} className="px-3 py-1 text-xs font-black" data-testid="button-submit-templates">
+                    {busy === "submit" ? "Submitting…" : "Submit templates to Meta"}
+                  </button>
+                </AlertDialogTrigger>
+                <AlertDialogContent className="w-[calc(100%-2rem)] max-w-md rounded-none sm:rounded-none border-2 border-black bg-[#F4F4F0] text-black p-6" style={{ boxShadow: "6px 6px 0 #000" }}>
+                  <span className="w-fit border-2 border-black bg-[#FF90E8] px-2 py-1 text-xs font-black">WHATSAPP SETUP</span>
+                  <AlertDialogTitle className="text-xl font-black">Submit review templates?</AlertDialogTitle>
+                  <AlertDialogDescription className="text-sm text-black">
+                    This sends the guest review request and owner report templates to Meta for approval.
+                    It does not send any messages to guests or owners. Messaging stays unavailable until all setup checks pass.
+                  </AlertDialogDescription>
+                  <AlertDialogFooter className="gap-3">
+                    <AlertDialogCancel className="rounded-none border-2 border-black font-bold text-black" style={btn("#fff")}>Cancel</AlertDialogCancel>
+                    <AlertDialogAction disabled={templatesBlocked} className="rounded-none border-2 border-black font-black text-black" style={btn("#FFC900", templatesBlocked)}
+                      onClick={() => run("submit", { action: "submitTemplates" }, "Templates submitted or already present on Meta. Check their approval status below.")}>
+                      Submit to Meta
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
             </div>
           )}
 
@@ -155,8 +182,9 @@ export default function ReviewRequestsPanel({ night }: { night: string }) {
           )}
 
           {draft && (
-            <div className="px-3 py-3 grid gap-2" style={{ ...BOX, background: "#F4F4F0" }}>
+            <fieldset disabled={b} className="px-3 py-3 grid gap-2" style={{ ...BOX, background: "#F4F4F0" }}>
               <div className="font-black text-xs">SETTINGS</div>
+              {unsaved && <div className="text-xs font-bold">Unsaved changes — click Save settings below.</div>}
               <label className="text-xs font-black">WhatsApp Business Account ID (not secret)
                 <input value={draft.wabaId} onChange={e => setDraft({ ...draft, wabaId: e.target.value.trim() })} data-testid="input-waba-id"
                   className="block mt-1 px-2 py-1 font-mono w-full max-w-xs" style={BOX} />
@@ -180,9 +208,9 @@ export default function ReviewRequestsPanel({ night }: { night: string }) {
                 Guests gave explicit permission to receive visit follow-up messages on WhatsApp.
               </label>
               <label className="text-xs font-black flex items-center gap-2">
-                <input type="checkbox" checked={draft.enabled} data-testid="checkbox-review-enabled"
+                <input type="checkbox" checked={draft.enabled} disabled={!draft.enabled && !canEnable} data-testid="checkbox-review-enabled"
                   onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />
-                Enable review requests (server refuses unless templates are approved and the Google link is set)
+                Enable review requests (available after Utility template approval and Google verification)
               </label>
               {saveBlock && <div className="text-xs font-black" style={{ color: "#B3261E" }}>{saveBlock}</div>}
               <div>
@@ -190,7 +218,7 @@ export default function ReviewRequestsPanel({ night }: { night: string }) {
                   onClick={() => run("save", { action: "save", settings: { ...draft, owners: draft.owners.filter(o => o.phone.trim()).map(o => ({ phone: o.phone.replace(/[\s-]/g, ""), consent: o.consent })) } }, "Settings saved on the server.")}>
                   {busy === "save" ? "Saving…" : "Save settings"}</button>
               </div>
-            </div>
+            </fieldset>
           )}
 
           {data && (
