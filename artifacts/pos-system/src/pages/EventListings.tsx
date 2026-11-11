@@ -5,8 +5,8 @@ import {
   saveListingDriveFolder,
   checkListingStatus, publishApprovedBms,
   getBmsAuthStatus, verifyBmsOtp, resetBmsAuth,
-  ALL_PLATFORMS,
-  type BmsGroup, type BmsPrices, type ListingEvent, type PlatformKey, type AnyPlatformKey,
+  ALL_PLATFORMS, DAY_KEYS,
+  type DayPrices, type ListingEvent, type PlatformKey, type AnyPlatformKey,
 } from "@/lib/event-listing";
 import { districtNeedsRetry, platformsToRun, selectedExisting, summaryText } from "@/lib/listing-status";
 import { districtAction, type DistrictStatus } from "@/lib/district-listing";
@@ -23,7 +23,6 @@ import ListingEventCard, { fullyListed, awaitingApproval, type CardMessage, type
 const card = box();
 const PARALLEL = 2;
 const DISTRICT_MAX_STEPS = 120;
-const DISTRICT_PRICES = "Paid COVER CHARGE tickets, fully redeemable on F&B. Mon-Thu Rs500/Rs999 · Fri & Sun Rs999/Rs1499 · Sat Rs1499/Rs1999 (STAG admits 1 / COUPLE admits 2), 100 inventory each";
 const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
 const districtActive = (d: DistrictStatus | null) => !!d?.batch && ["running", "waiting_login"].includes(d.batch.status);
 
@@ -36,7 +35,7 @@ const hasText = (t?: ListingText) => !!t && t.title.trim().length >= 3 && t.desc
 
 export default function EventListings() {
   const [month, setMonth] = useState(thisMonth());
-  const [prices, setPrices] = useState<BmsPrices | null>(null);
+  const [prices, setPrices] = useState<DayPrices | null>(null);
   const [pricesOpen, setPricesOpen] = useState(false);
   const [events, setEvents] = useState<ListingEvent[] | null>(null);
   const [texts, setTexts] = useState<Record<string, ListingText>>({});
@@ -72,7 +71,7 @@ export default function EventListings() {
 
   useEffect(() => {
     getListingSettings().then(r => {
-      setPrices(r.settings.bmsPrices);
+      setPrices(r.settings.dayPrices ?? null);
       if (r.monitoring?.error) setNotice(`Monitoring needs attention: ${r.monitoring.error}. Use Check platform status.`);
     }).catch(e => setError(e.message));
   }, []);
@@ -208,9 +207,9 @@ export default function EventListings() {
     setBusy("prices"); setError(""); setNotice("");
     try {
       if (!prices) return;
-      const r = await saveListingSettings({ bmsPrices: prices });
-      setPrices(r.settings.bmsPrices);
-      setNotice("BookMyShow prices saved.");
+      const r = await saveListingSettings({ dayPrices: prices });
+      setPrices(r.settings.dayPrices ?? prices);
+      setNotice("Default ticket prices saved. Existing listings were not changed.");
     } catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
 
@@ -478,11 +477,8 @@ export default function EventListings() {
                 </div>;
               })}
               {district?.batch && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                <span data-testid="status-district-batch">Batch: {district.batch.status === "waiting_login" ? "waiting for login code" : district.batch.status.replace(/_/g, " ")} ({district.batch.events.length} events)</span>
                 {dActive && <button style={button("#fff", "sm")} disabled={running} data-testid="button-district-resume" onClick={resumeDistrict}>{districtBusy === "advance" ? "Resuming…" : "Resume"}</button>}
               </div>}
-              {open && <small>Prices (separate from BookMyShow): {DISTRICT_PRICES}.</small>}
-              {open && <small>Backend: {district?.release || "Older version — deploy the new Functions package"}</small>}
               {districtErr && <span role="alert" style={{ color: C.red, fontWeight: 700 }}>{districtErr}</span>}
             </>;
           })()}
@@ -495,9 +491,9 @@ export default function EventListings() {
           style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "12px 16px", background: "transparent", border: 0, cursor: "pointer", textAlign: "left", color: "#000" }}>
           <span style={{ fontSize: 18 }}>🎟</span>
           <span style={{ flex: 1, minWidth: 0 }}>
-            <span style={{ display: "block", fontWeight: 900, fontSize: 14 }}>BOOKMYSHOW TICKET PRICES</span>
+            <span style={{ display: "block", fontWeight: 900, fontSize: 14 }}>DEFAULT TICKET PRICES — ALL PLATFORMS</span>
             {prices && <span style={{ display: "block", fontSize: 13 }}>
-              Mon–Thu ₹{prices.monThu.stag}/₹{prices.monThu.couple} · Fri & Sun ₹{prices.friSun.stag}/₹{prices.friSun.couple} · Sat ₹{prices.sat.stag}/₹{prices.sat.couple}
+              {DAY_KEYS.map(d => `${d.slice(0, 3).replace(/^./, c => c.toUpperCase())} ₹${prices[d]?.stag ?? 0}/₹${prices[d]?.couple ?? 0}`).join(" · ")}
             </span>}
           </span>
           <span style={{ ...button("#fff", "sm"), boxShadow: shadow(2) }}>{pricesOpen ? "Hide ▲" : "Edit ▼"}</span>
@@ -505,18 +501,18 @@ export default function EventListings() {
         {pricesOpen && prices && (
           <div style={{ padding: "0 16px 16px", display: "grid", gap: 8 }}>
             <p style={{ margin: 0, fontSize: 13, fontWeight: 600 }}>
-              BookMyShow does not accept free tickets, so it sells Stag and Couple at these prices (above ₹100). Ladies are not listed there. All 0 = skip BookMyShow.
+              Stag / Couple prices per weekday, shared by every platform for new listings. Saving only changes future submissions — events already listed keep their current prices on each platform.
             </p>
-            {(([["monThu", "Mon – Thu"], ["friSun", "Fri & Sun"], ["sat", "Saturday"]]) as [BmsGroup, string][]).map(([g, label]) => (
+            {DAY_KEYS.map(g => [g, g.replace(/^./, c => c.toUpperCase())] as const).map(([g, label]) => (
               <div key={g} style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
                 <b style={{ width: 90, fontSize: 13, paddingBottom: 10 }}>{label}</b>
                 {(["stag", "couple"] as const).map(k => (
                   <label key={k}>
                     <span style={fieldLabel}>{k} ₹</span>
-                    <input type="number" min={0} step={1} value={prices[g][k]} style={{ ...input, width: 110 }}
+                    <input type="number" min={0} step={1} value={prices[g]?.[k] ?? 0} style={{ ...input, width: 110 }} data-testid={`input-price-${g}-${k}`}
                       onChange={e => {
                         const v = Math.max(0, Math.floor(Number(e.target.value) || 0));
-                        setPrices(p => (p ? { ...p, [g]: { ...p[g], [k]: v } } : p));
+                        setPrices(p => (p ? { ...p, [g]: { ...(p[g] ?? { stag: 0, couple: 0 }), [k]: v } } : p));
                       }} />
                   </label>
                 ))}

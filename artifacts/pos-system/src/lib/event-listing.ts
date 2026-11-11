@@ -32,7 +32,11 @@ export type ListingEvent = {
 };
 export type BmsGroup = "monThu" | "friSun" | "sat";
 export type BmsPrices = Record<BmsGroup, { stag: number; couple: number }>;
-export type ListingSettings = { bmsPrices: BmsPrices };
+export const DAY_KEYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
+export type DayKey = typeof DAY_KEYS[number];
+export type DayPrices = Record<DayKey, { stag: number; couple: number }>;
+/** dayPrices is the shared all-platform price list; bmsPrices kept for older servers. */
+export type ListingSettings = { bmsPrices?: BmsPrices; dayPrices?: DayPrices };
 
 const MESSAGES: Record<string, string> = {
   forbidden: "Event listing needs a signed-in Boss account.",
@@ -45,7 +49,7 @@ const MESSAGES: Record<string, string> = {
   no_text: "Write or generate the description first.",
   listing_in_progress: "This event is already being listed. Wait a few minutes.",
   listing_secrets_missing: "The listing passwords are not set up on the server yet.",
-  invalid_price: "Enter whole-rupee BookMyShow prices.",
+  invalid_price: "Enter whole-rupee ticket prices for every day.",
   bms_price_too_low: "BookMyShow needs every price above ₹100 (or all 0 to skip BookMyShow).",
   too_many_events: "Too many events in this month.",
   drive_access_denied: "The bot can't open this month's Drive folder. Share it with the Firebase account.",

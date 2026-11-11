@@ -7,6 +7,7 @@ import {
   type BillDueDoc, type NcPaymentMethod, type BillDueItem,
 } from "@/lib/bill-due";
 import { StaffLogin } from "@/components/StaffLogin";
+import { logNotificationOutcome } from "@/lib/firestore-hod";
 import {
   subscribeToHodReservations, subscribeToHodReservationsScoped, subscribeToTableHistory, fetchTableReservationsForNight, fetchStaleUnsettledTables, subscribeActiveWaiterCalls, markGuestArrived, transferRoundToTable, markRoundServed, markRoundActivated,
   ensureCoverForAggregatorArrival,
@@ -5895,6 +5896,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       });
       const tplData = await tplRes.json();
       if (tplRes.ok && tplData.ok) {
+        await logNotificationOutcome(ref, { status: "sent_template", recipient: custPhone });
         setKotNotice({ kind: "ok", title: "✅ Menu Sent", lines: [`WhatsApp menu sent to ${tplData.recipient || custPhone}`, "If not seen in 30s, ask them to check spam."] });
         setBusy("");
         return;
@@ -5910,6 +5912,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       });
       const fbData = await fbRes.json();
       if (fbRes.ok && fbData.ok) {
+        await logNotificationOutcome(ref, { status: "sent_text", recipient: custPhone });
         setKotNotice({ kind: "ok", title: "✅ Menu Sent", lines: [`WhatsApp menu sent to ${fbData.recipient || custPhone}`, "If not seen in 30s, ask them to check spam."] });
         setBusy("");
         return;

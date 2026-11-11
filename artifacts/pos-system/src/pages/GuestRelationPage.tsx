@@ -16,6 +16,7 @@ import { collection, query, where, getDocsFromServer, orderBy, limit, startAfter
 import { db } from "@/lib/firebase";
 import { fetchEntryOnlyBookingsForRange } from "@/lib/firestore-hod";
 import { getOperationalNightStr } from "@/lib/utils-pos";
+import ReviewRequestsPanel from "./ReviewRequestsPanel";
 
 const SHADOW = "3px 3px 0px #000";
 const BOX: React.CSSProperties = { border: "2px solid #000", background: "#fff" };
@@ -335,6 +336,8 @@ export default function GuestRelationPage() {
           </button>
         </div>
       </div>
+
+      <ReviewRequestsPanel night={night} />
 
       {/* sub-tabs */}
       <div className="flex flex-wrap gap-2 mb-4">
