@@ -10,6 +10,9 @@ export const PLATFORMS: { key: PlatformKey; label: string }[] = [
   { key: "eventbrite", label: "Eventbrite" },
   { key: "skillbox", label: "SkillBox" },
 ];
+/** All six platforms shown on cards and counted. District runs through districtAction, not "list". */
+export type AnyPlatformKey = PlatformKey | "district";
+export const ALL_PLATFORMS: { key: AnyPlatformKey; label: string }[] = [...PLATFORMS, { key: "district", label: "District" }];
 
 export type PlatformResult = {
   state: "listed" | "live" | "review" | "existing" | "failed" | "needs_otp" | "rejected" | string;
@@ -18,7 +21,7 @@ export type PlatformResult = {
 };
 export type ListingRecord = {
   eventId: string; date: string; title: string; running: boolean;
-  platforms: Partial<Record<PlatformKey, PlatformResult>>;
+  platforms: Partial<Record<AnyPlatformKey, PlatformResult>>;
 };
 export type ListingEvent = {
   eventId: string; date: string; title: string; dj: string; poster?: string; past: boolean;
@@ -94,8 +97,8 @@ export const generateListingText = (eventId: string, date: string) =>
   post<{ draft: { title: string; description: string; by: string } }>({ action: "generate", eventId, date });
 export const saveListingText = (eventId: string, date: string, title: string, description: string) =>
   post<{ draft: { title: string; description: string; by: string } }>({ action: "saveDraft", eventId, date, title, description });
-export const listEventEverywhere = (eventId: string, date: string, onlyPlatform?: "bookmyshow") =>
-  post<{ record: ListingRecord }>({ action: "list", eventId, date, onlyPlatform });
+export const listEventEverywhere = (eventId: string, date: string, onlyPlatform?: "bookmyshow", platforms?: PlatformKey[]) =>
+  post<{ record: ListingRecord }>({ action: "list", eventId, date, onlyPlatform, ...(platforms && !onlyPlatform ? { platforms } : {}) });
 export const sendListingSummary = (month: string) =>
   post<{ sent: boolean; reason?: string; text?: string }>({ action: "notify", month });
 export type StatusCheckResult = { bms: { checked: number; alreadyLive?: number; live?: number; pending?: number;
@@ -114,4 +117,4 @@ export const resetBmsAuth = () => post({ action: "resetBmsAuth" });
  * "rejected" (BMS CHANGES) is on the platform already: the fix happens on
  * BookMyShow itself and the bot publishes it after, so it never needs re-listing.
  */
-export const isDone = (r?: PlatformResult) => !!r && ["listed", "live", "review", "existing", "rejected", "needs_attention"].includes(r.state);
+export { isDoneState as isDone } from "./listing-status";

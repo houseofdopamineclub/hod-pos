@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { PLATFORMS, isDone, type ListingEvent, type PlatformResult } from "@/lib/event-listing";
+import { ALL_PLATFORMS, isDone, type ListingEvent, type PlatformResult } from "@/lib/event-listing";
+import { isLiveResult, fullyListedEvent, awaitingApprovalEvent, districtNeedsRetry } from "@/lib/listing-status";
 import { C, box, button, chip, fieldLabel, input, shadow } from "./meta-ui";
 
 // One event on the Listings page, in the same Gumroad card layout as the Meta
@@ -21,7 +22,12 @@ const STATE: Record<string, { label: string; tone: "live" | "wait" | "bad" | "pl
   ended: { label: "Ended", tone: "plain" },
   needs_otp: { label: "Needs OTP", tone: "bad" },
   needs_attention: { label: "Needs attention", tone: "bad" },
-  rejected: { label: "BMS changes", tone: "bad" },
+  rejected: { label: "Changes requested", tone: "bad" },
+  awaiting_venue_approval: { label: "Awaiting venue approval", tone: "wait" },
+  draft: { label: "Draft only - not submitted", tone: "bad" },
+  queued: { label: "Queued", tone: "wait" },
+  error: { label: "Failed", tone: "bad" },
+  unknown: { label: "Outcome unconfirmed", tone: "bad" },
 };
 const ERROR_STATES = ["failed", "needs_otp", "needs_attention", "rejected"];
 const TONE_COLOR = { live: "#1F7A3A", wait: "#8A6A10", bad: C.red, plain: "#444" };
@@ -31,33 +37,17 @@ const fmtDate = (date: string) => {
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).toUpperCase();
 };
 
-/** Verified live: state live, or "existing" with provider status live/published/active/public and an https URL. */
-export const isLive = (r?: PlatformResult, platform?: string) => {
-  if (!r) return false;
-  // Owner's operational rule: successful HighApe submission counts as complete.
-  // Keep provider state unchanged; this is not public-approval verification.
-  if (platform?.toLowerCase() === "highape" && ["listed", "existing"].includes(r.state)
-      && /^https:\/\//.test(r.url || "")) return true;
-  if (r.state === "live") return true;
-  if (r.state !== "existing") return false;
-  const st = String((r as any).status ?? (r as any).providerStatus ?? "").toLowerCase();
-  return ["live", "publish", "published", "active", "public"].includes(st) && /^https:\/\//.test(r.url || "");
-};
-
-export const fullyListed = (e: ListingEvent) => PLATFORMS.every(p => isLive(e.record?.platforms[p.key], p.key));
-export const awaitingApproval = (e: ListingEvent) => !fullyListed(e) && PLATFORMS.every(p => {
-  const r = e.record?.platforms[p.key];
-  if (isLive(r, p.key)) return true;
-  const status = String(r?.status || "").toLowerCase().replace(/[^a-z]/g, "");
-  return !!r && !r.error && ["review", "listed"].includes(r.state)
-    && !["approved", "readytopublish", "ready", "inactive", "private", "draft"].includes(status)
-    && !/publish request accepted/i.test(r.note || "");
-});
+export const isLive = isLiveResult;
+export const fullyListed = fullyListedEvent;
+export const awaitingApproval = awaitingApprovalEvent;
 
 function Platform({ label, r }: { label: string; r?: PlatformResult }) {
   const [open, setOpen] = useState(false);
   const live = isLive(r, label);
+  const districtId = label === "District" ? (/\b([a-f0-9]{24})\b/i.exec(`${r?.note || ""} ${r?.url || ""}`)?.[1] || "") : "";
+  const publisher = districtId && !/publish\.district\.in/.test(r?.url || "") ? `https://publish.district.in/manage/${districtId}` : "";
   const s = r ? { ...(STATE[r.state] || { label: r.state, tone: "plain" as const }) } : { label: "Not listed", tone: "plain" as const };
+  if (r?.state === "review" && label !== "BookMyShow") s.label = "Under review";
   const showErr = !!r?.error && !live;
   const raw = String(r?.status || "").toLowerCase().replace(/[^a-z]/g, "");
   const approved = !live && ["approved","readytopublish","ready"].includes(raw) && label === "BookMyShow";
@@ -72,6 +62,7 @@ function Platform({ label, r }: { label: string; r?: PlatformResult }) {
               <span style={{ width: 7, height: 7, borderRadius: 9, background: TONE_COLOR.live }} />LIVE</span>
           : <span style={{ fontSize: 12, fontWeight: 700, color: TONE_COLOR[s.tone] }}>{s.label}</span>}
         {r?.url && <a href={r.url} target="_blank" rel="noreferrer" style={{ fontWeight: 700, fontSize: 12, color: "#000" }}>open</a>}
+        {publisher && <a href={publisher} target="_blank" rel="noreferrer" data-testid="link-district-publisher" style={{ fontWeight: 700, fontSize: 12, color: "#000" }}>publisher</a>}
         {showErr && <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open}
           style={{ fontSize: 11, fontWeight: 700, background: "transparent", border: "1px solid #bbb", borderRadius: 6, padding: "1px 6px", cursor: "pointer" }}>
           {open ? "Hide" : "Details"}</button>}
@@ -139,13 +130,13 @@ function TextDropdown({ text, busy, aiBusy, onChange, onSave, onAi }: {
 }
 
 export default function ListingEventCard({
-  e, text, selected, busy, working, message, onSelect, onText, onSave, onAi, onList, onRetryBms, onCheckStatus,
+  e, text, selected, busy, working, message, onSelect, onText, onSave, onAi, onList, onRetryBms, onCheckStatus, onRetryDistrict,
 }: {
   e: ListingEvent;
   text: ListingText;
   selected: boolean;
   busy: boolean; // something else is running: disable actions
-  working: "" | "ai" | "list" | "bms";
+  working: "" | "ai" | "list" | "bms" | "district";
   message: CardMessage[];
   onSelect: (v: boolean) => void;
   onText: (p: Partial<ListingText>) => void;
@@ -154,11 +145,12 @@ export default function ListingEventCard({
   onList: () => void;
   onRetryBms: () => void;
   onCheckStatus?: () => void;
+  onRetryDistrict?: () => void;
 }) {
   const done = fullyListed(e);
-  const pickable = !e.past && PLATFORMS.some(p => !isDone(e.record?.platforms[p.key]));
+  const pickable = !e.past && ALL_PLATFORMS.some(p => !isDone(e.record?.platforms[p.key]));
   const tone = e.past ? "#F1F1EE" : "#FCFCFA";
-  const missing = PLATFORMS.filter(p => e.missing[p.key] && !isDone(e.record?.platforms[p.key]));
+  const missing = ALL_PLATFORMS.filter(p => (e.missing as Record<string, string>)[p.key] && !isDone(e.record?.platforms[p.key]));
   const fileChip = (ok: boolean, label: string, title: string) => (
     <span key={label} title={title} style={{ ...chip(ok ? "#fff" : "#EDEDED"), fontSize: 11, color: ok ? "#000" : "#777" }}>{ok ? "" : "missing "}{label}</span>
   );
@@ -183,7 +175,7 @@ export default function ListingEventCard({
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {Object.keys(IMAGE_LABEL).map(s => fileChip(!!e.images[s], IMAGE_LABEL[s], e.images[s] || "missing in Drive"))}
           </div>
-          {!e.past && missing.map(p => <div key={p.key} style={{ fontSize: 13, fontWeight: 700, color: C.amber, marginTop: 6 }}>{p.label}: {e.missing[p.key]}</div>)}
+          {!e.past && missing.map(p => <div key={p.key} style={{ fontSize: 13, fontWeight: 700, color: C.amber, marginTop: 6 }}>{p.label}: {(e.missing as Record<string, string>)[p.key]}</div>)}
         </div>
       </div>
 
@@ -194,7 +186,7 @@ export default function ListingEventCard({
       )}
 
       <div style={{ marginTop: 12, minWidth: 0 }}>
-        {PLATFORMS.map(p => <Platform key={p.key} label={p.label} r={e.record?.platforms[p.key]} />)}
+        {ALL_PLATFORMS.map(p => <Platform key={p.key} label={p.label} r={e.record?.platforms[p.key]} />)}
       </div>
 
       {(pickable || onCheckStatus) && (
@@ -202,6 +194,8 @@ export default function ListingEventCard({
           {["failed", "needs_otp"].includes(e.record?.platforms.bookmyshow?.state || "") &&
             pickable && <button type="button" data-testid="button-retry-bms" style={{ ...button("#fff", "sm"), maxWidth: "100%", whiteSpace: "normal" }} disabled={busy} onClick={onRetryBms}>
               {working === "bms" ? "Retrying BookMyShow…" : "Retry BookMyShow only"}</button>}
+          {onRetryDistrict && districtNeedsRetry(e) && <button type="button" data-testid="button-retry-district" style={{ ...button("#fff", "sm"), maxWidth: "100%", whiteSpace: "normal" }} disabled={busy} onClick={onRetryDistrict}>
+            {working === "district" ? "Submitting to District…" : "Retry District only"}</button>}
           {onCheckStatus && <button type="button" data-testid="button-check-status" style={{ ...button("#fff", "sm"), maxWidth: "100%" }} disabled={busy} onClick={onCheckStatus}>Check status</button>}
           {pickable && <button type="button" data-testid="button-list-event" style={{ ...button("#fff", "sm"), maxWidth: "100%", whiteSpace: "normal" }} disabled={busy} onClick={onList}>
             {working === "list" ? "Listing… (1–2 min)" : working === "ai" ? "Writing text…" : working === "bms" ? "Please wait…" : "List this event"}

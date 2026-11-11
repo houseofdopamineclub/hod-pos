@@ -5,11 +5,13 @@ import {
   saveListingDriveFolder,
   checkListingStatus, publishApprovedBms,
   getBmsAuthStatus, verifyBmsOtp, resetBmsAuth,
-  type BmsGroup, type BmsPrices, type ListingEvent,
+  ALL_PLATFORMS,
+  type BmsGroup, type BmsPrices, type ListingEvent, type PlatformKey, type AnyPlatformKey,
 } from "@/lib/event-listing";
+import { districtNeedsRetry, selectedExisting, summaryText } from "@/lib/listing-status";
+import { districtAction, type DistrictStatus } from "@/lib/district-listing";
 import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
-import DistrictListingPanel from "./DistrictListingPanel";
 import ListingEventCard, { fullyListed, awaitingApproval, type CardMessage, type ListingText } from "./ListingEventCard";
 
 // Boss-only listing bot, laid out like the Meta Ads tab: pick a month, tick
@@ -20,6 +22,10 @@ import ListingEventCard, { fullyListed, awaitingApproval, type CardMessage, type
 
 const card = box();
 const PARALLEL = 2;
+const DISTRICT_MAX_STEPS = 120;
+const DISTRICT_PRICES = "Paid COVER CHARGE tickets, fully redeemable on F&B. Mon-Thu Rs500/Rs999 · Fri & Sun Rs999/Rs1499 · Sat Rs1499/Rs1999 (STAG admits 1 / COUPLE admits 2), 100 inventory each";
+const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
+const districtActive = (d: DistrictStatus | null) => !!d?.batch && ["running", "waiting_login"].includes(d.batch.status);
 
 function thisMonth() {
   return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 7);
@@ -37,7 +43,7 @@ export default function EventListings() {
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   // Which tile is pressed: the work still to do is the default view.
   const [view, setView] = useState<"all" | "todo" | "done" | "past" | "attention">("all");
-  const [working, setWorking] = useState<Record<string, "ai" | "list" | "bms">>({});
+  const [working, setWorking] = useState<Record<string, "ai" | "list" | "bms" | "district">>({});
   const [messages, setMessages] = useState<Record<string, CardMessage[]>>({});
   const [busy, setBusy] = useState("");
   const [batch, setBatch] = useState("");
@@ -50,7 +56,14 @@ export default function EventListings() {
   const [otp, setOtp] = useState("");
   const [authStatus, setAuthStatus] = useState("");
   const [needsOtp, setNeedsOtp] = useState(false);
-  const [districtOpen, setDistrictOpen] = useState(false);
+  const [platformsOn, setPlatformsOn] = useState<Record<AnyPlatformKey, boolean>>(
+    Object.fromEntries(ALL_PLATFORMS.map(p => [p.key, true])) as Record<AnyPlatformKey, boolean>);
+  const [district, setDistrict] = useState<DistrictStatus | null>(null);
+  const [districtErr, setDistrictErr] = useState("");
+  const [districtBusy, setDistrictBusy] = useState("");
+  const [districtOtp, setDistrictOtp] = useState({ publisher: "", partner: "" });
+  const districtLoop = useRef(false);
+  const mountedRef = useRef(true);
   const textsRef = useRef(texts);
   textsRef.current = texts;
   const stopRef = useRef(false);
@@ -61,13 +74,25 @@ export default function EventListings() {
       if (r.monitoring?.error) setNotice(`Monitoring needs attention: ${r.monitoring.error}. Use Check platform status.`);
     }).catch(e => setError(e.message));
   }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    districtAction("status").then(s => {
+      if (!mountedRef.current) return;
+      setDistrict(s);
+      if (s.batch?.status === "running") void advanceDistrict(s.batch.id);
+    }).catch(e => mountedRef.current && setDistrictErr(e?.message || "Could not load District status."));
+    return () => { mountedRef.current = false; districtLoop.current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => { setEvents(null); setSelected({}); setMessages({}); setDriveInput(""); setDriveFolder(""); }, [month]);
 
-  async function load(refreshDrive = false) {
+  async function load(refreshDrive = false, preserveFeedback = false) {
     setStatusDetails([]);
-    setBusy("load"); setError(""); setNotice(""); setBatch("");
+    setBusy("load");
+    if (!preserveFeedback) { setError(""); setNotice(""); setBatch(""); }
     try {
       const r = await previewListings(month, refreshDrive);
+      if (!mountedRef.current) return;
       setEvents(r.events);
       setDriveFolder(r.driveFolder);
       setDriveInput(r.driveFolder);
@@ -94,11 +119,77 @@ export default function EventListings() {
   const patchEvent = (k: string, p: Partial<ListingEvent>) =>
     setEvents(list => (list ? list.map(e => (keyOf(e) === k ? { ...e, ...p } : e)) : list));
   const say = (k: string, m: CardMessage | null) => setMessages(prev => ({ ...prev, [k]: m ? [m] : [] }));
-  const setWork = (k: string, w: "" | "ai" | "list" | "bms") => setWorking(prev => {
+  const setWork = (k: string, w: "" | "ai" | "list" | "bms" | "district") => setWorking(prev => {
     const next = { ...prev };
     if (w) next[k] = w; else delete next[k];
     return next;
   });
+
+  /** Bounded sequential advance; one request at a time; stops on waiting_login / finish / unmount. */
+  async function advanceDistrict(batchId: string) {
+    if (districtLoop.current) return;
+    districtLoop.current = true;
+    try {
+      for (let i = 0; i < DISTRICT_MAX_STEPS && mountedRef.current && districtLoop.current; i++) {
+        const s = await districtAction("advance", { batchId });
+        if (!mountedRef.current) return;
+        setDistrict(s);
+        if (s.batch?.status !== "running") break;
+        await sleep(1500);
+      }
+    } catch (e: any) { if (mountedRef.current) setDistrictErr(e?.message || "District request failed."); }
+    finally {
+      districtLoop.current = false;
+      if (mountedRef.current) {
+        try {
+          const r = await previewListings(month, false);
+          if (mountedRef.current) setEvents(old => old?.map(e => ({
+            ...e, record: r.events.find(n => keyOf(n) === keyOf(e))?.record || e.record,
+          })) || old);
+        } catch (e: any) { setDistrictErr(e.message || "Could not refresh District results."); }
+      }
+    }
+  }
+  async function districtRun(name: string, command: string, data: Record<string, unknown> = {}) {
+    setDistrictBusy(name); setDistrictErr("");
+    try { const s = await districtAction(command, data); if (mountedRef.current) setDistrict(s); return s; }
+    catch (e: any) { if (mountedRef.current) setDistrictErr(e?.message || "District request failed."); return null; }
+    finally { if (mountedRef.current) setDistrictBusy(""); }
+  }
+  async function verifyDistrict(kind: "publisher" | "partner") {
+    const s = await districtRun(`verify-${kind}`, "verifyOtp", { kind, otp: districtOtp[kind] });
+    setDistrictOtp(o => ({ ...o, [kind]: "" }));
+    if (s?.batch?.status === "running") await advanceDistrict(s.batch.id);
+    else if (s?.batch?.status === "waiting_login") {
+      const n = await districtRun("advance", "advance", { batchId: s.batch.id });
+      if (n?.batch?.status === "running") await advanceDistrict(n.batch.id);
+    }
+  }
+  /** Same submit-only batch used by Publish selected, List this event and Retry District only. */
+  async function submitDistrict(evs: ListingEvent[]): Promise<string> {
+    if (!evs.length) return "";
+    const cur = await districtAction("status").catch(() => district);
+    if (cur) setDistrict(cur);
+    if (districtActive(cur)) return "District batch already active - Resume it from the connection area.";
+    const s = await districtAction("start", { events: evs.map(e => ({ eventId: e.eventId, date: e.date })), mode: "submit", approveVenue: true, useReference: true });
+    setDistrict(s);
+    if (s.batch?.status === "running") await advanceDistrict(s.batch.id);
+    const st = await districtAction("status").then(x => { setDistrict(x); return x.batch?.status || ""; }).catch(() => "");
+    return st === "waiting_login" ? "District waiting for a login code - verify it in the connection area to continue." : "District submission step finished - see the District row (review is not live).";
+  }
+  async function retryDistrictOne(e: ListingEvent) {
+    const k = keyOf(e);
+    setBusy("one"); setWork(k, "district"); say(k, { kind: "info", text: "Submitting to District only. Other platforms will not be changed." });
+    try { say(k, { kind: "info", text: await submitDistrict([e]) }); await load(); }
+    catch (err: any) { say(k, { kind: "error", text: err.message }); }
+    finally { setWork(k, ""); setBusy(""); }
+  }
+  async function resumeDistrict() {
+    if (!district?.batch) return;
+    const s = await districtRun("advance", "advance", { batchId: district.batch.id });
+    if (s?.batch?.status === "running") await advanceDistrict(s.batch.id);
+    await load(false, true);
+  }
 
   async function savePrices() {
     setBusy("prices"); setError(""); setNotice("");
@@ -138,7 +229,7 @@ export default function EventListings() {
   }
 
   /** Text first (AI if empty), then list on every platform still missing it. */
-  async function processOne(e: ListingEvent, onlyPlatform?: "bookmyshow"): Promise<boolean> {
+  async function processOne(e: ListingEvent, onlyPlatform?: "bookmyshow", only?: PlatformKey[]): Promise<boolean> {
     const k = keyOf(e);
     if (!hasText(textsRef.current[k])) {
       say(k, { kind: "info", text: "Writing the text…" });
@@ -147,10 +238,10 @@ export default function EventListings() {
     setWork(k, onlyPlatform ? "bms" : "list");
     say(k, { kind: "info", text: onlyPlatform ? "Retrying BookMyShow only… Other platforms will not be changed." : "Listing on platforms that still need submission… (1–2 min)" });
     try {
-      const r = await listEventEverywhere(e.eventId, e.date, onlyPlatform);
+      const r = await listEventEverywhere(e.eventId, e.date, onlyPlatform, only);
       patchEvent(k, { record: r.record });
       if (r.record.platforms.bookmyshow?.state === "needs_otp") setNeedsOtp(true);
-      const failed = PLATFORMS.filter(p => !isDone(r.record.platforms[p.key]));
+      const failed = PLATFORMS.filter(p => (onlyPlatform ? p.key === onlyPlatform : !only || only.includes(p.key)) && !isDone(r.record.platforms[p.key]));
       const scope = onlyPlatform ? "BookMyShow" : "Submission";
       say(k, failed.length
         ? { kind: "warn", text: `${failed.map(p => p.label).join(", ")} not done — see below. Press List this event again to retry only those.` }
@@ -167,12 +258,15 @@ export default function EventListings() {
   const attention = list.length - listedAll - waiting;
   const shown = view === "past" ? (events || []).filter(e => e.past) : list.filter(e => view === "all"
     || (view === "todo" ? awaitingApproval(e) : view === "attention" ? !fullyListed(e) && !awaitingApproval(e) : fullyListed(e)));
-  const pickable = shown.filter(e => !e.past && PLATFORMS.some(p => !isDone(e.record?.platforms[p.key])));
+  const pickable = shown.filter(e => !e.past && ALL_PLATFORMS.some(p => !isDone(e.record?.platforms[p.key])));
   const chosen = pickable.filter(e => selected[keyOf(e)]);
   const noText = chosen.filter(e => !hasText(texts[keyOf(e)]));
   const allOn = pickable.length > 0 && pickable.every(e => selected[keyOf(e)]);
   const anyWorking = Object.keys(working).length > 0;
-  const running = busy !== "" || anyWorking;
+  const running = busy !== "" || anyWorking || districtBusy !== "";
+  const existingOn = selectedExisting(platformsOn);
+  const districtOn = platformsOn.district;
+  const dActive = districtActive(district);
 
   /** Runs `fn` over items, PARALLEL at a time, honouring "Stop". */
   async function pool(items: ListingEvent[], fn: (e: ListingEvent) => Promise<boolean>, label: string) {
@@ -198,45 +292,53 @@ export default function EventListings() {
   }
 
   async function publishSelected() {
-    if (!chosen.length) return;
+    if (!chosen.length || (!existingOn.length && !districtOn)) return;
+    if (districtOn && dActive) { setError("A District batch is already active. Resume or check it before starting another."); return; }
+    const names = [...PLATFORMS.filter(p => platformsOn[p.key]).map(p => p.label), ...(districtOn ? ["District"] : [])];
     const ok = await metaConfirm({
-      title: `Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""} on all platforms?`,
+      title: `Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""}?`,
       lines: [
-        "HighApe, SortMyScene, BookMyShow and Eventbrite. Platforms that already have the event are skipped.",
-        ...(noText.length ? [`${noText.length} event(s) have no text yet — AI writes it first using your template.`] : []),
-        `About 1–2 minutes per event, ${PARALLEL} at a time (≈ ${Math.max(1, Math.ceil(chosen.length / PARALLEL) * 2)} min). Keep this page open.`,
+        `Platforms: ${names.join(", ")}. Platforms that already have the event are skipped.`,
+        ...(districtOn ? ["District: submits each event and approves only matching HOD venue requests. District decides when it goes live. Login codes may be required."] : []),
+        ...(noText.length ? [`${noText.length} event(s) have no text yet - AI writes it first using your template.`] : []),
+        `Keep this page open.`,
       ],
-      okLabel: "🚀 Publish", tone: "publish",
+      okLabel: "Publish", tone: "publish",
     });
     if (!ok) return;
     setBusy("batch"); setError(""); setNotice("");
-    const r = await pool(chosen, e => processOne(e), "Publishing");
-    setBatch(`Finished: ${r.ok} fully listed${r.bad ? `, ${r.bad} need attention (see the cards)` : ""}${r.stopped ? " · stopped early" : ""}. Sending WhatsApp summary…`);
+    let summary = "";
+    if (existingOn.length) {
+      const r = await pool(chosen, e => processOne(e, undefined, existingOn), "Publishing");
+      summary = `${r.ok} done${r.bad ? `, ${r.bad} need attention` : ""}${r.stopped ? " · stopped early" : ""}.`;
+    }
+    if (districtOn && !stopRef.current) {
+      setBatch("District: submitting events one at a time…");
+      try { summary += " " + await submitDistrict(chosen); }
+      catch (err: any) { setDistrictErr(err.message); summary += " District could not start."; }
+    }
+    setBatch(`Finished: ${summary.trim()}`);
     try {
       const s = await sendListingSummary(month);
-      setNotice(s.sent ? "Summary sent on WhatsApp." :
-        s.reason === "awaiting_live" ? "Summary waiting: all events need links, HighApe submitted, and the other four platforms live." :
-        s.reason === "whatsapp_window_closed"
-          ? "WhatsApp summary not delivered: send any message to the HOD WhatsApp number first, then press Send WhatsApp summary."
-          : "The WhatsApp summary could not be sent; the results are on the cards.");
-    } catch (err: any) { setError(err.message); }
-    setBatch(b => b.replace(" Sending WhatsApp summary…", ""));
+      setNotice(summaryText(s));
+    } catch (err: any) { setError(`WhatsApp summary failed: ${err.message}`); }
     setBusy("");
+    await load(false, true);
   }
 
   async function summaryOnly() {
     setBusy("notify"); setError(""); setNotice("");
     try {
       const s = await sendListingSummary(month);
-      setNotice(s.sent ? "Completion summary accepted by WhatsApp for all four recipients." :
-        s.reason === "awaiting_live" ? "Waiting: every event must be confirmed live with links on all five platforms." :
-        s.reason === "nothing_listed" ? "Nothing listed this month yet." : `Summary not fully sent: ${s.reason || "delivery failed"}.`);
+      setNotice(summaryText(s));
     } catch (err: any) { setError(err.message); } finally { setBusy(""); }
   }
   async function checkStatus(event?: ListingEvent) {
     setBusy("status"); setError("");
     try {
-      const r = await checkListingStatus(month, event?.eventId, event?.date); await load(); setMessages({});
+      const r = await checkListingStatus(month, event?.eventId, event?.date);
+      if (district?.batch) { try { setDistrict(await districtAction("check", { batchId: district.batch.id })); } catch (e: any) { setDistrictErr(e.message); } }
+      await load(); setMessages({});
       setNotice(`Status check only — no publish requests sent. BookMyShow: ${r.bms.live || 0} confirmed live, ${r.bms.pending || 0} not confirmed live, ${r.bms.needsAttention || 0} need attention. HighApe: ${r.highape?.error || `${r.highape?.checked || 0} checked; successful submissions count LIVE in POS, irrespective of public review`}.`);
       setStatusDetails([...(r.bms.details || []).map(d => ({ ...d, platform: "BookMyShow" })), ...(r.highape?.details || []).map(d => ({ ...d, platform: "HighApe" }))]);
     }
@@ -258,8 +360,9 @@ export default function EventListings() {
       <div style={card}>
         <h2 style={sectionTitle}>1 · Pick the month</h2>
         <p style={{ margin: "6px 0 12px", fontSize: 13, fontWeight: 600 }}>
-          Lists on <b>HighApe · SortMyScene · BookMyShow · Eventbrite</b>. Free guestlist (Stag / Couple / Ladies, 100 each) with
-          <b> COVER CHARGES APPLICABLE AT VENUE</b> on every listing. Set the month's artwork folder below; Meta Ads shares this setting.
+          Lists on <b>HighApe · SortMyScene · BookMyShow · Eventbrite · SkillBox · District</b>.
+          Guestlist platforms use cover payable at the venue; BookMyShow uses its ticket prices and District uses paid cover tickets.
+          Set the month's artwork folder below; Meta Ads shares this setting.
         </p>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
           <label>
@@ -268,7 +371,7 @@ export default function EventListings() {
           </label>
           <button style={button(C.yellow)} onClick={() => load(false)} disabled={running}>{busy === "load" ? "Loading…" : "Show events"}</button>
           {events && <button style={button("#fff", "sm")} onClick={() => load(true)} disabled={running}>↻ Re-check Drive</button>}
-          {events && <button style={button("#fff", "sm")} onClick={() => checkStatus()} disabled={running}>{busy === "status" ? "Refreshing status…" : "Refresh BMS / HighApe status"}</button>}
+          {events && <button style={button("#fff", "sm")} onClick={() => checkStatus()} disabled={running}>{busy === "status" ? "Refreshing status…" : "Refresh platform status"}</button>}
           {events && <button style={button(C.yellow, "sm")} onClick={publishApproved} disabled={running}>{busy === "bmsPublish" ? "Publishing approved BookMyShow events…" : "Publish approved BookMyShow events now"}</button>}
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, alignItems: "flex-end" }}>
@@ -304,6 +407,7 @@ export default function EventListings() {
           catch (e: any) { setError(e.message); } finally { setBusy(""); }
         }}>Reset expired login</button>
         </div>}
+        <b style={{ fontSize: 13 }}>BookMyShow connection</b>{" "}
         <button style={button(C.green)} disabled={running || !events} onClick={async () => {
           const failed = (events || []).filter(e => !e.past && ["failed", "needs_otp"].includes(e.record?.platforms.bookmyshow?.state || ""));
           setBusy("bms"); try { for (const e of failed) {
@@ -312,7 +416,36 @@ export default function EventListings() {
           } } catch (e: any) { setError(e.message); } finally { setBusy(""); }
         }}>Retry BookMyShow event listing</button>
         {authStatus && <span style={{ marginLeft: 10, fontSize: 13 }}>{authStatus}</span>}
-        <p style={{ margin: "8px 0 0", fontSize: 12 }}>Manager WhatsApp summary: automatic when every event has all links, HighApe is submitted, and the other four platforms are live.</p>
+        <div data-testid="district-connection" style={{ borderTop: "1px solid #bbb", marginTop: 10, paddingTop: 8, display: "grid", gap: 6, fontSize: 13 }}>
+          <b>District connection</b>
+          {!district && !districtErr && <span>Loading District status…</span>}
+          {district && (["publisher", "partner"] as const).map(kind => {
+            const a = district[kind];
+            const numeric = kind === "publisher";
+            const v = districtOtp[kind];
+            const valid = numeric ? /^\d{6}$/.test(v) : /^[a-z0-9]{6}$/i.test(v);
+            return <div key={kind} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ width: 80, fontWeight: 700, textTransform: "capitalize" }}>{kind}</span>
+              <span data-testid={`status-district-${kind}`}>{a.reconnectRequired ? "Reconnect needed" : a.verified ? "Verified" : a.expired ? "Expired" : a.pending ? "Code requested" : "Not verified"}</span>
+              <button style={button("#fff", "sm")} disabled={running} data-testid={`button-request-${kind}`}
+                onClick={() => districtRun(`otp-${kind}`, "requestOtp", { kind })}>{districtBusy === `otp-${kind}` ? "Requesting…" : a.verified ? "Reconnect" : "Request code"}</button>
+              {a.pending && !a.verified && <>
+                <input aria-label={`District ${kind} code`} data-testid={`input-otp-${kind}`} autoComplete="one-time-code" maxLength={6}
+                  inputMode={numeric ? "numeric" : "text"} style={{ ...input, width: 110 }} value={v}
+                  onChange={e => { const x = numeric ? e.target.value.replace(/\D/g, "") : e.target.value.replace(/[^a-z0-9]/gi, ""); setDistrictOtp(o => ({ ...o, [kind]: x.slice(0, 6) })); }} />
+                <button style={button(C.yellow, "sm")} disabled={running || !valid} data-testid={`button-verify-${kind}`} onClick={() => verifyDistrict(kind)}>Verify</button>
+              </>}
+              {a.pending && a.alertSent === false && <small>Check HOD email for the code.</small>}
+            </div>;
+          })}
+          {district?.batch && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <span data-testid="status-district-batch">District batch: {district.batch.status === "waiting_login" ? "waiting for login code" : district.batch.status.replace(/_/g, " ")} ({district.batch.events.length} events)</span>
+            {dActive && <button style={button("#fff", "sm")} disabled={running} data-testid="button-district-resume" onClick={resumeDistrict}>{districtBusy === "advance" ? "Resuming…" : "Resume"}</button>}
+          </div>}
+          <small>District prices (separate from BookMyShow): {DISTRICT_PRICES}.</small>
+          {districtErr && <span role="alert" style={{ color: C.red, fontWeight: 700 }}>{districtErr}</span>}
+        </div>
+        <p style={{ margin: "8px 0 0", fontSize: 12 }}>Manager WhatsApp summary: automatic when every event has all links, HighApe is submitted, and the other five platforms are live.</p>
       </div>
 
       <div style={{ border: "2px solid #000", borderRadius: 10, background: C.cream, overflow: "hidden", marginBottom: 18, boxShadow: shadow(4) }}>
@@ -352,12 +485,6 @@ export default function EventListings() {
         )}
       </div>
 
-      <details style={{ border: "1px solid #999", borderRadius: 6, background: "#fafaf7", marginBottom: 18, padding: "8px 10px" }}
-        open={districtOpen} onToggle={e => setDistrictOpen((e.target as HTMLDetailsElement).open)}>
-        <summary style={{ fontWeight: 700, fontSize: 13, cursor: "pointer" }} data-testid="toggle-district">District listing</summary>
-        {districtOpen && <div style={{ marginTop: 8 }}><DistrictListingPanel events={events || []} /></div>}
-      </details>
-
       {error && <div style={box("#FFC2C2", 3)}><b>{error}</b></div>}
       {notice && <div role="status" style={box(C.cream, 3)}><b>{notice}</b></div>}
       {statusDetails.length > 0 && <details style={{ ...card, marginTop: 10 }} open>
@@ -379,16 +506,20 @@ export default function EventListings() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 18 }}>
             <Stat bg={C.yellow} label="Upcoming events" value={String(list.length)} active={view === "all"} onClick={() => setView("all")} />
             <Stat bg={C.pink} label="Awaiting approval" value={String(waiting)} active={view === "todo"} onClick={() => setView("todo")} />
-            <Stat bg={C.mint} label="Live on all 5" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
+            <Stat bg={C.mint} label="Live on all 6" value={String(listedAll)} active={view === "done"} onClick={() => setView("done")} />
             <Stat bg={C.blue} label="Past events" value={String((events || []).filter(e => e.past).length)} active={view === "past"} onClick={() => setView("past")} />
           </div>
           {pickable.length > 0 && view !== "done" && view !== "past" && (
-            <div style={{ marginBottom: 18 }}>
+            <div style={{ marginBottom: 18, display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
               <label style={{ ...button("#fff"), cursor: "pointer" }}>
                 <input type="checkbox" checked={allOn} disabled={running} style={{ width: 18, height: 18, accentColor: "#000" }}
                   onChange={ev => setSelected(prev => ({ ...prev, ...Object.fromEntries(pickable.map(e => [keyOf(e), ev.target.checked])) }))} />
                 Select all
               </label>
+              <span style={{ fontSize: 12, fontWeight: 800 }}>Publish on:</span>
+              {ALL_PLATFORMS.map(p => <label key={p.key} style={{ fontSize: 13, display: "inline-flex", gap: 4, alignItems: "center" }}>
+                <input type="checkbox" data-testid={`checkbox-platform-${p.key}`} checked={platformsOn[p.key]} disabled={running}
+                  onChange={ev => setPlatformsOn(prev => ({ ...prev, [p.key]: ev.target.checked }))} />{p.label}</label>)}
             </div>
           )}
           {shown.length === 0 && (
@@ -408,7 +539,14 @@ export default function EventListings() {
                 onSave={async () => { setBusy("save"); if (await saveText(e)) say(k, { kind: "ok", text: "Text saved." }); setBusy(""); }}
                 onAi={() => writeAi(e)}
                 onCheckStatus={() => checkStatus(e)}
-                onList={async () => { setBusy("one"); await processOne(e); setBusy(""); }}
+                onList={async () => {
+                  setBusy("one");
+                  try {
+                    if (existingOn.length) await processOne(e, undefined, existingOn);
+                    if (districtOn) { const m = await submitDistrict([e]); say(k, { kind: "info", text: m }); await load(); }
+                  } catch (err: any) { say(k, { kind: "error", text: err.message }); } finally { setBusy(""); }
+                }}
+                onRetryDistrict={dActive || !districtNeedsRetry(e) ? undefined : () => retryDistrictOne(e)}
                 onRetryBms={async () => { setBusy("one"); try { await processOne(e, "bookmyshow"); } finally { setBusy(""); } }} />
             );
           })}
@@ -421,16 +559,16 @@ export default function EventListings() {
                 </div>
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap", flex: "1 1 260px", justifyContent: "flex-end" }}>
                   {noText.length > 0 && (
-                    <button type="button" style={button(C.blue)} disabled={running} onClick={writeSelected}>✨ Write text for {noText.length}</button>
+                    <button type="button" style={button(C.blue)} disabled={running} onClick={writeSelected}>Write text for {noText.length}</button>
                   )}
-                  <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 auto", justifyContent: "center" }} disabled={running || !chosen.length}
-                    onClick={publishSelected}>🚀 Publish selected ({chosen.length})</button>
+                  <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 auto", justifyContent: "center" }} disabled={running || !chosen.length || (!existingOn.length && !districtOn) || (districtOn && dActive)}
+                    onClick={publishSelected} data-testid="button-publish-selected">Publish selected ({chosen.length})</button>
                   {busy === "batch" && (
                     <button type="button" style={button("#fff")} onClick={() => { stopRef.current = true; setBatch(b => b + " Stopping after the current ones…"); }}>Stop</button>
                   )}
                 </div>
               </div>
-              {batch && <div style={{ marginTop: 8, fontWeight: 800 }}>{busy === "batch" ? "⏳ " : ""}{batch}</div>}
+              {batch && <div style={{ marginTop: 8, fontWeight: 800 }}>{batch}</div>}
             </div>
           )}
         </>
