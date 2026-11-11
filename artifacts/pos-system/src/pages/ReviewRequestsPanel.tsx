@@ -41,7 +41,12 @@ export default function ReviewRequestsPanel({ night }: { night: string }) {
       apply(r as Partial<ReviewStatus>, name === "save");
       if ((name === "verify" || name === "submit") && r.readiness?.error) throw new Error(r.readiness.error);
       if (ok) setNote(ok);
-    } catch (e: any) { setErr(e?.message || "Request failed."); }
+    } catch (e: any) {
+      setErr(e?.message || "Request failed.");
+      if (name === "verify" || name === "submit") {
+        try { apply(await guestReviewRequest({ action: "status", night })); } catch { /* keep original error and draft */ }
+      }
+    }
     finally { setBusy(""); }
   }
 
