@@ -18,15 +18,16 @@ const S = {
 
 const ROW_LABEL: Record<string, string> = {
   queued: "Queued", draft: "Draft saved", ready: "Ready", review: "In review",
-  awaiting_venue_approval: "Awaiting venue approval", live: "Live", rejected: "Rejected", error: "Error", unknown: "Unknown",
+  awaiting_venue_approval: "Awaiting venue approval", live: "Live", rejected: "Rejected", error: "Failed — see reason", unknown: "Outcome unconfirmed", needs_attention: "Needs attention",
 };
 const BATCH_LABEL: Record<string, string> = {
-  running: "Running", waiting_login: "Waiting for login code", completed: "Completed", cancelled: "Cancelled", expired: "Expired",
+  running: "Running", waiting_login: "Waiting for login code", completed: "Processing finished", needs_attention: "Some events need attention — see results below", cancelled: "Cancelled", expired: "Expired",
 };
 const HEX24 = /^[a-f0-9]{24}$/i;
 const keyOf = (e: { eventId: string; date: string }) => `${e.date}_${e.eventId}`;
 
 function authText(a: DistrictAuth) {
+  if (a.reconnectRequired) return "Reconnect once for the updated listing flow";
   if (a.verified) return "Verified";
   if (a.expired) return "Expired";
   if (a.pending) return "Code requested";
@@ -38,7 +39,6 @@ export default function DistrictListingPanel({ events }: { events: ListingEvent[
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const [mode, setMode] = useState<"draft" | "submit">("draft");
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [otp, setOtp] = useState<{ publisher: string; partner: string }>({ publisher: "", partner: "" });
   const [auto, setAuto] = useState(false);
@@ -48,7 +48,7 @@ export default function DistrictListingPanel({ events }: { events: ListingEvent[
   autoRef.current = auto;
 
   const upcoming = events.filter(e => !e.past);
-  const chosen = upcoming.filter(e => picked[keyOf(e)] !== false);
+  const chosen = upcoming.filter(e => picked[keyOf(e)] === true);
   const batch = status?.batch ?? null;
   const active = !!batch && (batch.status === "running" || batch.status === "waiting_login");
 
@@ -87,13 +87,14 @@ export default function DistrictListingPanel({ events }: { events: ListingEvent[
 
   async function start(m: "draft" | "submit") {
     setConfirm("");
-    const s = await run("start", "start", { events: chosen.map(e => ({ eventId: e.eventId, date: e.date })), mode: m, approveVenue: m === "submit" });
+    const s = await run("start", "start", { events: chosen.map(e => ({ eventId: e.eventId, date: e.date })), mode: m, approveVenue: m === "submit", useReference: true });
     if (s?.batch?.status === "running") setAuto(true);
   }
 
   async function verify(kind: "publisher" | "partner") {
     const code = otp[kind];
-    await run(`verify-${kind}`, "verifyOtp", { kind, otp: code });
+    const s = await run(`verify-${kind}`, "verifyOtp", { kind, otp: code });
+    if (s?.batch?.status === "running") setAuto(true);
     setOtp(o => ({ ...o, [kind]: "" }));
   }
 
@@ -140,13 +141,17 @@ export default function DistrictListingPanel({ events }: { events: ListingEvent[
       {/* Start */}
       {!active && (
         <div style={{ display: "grid", gap: 6, borderTop: "1px solid #ddd", paddingTop: 8 }}>
-          <span style={S.muted}>Upcoming events from the list above ({upcoming.length}). Past events are excluded.</span>
+          <span style={S.muted}>1. Select events from the list above ({upcoming.length}). Past events are excluded.</span>
+          <span style={S.muted}>Select dates, then submit. Drafts, artwork, tickets and matching HOD approval are handled together. District decides when each event goes live.</span>
+          <label style={S.row}><input type="checkbox" disabled={dis || !upcoming.length}
+            checked={!!upcoming.length && chosen.length === upcoming.length}
+            onChange={e => setPicked(Object.fromEntries(upcoming.map(v => [keyOf(v), e.target.checked])))} /> Select all dates</label>
           {upcoming.length === 0 ? <span style={S.muted} data-testid="text-district-empty">No upcoming events loaded. Use Show events above.</span> : (
             <div style={{ display: "grid", gap: 2, maxHeight: 180, overflowY: "auto" }}>
               {upcoming.map(e => {
                 const k = keyOf(e);
                 return <label key={k} style={{ ...S.row, gap: 6 }}>
-                  <input type="checkbox" checked={picked[k] !== false} disabled={dis} data-testid={`checkbox-district-${k}`}
+                  <input type="checkbox" checked={picked[k] === true} disabled={dis} data-testid={`checkbox-district-${k}`}
                     onChange={ev => setPicked(p => ({ ...p, [k]: ev.target.checked }))} />
                   <span>{e.date} · {e.title}</span>
                 </label>;
@@ -154,20 +159,21 @@ export default function DistrictListingPanel({ events }: { events: ListingEvent[
             </div>
           )}
           <div style={S.row}>
-            <label style={S.row}><input type="radio" checked={mode === "draft"} onChange={() => setMode("draft")} data-testid="radio-mode-draft" /> Save as draft</label>
-            <label style={S.row}><input type="radio" checked={mode === "submit"} onChange={() => setMode("submit")} data-testid="radio-mode-submit" /> Submit for review</label>
-            <button style={S.btn} disabled={dis || !chosen.length} data-testid="button-district-start"
-              onClick={() => mode === "submit" ? setConfirm("submit") : start("draft")}>
-              {busy === "start" ? "Starting…" : `Start ${mode} batch (${chosen.length})`}
+            <button style={{ ...S.btn, background: "#111", color: "#fff", padding: "10px 14px" }} disabled={dis || !chosen.length} data-testid="button-district-start"
+              onClick={() => setConfirm("submit")}>
+              {busy === "start" ? "Starting…" : `Submit selected to District (${chosen.length})`}
             </button>
           </div>
+          <details><summary style={S.muted}>Optional: save drafts without submitting</summary>
+            <button style={S.btn} disabled={dis || !chosen.length} onClick={() => start("draft")}>Save selected as drafts only</button><p style={S.muted}>Missing overview fields reuse the completed 11 November HOD listing settings. No submission or venue approval.</p>
+          </details>
         </div>
       )}
 
       {confirm && (
         <div style={{ border: "1px solid #444", borderRadius: 4, padding: 8, background: "#fff" }} data-testid="district-confirm">
           <div style={{ marginBottom: 6 }}>
-            {confirm === "submit" && `Submit ${chosen.length} event(s) and approve only these matching events for HOD? This sends real listings. District still decides when they go live. Both logins may require an email code.`}
+            {confirm === "submit" && `Submit ${chosen.length} selected event(s) and approve only matching HOD venue requests? Missing category, venue-guide, contact and saved payout selection will reuse your completed 11 November HOD listing. Existing manual settings are preserved; music genres are not copied across nights. No contracts are signed or bank details changed. District decides when each event goes live. Login codes may be required.`}
             {confirm === "approve" && "Approve the events awaiting venue approval on District? This makes them eligible to go live."}
             {confirm === "cancel" && "Cancel this batch? Work already sent to District is not undone."}
           </div>
@@ -185,12 +191,16 @@ export default function DistrictListingPanel({ events }: { events: ListingEvent[
       {batch ? (
         <div style={{ display: "grid", gap: 6, borderTop: "1px solid #ddd", paddingTop: 8 }}>
           <div style={S.row}>
-            <b data-testid="status-district-batch">Batch: {BATCH_LABEL[batch.status] || batch.status}</b>
+            <b data-testid="status-district-batch">{batch.status === "completed"
+              ? batch.events.some(e => ["error", "unknown", "rejected", "needs_attention"].includes(e.state))
+                ? `${batch.events.filter(e => ["error", "unknown", "rejected", "needs_attention"].includes(e.state)).length} event(s) need attention — see results below`
+                : "Processing finished — see each event’s status below"
+              : BATCH_LABEL[batch.status] || batch.status}</b>
             <span style={S.muted}>Mode: {batch.mode} · Expires {new Date(batch.expiresAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST</span>
           </div>
           {auto && <span style={S.muted}>Progressing. Keep this panel open; it stops when closed or idle.</span>}
           {!auto && batch.status === "running" && <span style={S.muted}>Paused. Press Resume to continue this batch.</span>}
-          {batch.status === "waiting_login" && <span style={S.muted}>Verify the login code above, then press Resume.</span>}
+          {batch.status === "waiting_login" && <span style={S.muted}>Verify the requested login code above to continue. If paused after reloading, press Resume.</span>}
           <div style={S.row}>
             {active && !auto && <button style={S.btn} disabled={dis} data-testid="button-district-resume"
               onClick={async () => { const s = await run("advance", "advance", { batchId: batch.id }); if (s?.batch?.status === "running") setAuto(true); }}>
