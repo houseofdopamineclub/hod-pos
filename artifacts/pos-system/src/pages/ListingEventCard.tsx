@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ALL_PLATFORMS, isDone, type ListingEvent, type PlatformResult } from "@/lib/event-listing";
-import { isLiveResult, fullyListedEvent, awaitingApprovalEvent, districtNeedsRetry } from "@/lib/listing-status";
+import { isLiveResult, fullyListedEvent, awaitingApprovalEvent, districtNeedsRetry, platformSkipped } from "@/lib/listing-status";
 import { C, box, button, chip, fieldLabel, input, shadow } from "./meta-ui";
 
 // One event on the Listings page, in the same Gumroad card layout as the Meta
@@ -25,6 +25,7 @@ const STATE: Record<string, { label: string; tone: "live" | "wait" | "bad" | "pl
   rejected: { label: "Changes requested", tone: "bad" },
   awaiting_venue_approval: { label: "Awaiting venue approval", tone: "wait" },
   draft: { label: "Draft only - not submitted", tone: "bad" },
+  ready: { label: "Draft only - not submitted", tone: "bad" },
   queued: { label: "Queued", tone: "wait" },
   error: { label: "Failed", tone: "bad" },
   unknown: { label: "Outcome unconfirmed", tone: "bad" },
@@ -41,7 +42,7 @@ export const isLive = isLiveResult;
 export const fullyListed = fullyListedEvent;
 export const awaitingApproval = awaitingApprovalEvent;
 
-function Platform({ label, r }: { label: string; r?: PlatformResult }) {
+function Platform({ label, r, pick }: { label: string; r?: PlatformResult; pick?: { on: boolean; disabled: boolean; set: (v: boolean) => void } }) {
   const [open, setOpen] = useState(false);
   const live = isLive(r, label);
   const districtId = label === "District" ? (/\b([a-f0-9]{24})\b/i.exec(`${r?.note || ""} ${r?.url || ""}`)?.[1] || "") : "";
@@ -56,7 +57,11 @@ function Platform({ label, r }: { label: string; r?: PlatformResult }) {
   return (
     <div data-testid={`status-platform-${label}`} style={{ borderTop: "1px solid #ddd", padding: "6px 0", minWidth: 0 }}>
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", minWidth: 0 }}>
-        <span style={{ fontWeight: 800, fontSize: 13, flex: "1 1 90px", minWidth: 0 }}>{label}</span>
+        {pick
+          ? <label style={{ fontWeight: 800, fontSize: 13, flex: "1 1 90px", minWidth: 0, display: "inline-flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
+              <input type="checkbox" data-testid={`checkbox-event-platform-${label}`} checked={pick.on} disabled={pick.disabled}
+                onChange={ev => pick.set(ev.target.checked)} style={{ width: 16, height: 16, accentColor: "#000" }} />{label}</label>
+          : <span style={{ fontWeight: 800, fontSize: 13, flex: "1 1 90px", minWidth: 0 }}>{label}</span>}
         {live
           ? <span style={{ fontSize: 11, fontWeight: 900, color: TONE_COLOR.live, display: "inline-flex", alignItems: "center", gap: 4 }}>
               <span style={{ width: 7, height: 7, borderRadius: 9, background: TONE_COLOR.live }} />LIVE</span>
@@ -130,7 +135,7 @@ function TextDropdown({ text, busy, aiBusy, onChange, onSave, onAi }: {
 }
 
 export default function ListingEventCard({
-  e, text, selected, busy, working, message, onSelect, onText, onSave, onAi, onList, onRetryBms, onCheckStatus, onRetryDistrict,
+  e, text, selected, busy, working, message, onSelect, onText, onSave, onAi, onList, onRetryBms, onCheckStatus, onRetryDistrict, picks, onPick, onRetrySelected,
 }: {
   e: ListingEvent;
   text: ListingText;
@@ -146,9 +151,14 @@ export default function ListingEventCard({
   onRetryBms: () => void;
   onCheckStatus?: () => void;
   onRetryDistrict?: () => void;
+  picks?: Partial<Record<string, boolean>>;
+  onPick?: (key: string, v: boolean) => void;
+  onRetrySelected?: () => void;
 }) {
   const done = fullyListed(e);
   const pickable = !e.past && ALL_PLATFORMS.some(p => !isDone(e.record?.platforms[p.key]));
+  const retryable = pickable ? ALL_PLATFORMS.filter(p => !platformSkipped(e.record?.platforms[p.key], p.key)) : [];
+  const pickedCount = retryable.filter(p => picks?.[p.key]).length;
   const tone = e.past ? "#F1F1EE" : "#FCFCFA";
   const missing = ALL_PLATFORMS.filter(p => (e.missing as Record<string, string>)[p.key] && !isDone(e.record?.platforms[p.key]));
   const fileChip = (ok: boolean, label: string, title: string) => (
@@ -186,7 +196,8 @@ export default function ListingEventCard({
       )}
 
       <div style={{ marginTop: 12, minWidth: 0 }}>
-        {ALL_PLATFORMS.map(p => <Platform key={p.key} label={p.label} r={e.record?.platforms[p.key]} />)}
+        {ALL_PLATFORMS.map(p => <Platform key={p.key} label={p.label} r={e.record?.platforms[p.key]}
+          pick={onPick && retryable.some(x => x.key === p.key) ? { on: !!picks?.[p.key], disabled: busy, set: v => onPick(p.key, v) } : undefined} />)}
       </div>
 
       {(pickable || onCheckStatus) && (
@@ -196,6 +207,8 @@ export default function ListingEventCard({
               {working === "bms" ? "Retrying BookMyShow…" : "Retry BookMyShow only"}</button>}
           {onRetryDistrict && districtNeedsRetry(e) && <button type="button" data-testid="button-retry-district" style={{ ...button("#fff", "sm"), maxWidth: "100%", whiteSpace: "normal" }} disabled={busy} onClick={onRetryDistrict}>
             {working === "district" ? "Submitting to District…" : "Retry District only"}</button>}
+          {onRetrySelected && retryable.length > 0 && <button type="button" data-testid="button-retry-selected" style={{ ...button(C.yellow, "sm"), maxWidth: "100%", whiteSpace: "normal" }}
+            disabled={busy || pickedCount === 0} onClick={onRetrySelected}>Retry selected ({pickedCount})</button>}
           {onCheckStatus && <button type="button" data-testid="button-check-status" style={{ ...button("#fff", "sm"), maxWidth: "100%" }} disabled={busy} onClick={onCheckStatus}>Check status</button>}
           {pickable && <button type="button" data-testid="button-list-event" style={{ ...button("#fff", "sm"), maxWidth: "100%", whiteSpace: "normal" }} disabled={busy} onClick={onList}>
             {working === "list" ? "Listing… (1–2 min)" : working === "ai" ? "Writing text…" : working === "bms" ? "Please wait…" : "List this event"}

@@ -8,7 +8,7 @@ import {
   ALL_PLATFORMS,
   type BmsGroup, type BmsPrices, type ListingEvent, type PlatformKey, type AnyPlatformKey,
 } from "@/lib/event-listing";
-import { districtNeedsRetry, selectedExisting, summaryText } from "@/lib/listing-status";
+import { districtNeedsRetry, platformsToRun, selectedExisting, summaryText } from "@/lib/listing-status";
 import { districtAction, type DistrictStatus } from "@/lib/district-listing";
 import { C, box, button, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
@@ -62,6 +62,8 @@ export default function EventListings() {
   const [districtErr, setDistrictErr] = useState("");
   const [districtBusy, setDistrictBusy] = useState("");
   const [districtOtp, setDistrictOtp] = useState({ publisher: "", partner: "" });
+  const [eventPicks, setEventPicks] = useState<Record<string, Partial<Record<AnyPlatformKey, boolean>>>>({});
+  const [districtOpen, setDistrictOpen] = useState(false);
   const districtLoop = useRef(false);
   const mountedRef = useRef(true);
   const textsRef = useRef(texts);
@@ -184,6 +186,17 @@ export default function EventListings() {
     catch (err: any) { say(k, { kind: "error", text: err.message }); }
     finally { setWork(k, ""); setBusy(""); }
   }
+  /** Runs only the given platforms for one event; LIVE / under-review platforms are already filtered out. */
+  async function runPicked(e: ListingEvent, picked: Partial<Record<AnyPlatformKey, boolean>>) {
+    const k = keyOf(e);
+    const run = platformsToRun(e, picked);
+    if (!run.existing.length && !run.district) { say(k, { kind: "info", text: "Nothing to send: picked platforms are already live or under review." }); return; }
+    setBusy("one");
+    try {
+      if (run.existing.length) await processOne(e, undefined, run.existing);
+      if (run.district) { setWork(k, "district"); const m = await submitDistrict([e]); say(k, { kind: "info", text: m }); await load(false, true); }
+    } catch (err: any) { say(k, { kind: "error", text: err.message }); } finally { setWork(k, ""); setBusy(""); }
+  }
   async function resumeDistrict() {
     if (!district?.batch) return;
     const s = await districtRun("advance", "advance", { batchId: district.batch.id });
@@ -295,10 +308,18 @@ export default function EventListings() {
     if (!chosen.length || (!existingOn.length && !districtOn)) return;
     if (districtOn && dActive) { setError("A District batch is already active. Resume or check it before starting another."); return; }
     const names = [...PLATFORMS.filter(p => platformsOn[p.key]).map(p => p.label), ...(districtOn ? ["District"] : [])];
+    const runs = chosen.map(e => ({ e, run: platformsToRun(e, platformsOn) }));
+    const existingJobs = runs.filter(x => x.run.existing.length);
+    const districtJobs = runs.filter(x => x.run.district).map(x => x.e);
+    const skipped = runs.filter(x => !x.run.existing.length && !x.run.district).length;
+    if (!existingJobs.length && !districtJobs.length) { setNotice("Nothing to send: every selected platform is already live or under review for these events."); return; }
     const ok = await metaConfirm({
       title: `Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""}?`,
       lines: [
-        `Platforms: ${names.join(", ")}. Platforms that already have the event are skipped.`,
+        `Platforms: ${names.join(", ")}. LIVE and under-review platforms are skipped; their IDs and statuses are kept.`,
+        ...(existingJobs.length ? [`${existingJobs.length} event(s) go to ${PLATFORMS.filter(p => platformsOn[p.key]).map(p => p.label).join(", ") || "-"}.`] : []),
+        ...(districtJobs.length ? [`${districtJobs.length} event(s) go to District.`] : []),
+        ...(skipped ? [`${skipped} event(s) have nothing to send and are skipped.`] : []),
         ...(districtOn ? ["District: submits each event and approves only matching HOD venue requests. District decides when it goes live. Login codes may be required."] : []),
         ...(noText.length ? [`${noText.length} event(s) have no text yet - AI writes it first using your template.`] : []),
         `Keep this page open.`,
@@ -308,13 +329,14 @@ export default function EventListings() {
     if (!ok) return;
     setBusy("batch"); setError(""); setNotice("");
     let summary = "";
-    if (existingOn.length) {
-      const r = await pool(chosen, e => processOne(e, undefined, existingOn), "Publishing");
+    if (existingJobs.length) {
+      const only = new Map(existingJobs.map(x => [keyOf(x.e), x.run.existing]));
+      const r = await pool(existingJobs.map(x => x.e), e => processOne(e, undefined, only.get(keyOf(e))), "Publishing");
       summary = `${r.ok} done${r.bad ? `, ${r.bad} need attention` : ""}${r.stopped ? " · stopped early" : ""}.`;
     }
-    if (districtOn && !stopRef.current) {
-      setBatch("District: submitting events one at a time…");
-      try { summary += " " + await submitDistrict(chosen); }
+    if (districtJobs.length && !stopRef.current) {
+      setBatch(`District: submitting ${districtJobs.length} event${districtJobs.length === 1 ? "" : "s"} one at a time…`);
+      try { summary += " " + await submitDistrict(districtJobs); }
       catch (err: any) { setDistrictErr(err.message); summary += " District could not start."; }
     }
     setBatch(`Finished: ${summary.trim()}`);
@@ -337,9 +359,9 @@ export default function EventListings() {
     setBusy("status"); setError("");
     try {
       const r = await checkListingStatus(month, event?.eventId, event?.date);
-      if (district?.batch) { try { setDistrict(await districtAction("check", { batchId: district.batch.id })); } catch (e: any) { setDistrictErr(e.message); } }
       await load(); setMessages({});
-      setNotice(`Status check only — no publish requests sent. BookMyShow: ${r.bms.live || 0} confirmed live, ${r.bms.pending || 0} not confirmed live, ${r.bms.needsAttention || 0} need attention. HighApe: ${r.highape?.error || `${r.highape?.checked || 0} checked; successful submissions count LIVE in POS, irrespective of public review`}.`);
+      setNotice(`Status check only — no publish requests sent. BookMyShow: ${r.bms.live || 0} confirmed live, ${r.bms.pending || 0} not confirmed live, ${r.bms.needsAttention || 0} need attention. HighApe: ${r.highape?.error || `${r.highape?.checked || 0} checked; successful submissions count LIVE in POS, irrespective of public review`}. District: ${r.district ? `${r.district.checked} refreshed${r.district.failed ? `, ${r.district.failed} failed` : ""}${r.district.error ? ` (${r.district.error})` : ""}` : "not checked"}.`);
+      if (r.district?.error) setDistrictErr(`District status refresh: ${r.district.error}`);
       setStatusDetails([...(r.bms.details || []).map(d => ({ ...d, platform: "BookMyShow" })), ...(r.highape?.details || []).map(d => ({ ...d, platform: "HighApe" }))]);
     }
     catch (e: any) { setError(e.message); } finally { setBusy(""); }
@@ -392,61 +414,81 @@ export default function EventListings() {
         </p>}
       </div>
 
-      <div style={{ ...card, padding: 12 }}>
-        {needsOtp && <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <span>Enter the code sent by BookMyShow:</span>
-        <input aria-label="BookMyShow verification code" type="password" inputMode="numeric" autoComplete="one-time-code" maxLength={8}
-          style={input} value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, ""))} />
-        <button style={button(C.yellow)} disabled={running || otp.length < 4} onClick={async () => {
-          setBusy("otp"); setError("");
-          try { await verifyBmsOtp(otp); setNeedsOtp(false); setAuthStatus("Verified. Retry BookMyShow listings."); }
-          catch (e: any) { setError(e.message); } finally { setOtp(""); setBusy(""); }
-        }}>Verify code</button>
-        <button style={button("#fff", "sm")} disabled={running} onClick={async () => {
-          setBusy("reset"); try { await resetBmsAuth(); setNeedsOtp(false); setAuthStatus("Reset. Retry one BookMyShow event."); }
-          catch (e: any) { setError(e.message); } finally { setBusy(""); }
-        }}>Reset expired login</button>
-        </div>}
-        <b style={{ fontSize: 13 }}>BookMyShow connection</b>{" "}
-        <button style={button(C.green)} disabled={running || !events} onClick={async () => {
-          const failed = (events || []).filter(e => !e.past && ["failed", "needs_otp"].includes(e.record?.platforms.bookmyshow?.state || ""));
-          setBusy("bms"); try { for (const e of failed) {
-            await processOne(e, "bookmyshow");
-            if ((await getBmsAuthStatus()).pending) { setNeedsOtp(true); setAuthStatus("Enter the BookMyShow code to continue."); break; }
-          } } catch (e: any) { setError(e.message); } finally { setBusy(""); }
-        }}>Retry BookMyShow event listing</button>
-        {authStatus && <span style={{ marginLeft: 10, fontSize: 13 }}>{authStatus}</span>}
-        <div data-testid="district-connection" style={{ borderTop: "1px solid #bbb", marginTop: 10, paddingTop: 8, display: "grid", gap: 6, fontSize: 13 }}>
-          <b>District connection</b>
-          {!district && !districtErr && <span>Loading District status…</span>}
-          {district && (["publisher", "partner"] as const).map(kind => {
-            const a = district[kind];
-            const numeric = kind === "publisher";
-            const v = districtOtp[kind];
-            const valid = numeric ? /^\d{6}$/.test(v) : /^[a-z0-9]{6}$/i.test(v);
-            return <div key={kind} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-              <span style={{ width: 80, fontWeight: 700, textTransform: "capitalize" }}>{kind}</span>
-              <span data-testid={`status-district-${kind}`}>{a.reconnectRequired ? "Reconnect needed" : a.verified ? "Verified" : a.expired ? "Expired" : a.pending ? "Code requested" : "Not verified"}</span>
-              <button style={button("#fff", "sm")} disabled={running} data-testid={`button-request-${kind}`}
-                onClick={() => districtRun(`otp-${kind}`, "requestOtp", { kind })}>{districtBusy === `otp-${kind}` ? "Requesting…" : a.verified ? "Reconnect" : "Request code"}</button>
-              {a.pending && !a.verified && <>
-                <input aria-label={`District ${kind} code`} data-testid={`input-otp-${kind}`} autoComplete="one-time-code" maxLength={6}
-                  inputMode={numeric ? "numeric" : "text"} style={{ ...input, width: 110 }} value={v}
-                  onChange={e => { const x = numeric ? e.target.value.replace(/\D/g, "") : e.target.value.replace(/[^a-z0-9]/gi, ""); setDistrictOtp(o => ({ ...o, [kind]: x.slice(0, 6) })); }} />
-                <button style={button(C.yellow, "sm")} disabled={running || !valid} data-testid={`button-verify-${kind}`} onClick={() => verifyDistrict(kind)}>Verify</button>
-              </>}
-              {a.pending && a.alertSent === false && <small>Check HOD email for the code.</small>}
-            </div>;
-          })}
-          {district?.batch && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <span data-testid="status-district-batch">District batch: {district.batch.status === "waiting_login" ? "waiting for login code" : district.batch.status.replace(/_/g, " ")} ({district.batch.events.length} events)</span>
-            {dActive && <button style={button("#fff", "sm")} disabled={running} data-testid="button-district-resume" onClick={resumeDistrict}>{districtBusy === "advance" ? "Resuming…" : "Resume"}</button>}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 12, marginBottom: 18 }}>
+        <div data-testid="bms-connection" style={{ ...card, padding: 12, marginBottom: 0, display: "grid", gap: 8, fontSize: 13, alignContent: "start" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <b>BookMyShow</b>
+            <span data-testid="status-bms-connection" style={{ fontWeight: 800, color: needsOtp ? C.red : "#1F7A3A" }}>{needsOtp ? "Code needed" : "Connected"}</span>
+          </div>
+          {needsOtp && <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+            <input aria-label="BookMyShow verification code" data-testid="input-otp-bms" type="password" inputMode="numeric" autoComplete="one-time-code" maxLength={8}
+              placeholder="Code" style={{ ...input, width: 110 }} value={otp} onChange={e => setOtp(e.target.value.replace(/\D/g, ""))} />
+            <button style={button(C.yellow, "sm")} data-testid="button-verify-bms" disabled={running || otp.length < 4} onClick={async () => {
+              setBusy("otp"); setError("");
+              try { await verifyBmsOtp(otp); setNeedsOtp(false); setAuthStatus("Verified. Retry BookMyShow listings."); }
+              catch (e: any) { setError(e.message); } finally { setOtp(""); setBusy(""); }
+            }}>Verify</button>
+            <button style={button("#fff", "sm")} data-testid="button-reset-bms" disabled={running} onClick={async () => {
+              setBusy("reset"); try { await resetBmsAuth(); setNeedsOtp(false); setAuthStatus("Reset. Retry one BookMyShow event."); }
+              catch (e: any) { setError(e.message); } finally { setBusy(""); }
+            }}>Reset login</button>
           </div>}
-          <small>District prices (separate from BookMyShow): {DISTRICT_PRICES}.</small>
-          {districtErr && <span role="alert" style={{ color: C.red, fontWeight: 700 }}>{districtErr}</span>}
+          <div><button style={button("#fff", "sm")} data-testid="button-retry-bms-all" disabled={running || !events} onClick={async () => {
+            const failed = (events || []).filter(e => !e.past && ["failed", "needs_otp"].includes(e.record?.platforms.bookmyshow?.state || ""));
+            setBusy("bms"); try { for (const e of failed) {
+              await processOne(e, "bookmyshow");
+              if ((await getBmsAuthStatus()).pending) { setNeedsOtp(true); setAuthStatus("Enter the BookMyShow code to continue."); break; }
+            } } catch (e: any) { setError(e.message); } finally { setBusy(""); }
+          }}>Retry failed BookMyShow</button></div>
+          {authStatus && <small>{authStatus}</small>}
         </div>
-        <p style={{ margin: "8px 0 0", fontSize: 12 }}>Manager WhatsApp summary: automatic when every event has all links, HighApe is submitted, and the other five platforms are live.</p>
+
+        <div data-testid="district-connection" style={{ ...card, padding: 12, marginBottom: 0, display: "grid", gap: 8, fontSize: 13, alignContent: "start" }}>
+          {(() => {
+            const needs = (k: "publisher" | "partner") => !!district && (!district[k].verified || district[k].reconnectRequired || district[k].expired);
+            const anyNeeds = needs("publisher") || needs("partner");
+            const open = districtOpen || anyNeeds;
+            return <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <b>District</b>
+                <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
+                  <span data-testid="status-district-connection" style={{ fontWeight: 800, color: !district ? "#444" : anyNeeds ? C.red : "#1F7A3A" }}>
+                    {!district ? (districtErr ? "Unavailable" : "Loading…") : anyNeeds ? "Code needed" : "Connected"}</span>
+                  {district && !anyNeeds && <button type="button" style={button("#fff", "sm")} data-testid="button-district-details" aria-expanded={districtOpen}
+                    onClick={() => setDistrictOpen(o => !o)}>{districtOpen ? "Hide" : "Details"}</button>}
+                </span>
+              </div>
+              {district && open && (["publisher", "partner"] as const).map(kind => {
+                const a = district[kind];
+                const numeric = kind === "publisher";
+                const v = districtOtp[kind];
+                const valid = numeric ? /^\d{6}$/.test(v) : /^[a-z0-9]{6}$/i.test(v);
+                return <div key={kind} style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  <span style={{ width: 70, fontWeight: 700, textTransform: "capitalize" }}>{kind}</span>
+                  <span data-testid={`status-district-${kind}`} style={{ flex: "1 1 90px" }}>{a.reconnectRequired ? "Reconnect needed" : a.verified ? "Verified" : a.expired ? "Expired" : a.pending ? "Code requested" : "Not verified"}</span>
+                  <button style={button("#fff", "sm")} disabled={running} data-testid={`button-request-${kind}`}
+                    onClick={() => districtRun(`otp-${kind}`, "requestOtp", { kind })}>{districtBusy === `otp-${kind}` ? "Requesting…" : a.verified ? "Reconnect" : "Request code"}</button>
+                  {a.pending && !a.verified && <>
+                    <input aria-label={`District ${kind} code`} data-testid={`input-otp-${kind}`} autoComplete="one-time-code" maxLength={6}
+                      inputMode={numeric ? "numeric" : "text"} style={{ ...input, width: 100 }} value={v}
+                      onChange={e => { const x = numeric ? e.target.value.replace(/\D/g, "") : e.target.value.replace(/[^a-z0-9]/gi, ""); setDistrictOtp(o => ({ ...o, [kind]: x.slice(0, 6) })); }} />
+                    <button style={button(C.yellow, "sm")} disabled={running || !valid} data-testid={`button-verify-${kind}`} onClick={() => verifyDistrict(kind)}>Verify</button>
+                  </>}
+                  {a.pending && a.alertSent === false && <small style={{ width: "100%" }}>Check HOD email for the code.</small>}
+                </div>;
+              })}
+              {district?.batch && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <span data-testid="status-district-batch">Batch: {district.batch.status === "waiting_login" ? "waiting for login code" : district.batch.status.replace(/_/g, " ")} ({district.batch.events.length} events)</span>
+                {dActive && <button style={button("#fff", "sm")} disabled={running} data-testid="button-district-resume" onClick={resumeDistrict}>{districtBusy === "advance" ? "Resuming…" : "Resume"}</button>}
+              </div>}
+              {open && <small>Prices (separate from BookMyShow): {DISTRICT_PRICES}.</small>}
+              {open && <small>Backend: {district?.release || "Older version — deploy the new Functions package"}</small>}
+              {districtErr && <span role="alert" style={{ color: C.red, fontWeight: 700 }}>{districtErr}</span>}
+            </>;
+          })()}
+        </div>
       </div>
+      <p style={{ margin: "-8px 0 14px", fontSize: 12 }}>Manager WhatsApp summary: automatic when every event has all links, HighApe is submitted, and the other five platforms are live.</p>
 
       <div style={{ border: "2px solid #000", borderRadius: 10, background: C.cream, overflow: "hidden", marginBottom: 18, boxShadow: shadow(4) }}>
         <button type="button" aria-expanded={pricesOpen} onClick={() => setPricesOpen(o => !o)}
@@ -539,36 +581,35 @@ export default function EventListings() {
                 onSave={async () => { setBusy("save"); if (await saveText(e)) say(k, { kind: "ok", text: "Text saved." }); setBusy(""); }}
                 onAi={() => writeAi(e)}
                 onCheckStatus={() => checkStatus(e)}
-                onList={async () => {
-                  setBusy("one");
-                  try {
-                    if (existingOn.length) await processOne(e, undefined, existingOn);
-                    if (districtOn) { const m = await submitDistrict([e]); say(k, { kind: "info", text: m }); await load(); }
-                  } catch (err: any) { say(k, { kind: "error", text: err.message }); } finally { setBusy(""); }
-                }}
+                onList={() => runPicked(e, platformsOn)}
+                picks={eventPicks[k]}
+                onPick={(p, v) => setEventPicks(prev => ({ ...prev, [k]: { ...prev[k], [p]: v } }))}
+                onRetrySelected={() => runPicked(e, eventPicks[k] || {})}
                 onRetryDistrict={dActive || !districtNeedsRetry(e) ? undefined : () => retryDistrictOne(e)}
                 onRetryBms={async () => { setBusy("one"); try { await processOne(e, "bookmyshow"); } finally { setBusy(""); } }} />
             );
           })}
           {pickable.length > 0 && view !== "done" && view !== "past" && (
-            <div style={{ ...box(C.yellow, 6), position: "sticky", bottom: 10, zIndex: 5 }}>
-              <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
-                <div>
-                  <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6 }}>{chosen.length} EVENT{chosen.length === 1 ? "" : "S"} SELECTED</div>
-                  <div style={{ fontWeight: 900, fontSize: 22, lineHeight: 1.15 }}>{noText.length ? `${noText.length} need text` : "Text ready"}</div>
+            <div data-testid="bar-publish" style={{ ...box(C.yellow, 3), padding: "8px 12px", marginBottom: 0, position: "sticky", bottom: 8, zIndex: 5 }}>
+              <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
+                <div style={{ fontSize: 13, fontWeight: 800, minWidth: 0, flex: "1 1 220px" }}>
+                  <span data-testid="text-selected-count">{chosen.length} event{chosen.length === 1 ? "" : "s"}</span>
+                  {" on "}
+                  <span data-testid="text-selected-platforms">{ALL_PLATFORMS.filter(p => platformsOn[p.key]).map(p => p.label).join(", ") || "no platform"}</span>
+                  {noText.length > 0 && <span style={{ color: C.amber }}> · {noText.length} need text</span>}
                 </div>
-                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", flex: "1 1 260px", justifyContent: "flex-end" }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   {noText.length > 0 && (
-                    <button type="button" style={button(C.blue)} disabled={running} onClick={writeSelected}>Write text for {noText.length}</button>
+                    <button type="button" style={button(C.blue, "sm")} disabled={running} onClick={writeSelected}>Write text ({noText.length})</button>
                   )}
-                  <button type="button" style={{ ...button(C.green, "lg"), flex: "1 1 auto", justifyContent: "center" }} disabled={running || !chosen.length || (!existingOn.length && !districtOn) || (districtOn && dActive)}
+                  <button type="button" style={button(C.green, "sm")} disabled={running || !chosen.length || (!existingOn.length && !districtOn) || (districtOn && dActive)}
                     onClick={publishSelected} data-testid="button-publish-selected">Publish selected ({chosen.length})</button>
                   {busy === "batch" && (
-                    <button type="button" style={button("#fff")} onClick={() => { stopRef.current = true; setBatch(b => b + " Stopping after the current ones…"); }}>Stop</button>
+                    <button type="button" style={button("#fff", "sm")} onClick={() => { stopRef.current = true; setBatch(b => b + " Stopping after the current ones…"); }}>Stop</button>
                   )}
                 </div>
               </div>
-              {batch && <div style={{ marginTop: 8, fontWeight: 800 }}>{batch}</div>}
+              {batch && <div style={{ marginTop: 4, fontWeight: 700, fontSize: 12 }}>{batch}</div>}
             </div>
           )}
         </>

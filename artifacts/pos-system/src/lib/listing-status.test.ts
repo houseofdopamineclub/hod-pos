@@ -41,8 +41,16 @@ test("source: unified submit paths, no draft mode, no separate panel", () => {
   assert.ok(!/mode:\s*"draft"/.test(src));
   assert.match(src, /mode: "submit", approveVenue: true, useReference: true/);
   assert.equal((src.match(/districtAction\("start"/g) || []).length, 1);
-  assert.match(src, /processOne\(e, undefined, existingOn\)/);
-  assert.match(src, /if \(existingOn\.length\)/);
+  assert.match(src, /processOne\(e, undefined, only\.get\(keyOf\(e\)\)\)/);
+  assert.match(src, /if \(existingJobs\.length\)/);
   assert.ok(!/free guestlist/i.test(src.match(/DISTRICT_PRICES = "[^"]*"/)![0]));
   assert.ok(!src.includes("summary is optional"));
+});
+
+test("platformsToRun skips live and under-review platforms", async () => {
+  const { platformsToRun } = await import("./listing-status.ts");
+  const e = ev({ highape: ok("listed"), bookmyshow: ok("review"), eventbrite: { ...ok("failed"), error: "x" }, district: ok("awaiting_venue_approval") });
+  assert.deepEqual(platformsToRun(e, { highape: true, bookmyshow: true, eventbrite: true, sortmyscene: true, district: true }), { existing: ["sortmyscene", "eventbrite"], district: false });
+  assert.deepEqual(platformsToRun(ev({}), { district: true }), { existing: [], district: true });
+  assert.deepEqual(platformsToRun(ev({}, true), { district: true }), { existing: [], district: false });
 });

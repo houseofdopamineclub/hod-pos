@@ -3,7 +3,7 @@ import type { ListingEvent, PlatformResult, AnyPlatformKey, PlatformKey } from "
 
 export const EXISTING_KEYS: PlatformKey[] = ["highape", "sortmyscene", "bookmyshow", "eventbrite", "skillbox"];
 export const ALL_KEYS: AnyPlatformKey[] = [...EXISTING_KEYS, "district"];
-export const DISTRICT_RETRY_STATES = ["error", "failed", "unknown", "draft", "needs_attention", "rejected"];
+export const DISTRICT_RETRY_STATES = ["error", "failed", "unknown", "draft", "ready", "needs_attention", "rejected"];
 
 export const isDoneState = (r?: PlatformResult) => !!r && ["listed", "live", "review", "existing", "rejected", "needs_attention", "awaiting_venue_approval"].includes(r.state);
 
@@ -36,4 +36,16 @@ export function summaryText(s: { sent: boolean; reason?: string }) {
   if (s.reason === "whatsapp_window_closed") return "WhatsApp summary not delivered: send any message to the HOD WhatsApp number first, then press Send WhatsApp summary.";
   if (s.reason === "nothing_listed") return "Summary not sent: nothing listed this month yet.";
   return `Summary not sent: ${s.reason || "delivery failed"}.`;
+}
+
+/** Skip a platform when it is LIVE or already submitted and waiting on provider review (no error). */
+export const platformSkipped = (r: PlatformResult | undefined, key: AnyPlatformKey) =>
+  isLiveResult(r, key) || (!!r && !r.error && ["listed", "review", "awaiting_venue_approval", "existing", "queued"].includes(r.state));
+/** Which of the picked platforms should actually run for this event. Untouched IDs/statuses stay as they are. */
+export function platformsToRun(e: ListingEvent, picked: Partial<Record<AnyPlatformKey, boolean>>) {
+  if (e.past) return { existing: [] as PlatformKey[], district: false };
+  return {
+    existing: EXISTING_KEYS.filter(k => picked[k] && !platformSkipped(e.record?.platforms[k], k)),
+    district: !!picked.district && !platformSkipped(e.record?.platforms.district, "district"),
+  };
 }

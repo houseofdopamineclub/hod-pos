@@ -103,7 +103,8 @@ export const sendListingSummary = (month: string) =>
   post<{ sent: boolean; reason?: string; text?: string }>({ action: "notify", month });
 export type StatusCheckResult = { bms: { checked: number; alreadyLive?: number; live?: number; pending?: number;
   needsAttention?: number; publishRequested?: number; details?: { title: string; state: string; status: string; message: string }[] };
-  highape?: { checked: number; live?: number; error?: string; details?: { title: string; state: string; status: string; message: string }[] } | null };
+  highape?: { checked: number; live?: number; error?: string; details?: { title: string; state: string; status: string; message: string }[] } | null;
+  district?: { checked: number; failed: number; error?: string } | null };
 export const checkListingStatus = (month: string, eventId?: string, date?: string) => post<StatusCheckResult>({ action: "checkStatus", month, eventId, date });
 export const publishApprovedBms = (month: string) => post<StatusCheckResult>({ action: "publishApprovedBms", month });
 export const saveListingNotificationTemplate = (name: string, language: string, kind?: "bms") =>
