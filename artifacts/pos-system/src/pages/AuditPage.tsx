@@ -1139,9 +1139,16 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       if (ncCrossRefCount > 0) {
         L.push(`Note: ${ncCrossRefCount} bill print(s) had no payment recorded but the SAME guest was settled as NC comp/ladies/owners that night — moved to Section 4 (NC Register), no GST due.`);
       }
-      L.push(row(["Date", "Time", "Invoice No", "Table", "Customer", "Cashier", "Payment",
+      const punchDetails = (b: (typeof invoices)[number]) => {
+        const ref = (b.reservationId || "").replace(/^hist:/, "");
+        const matches = ref ? kots.filter(k => !k.isDuplicate && (k.reservationId || "").replace(/^hist:/, "") === ref && k.at <= b.at) : [];
+        const names = [...new Set(matches.map(k => k.punchedBy).filter(Boolean))];
+        const times = [...new Set(matches.map(k => k.punchedAt).filter((v): v is string => !!v))].sort();
+        return [names.join("; ") || "Not recorded", times.map(t => dt(t).join(" ")).join("; ") || "Not recorded"];
+      };
+      L.push(row(["Date", "Time", "Invoice No", "Table", "Customer", "Cashier 2 (Settled by)", "Payment",
         "Item Value", "Discount", "Service Charge", "Taxable @5%", "CGST", "SGST", "Exempt (alcohol)", "Round Off", "INVOICE TOTAL",
-        ...BILL_MODE_COLS, "Items"]));
+        ...BILL_MODE_COLS, "Items", "Cashier 1 (Order punched by)", "Punching times (IST)"]));
       // 🆕 2026-07-12 (owner ask) — TOTAL row at the end of the register so the
       // collected-per-tender (Cash / Card / UPI / Prepaid / Swiggy / Zomato /
       // EazyDiner / Bill Due …) can be checked at a glance without a pivot.
@@ -1156,9 +1163,9 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
         const itemsDesc = b.items.length > 0
           ? b.items.map((it) => `${it.n} x${it.qty}`).join("; ")
           : "(items not saved on this bill)";
-        L.push(row([date, time, b.billNumber, b.tableId, b.customerName, cashierOf(b), billPayLabel(b, walletAdded),
+        L.push(row([date, time, b.billNumber, b.tableId, b.customerName, b.staff && !GENERIC_STAFF.test(b.staff) ? b.staff : "Not recorded", billPayLabel(b, walletAdded),
           r2(b.subtotal), r2(b.discount), r2(b.serviceCharge), g.taxableValue, r2(b.cgst), r2(b.sgst), g.exempt, r2(b.roundOff), r2(b.total),
-          ...BILL_MODE_COLS.map((c) => modeAmts[c] || ""), itemsDesc]));
+          ...BILL_MODE_COLS.map((c) => modeAmts[c] || ""), itemsDesc, ...punchDetails(b)]));
         regTot.itemValue += b.subtotal; regTot.discount += b.discount; regTot.sc += b.serviceCharge;
         regTot.taxable += Number(g.taxableValue) || 0; regTot.cgst += b.cgst; regTot.sgst += b.sgst;
         regTot.exempt += Number(g.exempt) || 0; regTot.roundOff += b.roundOff; regTot.total += b.total;
@@ -1168,7 +1175,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       else {
         L.push(row([`TOTAL (${invoices.length} invoices)`, "", "", "", "", "", "",
           r2(regTot.itemValue), r2(regTot.discount), r2(regTot.sc), r2(regTot.taxable), r2(regTot.cgst), r2(regTot.sgst), r2(regTot.exempt), r2(regTot.roundOff), r2(regTot.total),
-          ...BILL_MODE_COLS.map((c) => regTot.byMode[c] ? r2(regTot.byMode[c]) : ""), ""]));
+          ...BILL_MODE_COLS.map((c) => regTot.byMode[c] ? r2(regTot.byMode[c]) : ""), "", "", ""]));
       }
       L.push("");
 
@@ -1197,14 +1204,14 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       // ── SECTION 3: KOT REGISTER (operational, itemised) ──
       L.push("=== 3) KOT REGISTER (kitchen / bar order tickets — NOT tax bills) ===");
       L.push("Operational audit trail only — nothing here counts toward GST. VOIDED bills' tickets and their *** BILL VOIDED / VOID NOTICE *** slips are kept ON PURPOSE (proof the kitchen/bar was told to stop); the voided bill itself is EXCLUDED from the Tax Invoice Register (Section 1).");
-      L.push(row(["Date", "Time", "Table", "Customer", "Round", "Sent to", "Item", "Qty", "Rate", "Amount", "Staff", "Punched By", "Reprint"]));
+      L.push(row(["Date", "Time", "Table", "Customer", "Round", "Sent to", "Item", "Qty", "Rate", "Amount", "Staff", "Punched By", "Reprint", "Punching time (IST)"]));
       let kotItemRows = 0;
       for (const k of kots) {
         const [date, time] = dt(k.at); const sentTo = k.destinations.join(" ");
         if (k.items.length === 0) continue; // skip empty husk rounds
         for (const it of k.items) {
           kotItemRows++;
-          L.push(row([date, time, k.tableId, k.customerName, k.roundNum, sentTo, it.n, it.qty, r2(it.p), r2(it.p * it.qty), k.staff, k.punchedBy, k.isDuplicate ? "YES" : ""]));
+          L.push(row([date, time, k.tableId, k.customerName, k.roundNum, sentTo, it.n, it.qty, r2(it.p), r2(it.p * it.qty), k.staff, k.punchedBy, k.isDuplicate ? "YES" : "", k.punchedAt ? dt(k.punchedAt).join(" ") : "Not recorded"]));
         }
       }
       if (kotItemRows === 0) L.push("(no KOTs in this range)");

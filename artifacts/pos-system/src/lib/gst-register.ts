@@ -183,10 +183,18 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
           : `${baseRef(b.billNumber)}|${night}`)
       : `__${b.tableId}__${b.at}`;
     const ex = finalByRef.get(key);
+    // A paper duplicate cannot supersede a recorded, balanced settlement.
+    // Evaluate both directions: Firestore input order is not guaranteed.
+    const settledOriginal = (row: RangeBillRow | undefined) =>
+      !!row && /^HOD\d+$/.test(row.billNumber || "") && !row.isDuplicate && !row.prePayment && !!row.tenders?.length &&
+      row.tenders.every(t => Number.isFinite(t.amount) && t.amount >= 0) &&
+      Math.abs(row.tenders.reduce((sum, t) => sum + t.amount, 0) - row.total) <= 1;
+    if (b.isDuplicate && settledOriginal(ex)) continue;
+    const replacesDuplicate = !!ex?.isDuplicate && settledOriginal(b);
     // INVARIANT: duplicate rows must either carry correct payment/tenders or
     // leave them BLANK — a later(-day) duplicate winner inherits the original's
     // payment info below only when its own fields are empty.
-    if (!ex || b.at > ex.at) {
+    if (!ex || replacesDuplicate || b.at > ex.at) {
       // 🛡 2026-07-09 — preserve the settled entry's paymentMethod on duplicate
       // reprints (reprints land with the UI-default "cash"; settlement is
       // immutable after the fact; only the paper copy is re-issued).

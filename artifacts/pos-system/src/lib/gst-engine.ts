@@ -582,7 +582,7 @@ const cacheTrusted = (night: string, data: Record<string, unknown>): boolean => 
 };
 
 const parseCachedNight = (data: Record<string, unknown>): GstNightSummary | null => {
-  if (Number(data._schema) !== GST_NIGHT_SCHEMA) return null; // stale math → miss
+  if (Number(data._schema) !== GST_NIGHT_SCHEMA || data._settlementAuthority !== 2) return null; // settlement authority + exact tobacco classification
   const n = emptyNight();
   for (const k of ["subtotal", "discount", "sc", "cgst", "sgst", "taxable", "exempt", "roundOff", "total", "invoiceCount", "food", "drink"] as const) {
     n[k] = Number(data[k]) || 0;
@@ -614,7 +614,7 @@ const readLocalNight = (night: string): GstNightSummary | null => {
 };
 const writeLocalNight = (night: string, n: GstNightSummary) => {
   try {
-    localStorage.setItem(LOCAL_KEY(night), JSON.stringify({ ...n, _schema: GST_NIGHT_SCHEMA, _at: new Date().toISOString() }));
+    localStorage.setItem(LOCAL_KEY(night), JSON.stringify({ ...n, _schema: GST_NIGHT_SCHEMA, _settlementAuthority: 2, _at: new Date().toISOString() }));
   } catch { /* quota/private-mode — ignore */ }
 };
 
@@ -708,7 +708,7 @@ export async function fetchGstRangeCached(
       // reject them through cacheTrusted; fully-settled nights become final.
       publishWrites.push(setDoc(doc(db, GST_NIGHT_COL, night), {
         ...n,
-        _schema: GST_NIGHT_SCHEMA,
+        _schema: GST_NIGHT_SCHEMA, _settlementAuthority: 2,
         _at: serverTimestamp(),
         _provisional: !settled,
       }).then(() => undefined).catch(() => { /* cache is an accelerator only */ }));
@@ -726,7 +726,7 @@ export async function fetchGstRangeCached(
       const settled = closed(night) && Date.now() >= nightSettledAtMs(night);
       return setDoc(doc(db, GST_NIGHT_COL, night), {
         ...n,
-        _schema: GST_NIGHT_SCHEMA,
+        _schema: GST_NIGHT_SCHEMA, _settlementAuthority: 2,
         _at: serverTimestamp(),
         _provisional: !settled,
       });

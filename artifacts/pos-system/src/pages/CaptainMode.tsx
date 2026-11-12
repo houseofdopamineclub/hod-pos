@@ -4890,14 +4890,20 @@ async function printSettledBillShared(r: HodTableReservation, captainName: strin
   // receipt's printTenders), rounding residual absorbed on the last line.
   const tenders: Array<{ method: string; amount: number }> = [];
   if (model.walletPaid > 0) tenders.push({ method: "WALLET", amount: Math.round(model.walletPaid) });
+  const savedTenders = (r as any).settlementTenders as Array<{ method: string; amount: number }> | undefined;
   const splits = (r as any).paymentSplits as Array<{ method: string; amount: number }> | undefined;
   const nonWallet = Math.max(0, Math.round(model.billed) - Math.round(model.walletPaid));
   if (nonWallet > 0) {
     if (splits && splits.length > 0) {
       for (const s of splits) tenders.push({ method: (s.method || "").toUpperCase(), amount: Math.round(s.amount) });
     } else {
-      tenders.push({ method: (r.paymentMode || "PAID").toUpperCase(), amount: nonWallet });
+      const modes = (r.paymentMode || "PAID").toUpperCase().split("+").map(m => m.trim()).filter(m => m !== "WALLET" && m !== "PREPAID");
+      tenders.push({ method: modes.length === 1 ? modes[0] : "UNALLOCATED", amount: nonWallet });
     }
+  }
+  if (savedTenders?.length && savedTenders.every(t => Number.isFinite(t.amount) && t.amount >= 0) &&
+      Math.abs(savedTenders.reduce((sum, t) => sum + t.amount, 0) - model.billed) <= 1) {
+    tenders.splice(0, tenders.length, ...savedTenders.map(t => ({ method: t.method, amount: t.amount })));
   }
   if (tenders.length > 0) {
     const tSum = tenders.reduce((s, t) => s + t.amount, 0);
@@ -5263,7 +5269,8 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     setBusy("");
   };
 
-  const handleServe = async (roundIdx: number) => {
+  const kotSendLocks = useRef(new Set<number>());
+  const handleServe = async (roundIdx: number, reprint = false) => {
     if (isPastDate) { setKotNotice({ kind: "warn", title: "⏪ Past night", lines: ["Can't print KOT on a past night.", "Switch the date to tonight first."] }); return; }
     // ⚡ 2026-06-25 — FULLY OPTIMISTIC KOT. The round we're printing is already in
     // the live `r.tabRounds` prop, so we don't need to read it back. markRoundActivated
@@ -5274,7 +5281,17 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // them, so we fire-and-forget and confirm to the captain immediately.
     const round = (r.tabRounds || [])[roundIdx];
     if (!round) return;
-    if (busy === `serve-${roundIdx}`) return;
+    if (busy === `serve-${roundIdx}` || kotSendLocks.current.has(roundIdx)) return;
+    kotSendLocks.current.add(roundIdx);
+    // A lock covers both the dialog and the async send, including rapid taps.
+    window.setTimeout(() => kotSendLocks.current.delete(roundIdx), 30000);
+    let printNonce: string | undefined;
+    if (reprint) {
+      if (!(await centeredConfirm("REPRINT KOT", "This creates another paper copy. Do NOT prepare these items again. Continue?", "REPRINT", "CANCEL", true))) {
+        kotSendLocks.current.delete(roundIdx); return;
+      }
+      printNonce = crypto.randomUUID();
+    }
     setBusy(`serve-${roundIdx}`);
     // Derive floor from TABLE ID, not tablet localStorage — matches bill logic
     // and BarMode. Captain may use any tablet; routing must follow the table.
@@ -5299,7 +5316,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // activated it we show WHO sent it and print NOTHING. Fail-open on
     // timeout/error (~6s): paper priority beats a second chit risk. A round the
     // tablet already SEES as activated keeps the legacy path (deliberate reprint).
-    if (round.status === "preparing") {
+    if (!reprint && round.status === "preparing") {
       let won = true; let by = ""; let at = "";
       try {
         const res = await Promise.race([
@@ -5318,16 +5335,13 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         window.setTimeout(() => setBusy(""), 1500);
         return;
       }
-    } else {
-      // Already activated on this tablet → deliberate re-print; legacy flip.
-      markRoundActivated(r._docId, roundIdx, captainName, r.bookingRef)
-        .catch((e) => console.warn("[serve] markRoundActivated failed", e));
     }
     // Fire the chit in the background; only a genuine async failure pops a notice.
     const kotP = printKOT({
       tableId: r.tableId, floorLabel: r.floorLabel, customerName: r.customerName,
       customerPhone: (r as any).customerPhone || (r as any).phone,
       bookingRef: r.bookingRef, reservationId: r._docId,
+      printNonce,
       staff: captainName, roundNum: round.roundNum, items: round.items, roundTotal: round.roundTotal,
       tabletFloor: tableFloor, roundNote: round.note,
       punchedBy: round.placedBy || captainName, punchedAt: round.placedAt,
@@ -6458,6 +6472,12 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
                       every item before printing, the round is empty and there is
                       nothing to send to the kitchen — the blinking button must
                       disappear instead of printing a blank chit. */}
+                  {!coverOnly && !isPending && (rd.items || []).length > 0 && !isPastDate && (
+                    <button type="button" disabled={busy === `serve-${idx}`} onClick={() => handleServe(idx, true)}
+                      style={{ marginTop: 8, padding: "6px 10px", border: "2px solid #000", background: "#fff", fontWeight: 800 }}>
+                      Reprint KOT copy
+                    </button>
+                  )}
                   {!coverOnly && isPending && (rd.items || []).length > 0 && (
                     <div style={{ marginTop: 10 }}>
                       {/* 🆕 2026-05-20 (Khushi) — blinking GREEN Print KOT.

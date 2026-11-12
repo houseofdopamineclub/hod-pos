@@ -24,7 +24,7 @@
 // This module must import ONLY ./firebase (no firestore-hod) to avoid a
 // require cycle — firestore-hod's printBill imports from here.
 // ════════════════════════════════════════════════════════════════════════
-import { collection, doc, getDoc, setDoc, Timestamp } from "firebase/firestore";
+import { collection, doc, getDoc, setDoc, runTransaction, Timestamp } from "firebase/firestore";
 import { db } from "./firebase";
 
 const LS_KEY = "hod.posBillJournal.v1";
@@ -102,6 +102,16 @@ function clearJournaledPosBill(docId: string): void {
 }
 
 async function commitPosBill(rec: JournaledPosBill): Promise<void> {
+  if (rec.docId.startsWith("pk_")) {
+    // Create-once, including the INITIAL send. Never reset a printer's claim.
+    await runTransaction(db, async tx => {
+      const ref = doc(db, "posKOTs", rec.docId);
+      if ((await tx.get(ref)).exists()) return;
+      tx.set(ref, { ...rec.payload, createdAt: Timestamp.fromDate(new Date(rec.createdAtIso)),
+        journalRecovered: rec.attempts > 0 ? rec.attempts : null });
+    });
+    return;
+  }
   await setDoc(doc(collection(db, "posKOTs"), rec.docId), {
     ...rec.payload,
     // Original mint time — keeps the invoice in the right GST night window

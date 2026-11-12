@@ -4631,7 +4631,7 @@ export function BarReportsModal({ onClose, embedded }: { onClose: () => void; em
   // Fix: build a food-name Set straight from the canonical menu (group==="food")
   // and treat an item as food when it.t==="food" OR its name is a known food
   // OR its cat begins with "food". This puts soup & all real food in TOP-5 FOOD.
-  const SMOKE_RE = /smoke|hookah|hooka|tobacco|sheesha|shisha|cigar|cigarette|\bpaan\b|vape/i;
+  const SMOKE_RE = /\b(?:smokes?|hookahs?|hooka|tobacco|sheesha|shisha|cigars?|cigarettes?|paan|vapes?)\b/i;
   const normName = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
   const FOOD_NAMES = new Set(
     (MENU_ITEMS as any[]).filter((m) => m.group === "food").map((m) => normName(String(m.name || "")))

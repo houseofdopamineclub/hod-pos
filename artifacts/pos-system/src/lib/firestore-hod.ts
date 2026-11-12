@@ -218,7 +218,7 @@ export function isHodItemGstExempt(it: { t?: string; alc?: boolean; n?: string }
 // STORED round item is the name/category — matched here so the rule applies
 // retroactively to already-saved bills. Fail-safe: a tobacco item that doesn't
 // match falls through to the taxed buckets (never under-charges by accident).
-const HOD_TOBACCO_RE = /\bcig|cigar|cigarette|tobacco|\bpaan\b|hookah|hooka|sheesha|shisha|\bvape\b|smoke/i;
+const HOD_TOBACCO_RE = /\b(?:cigs?|cigars?|cigarettes?|tobacco|paan|hookahs?|hooka|sheesha|shisha|vapes?|smokes?)\b/i;
 export function isHodItemTobacco(it: { n?: string; cat?: string }): boolean {
   return HOD_TOBACCO_RE.test(String(it.n || "") + " " + String(it.cat || ""));
 }
@@ -4937,6 +4937,7 @@ export interface RangeKotRow {
   reservationId?: string;
   /** 🆕 2026-07-03 — who PUNCHED the round (blank on rows older than 2026-07-02). */
   punchedBy: string;
+  punchedAt?: string;
   /** 🆕 2026-07-22 — floor label stamped on the posKOTs doc (drives the Audit
    *  floor filter; "" on rows that never carried one). */
   floorLabel: string;
@@ -5033,6 +5034,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
           destinations: Array.isArray(data.destinations) ? (data.destinations as string[]) : [],
           isDuplicate: Boolean(data.isDuplicate), items,
           punchedBy: data.punchedBy ? String(data.punchedBy) : "",
+          punchedAt: data.punchedAt ? String(data.punchedAt) : undefined,
           floorLabel: data.floorLabel ? String(data.floorLabel) : "",
           tabletFloor: data.tabletFloor ? String(data.tabletFloor) : undefined,
         });
@@ -7927,6 +7929,8 @@ export async function printKOT(data: {
   kdsFoodOnly?: boolean;
   /** Distinguishes a deliberate add-on KOT from the original round. */
   kdsNonce?: string;
+  /** Explicit paper-only reprint: never used for an ordinary retry. */
+  printNonce?: string;
   /** Optional override; defaults to tablet-floor binding from localStorage. */
   tabletFloor?: TabletFloor | null;
   /** If true, ALSO route a bill copy to the tablet floor's bill printer. */
@@ -8007,7 +8011,8 @@ export async function printKOT(data: {
     const kotPayload: Record<string, unknown> = {
       // KDS ownership handover: v1 means the server trigger is the only writer.
       // Legacy bundles omit this and keep using their direct posKDSItems writes.
-      kdsMirrorVersion: 1,
+      kdsMirrorVersion: data.printNonce ? 0 : 1,
+      isDuplicate: !!data.printNonce,
       kdsFoodOnly: data.kdsFoodOnly === true,
       kdsNonce: (data.kdsNonce || "").replace(/[^a-z0-9]/gi, "").slice(0, 48) || null,
       tableId: data.tableId,
@@ -8026,12 +8031,18 @@ export async function printKOT(data: {
       prints,
       status: "pending",
       token: data.token || null,
-      roundNote: (data.roundNote || "").toString().trim().slice(0, 120) || null,
+      roundNote: (data.printNonce ? "REPRINT — DO NOT PREPARE AGAIN. " + (data.roundNote || "") : (data.roundNote || "")).toString().trim().slice(0, 120) || null,
       punchedBy: (data.punchedBy || "").toString().trim().slice(0, 60) || null,
       punchedAt: data.punchedAt || null,
       // createdAt added by the journal (Timestamp.fromDate(mint time)).
     };
-    const kotDocId = mintPosKotDocId();
+    let kotDocId = mintPosKotDocId();
+    if (data.reservationId && data.punchedAt) {
+      const identity = JSON.stringify([data.reservationId, data.roundNum, data.punchedAt,
+        data.printNonce || data.kdsNonce || "", data.items.map(it => [it.n, it.p, it.qty, it.note || ""]).sort()]);
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+      kotDocId = "pk_" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+    }
     const res = await durableWritePosBill(kotPayload, kotDocId);
     // 🆕 2026-07-31 (Task: stuck-KOT alert) — return the posKOTs doc id so the
     // punching tablet can one-shot probe print status ~90s later (see

@@ -334,7 +334,7 @@ const isInhouse = (r: HodTableReservation): boolean => {
   return s === "" || s === "inhouse" || s === "in-house" || s === "corporate" || s === "walkin" || s === "walk-in";
 };
 
-const SMOKE_RE = /smoke|hookah|hooka|tobacco|sheesha|shisha|cigar|cigarette|\bpaan\b|vape/i;
+const SMOKE_RE = /\b(?:smokes?|hookahs?|hooka|tobacco|sheesha|shisha|cigars?|cigarettes?|paan|vapes?)\b/i;
 const normName = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
 // Bucket a tender string into a PaymentMix key.
@@ -1655,7 +1655,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 16; // 16 = private owner projection includes strict per-platform aggregator aggregates; 15 = 🆕 CASH & CARRY v2 — roundBill wallet entries SUMMED per wallet (legacy latest-non-dup kept) (2026-07-16); 14 = 🆕 status:"voided" tables skipped like cancelled — no more phantom RUNNING orders (2026-07-16); 13 = aggByPlatform.disc + pre-discount gross (2026-07-16); 12 = walletOffBills timing residual → Door tiles mirror Sales Report (2026-07-10); 11 = compGross slice for "all-billed" gross (2026-07-04); 10 = reconciliation slices compNet/ncBillDueNet; 9 = settled-bills slice; 8 = open/running slice; 7 = compBills; 6 = grossTally
+export const SUMMARY_SCHEMA = 17; // Exact tobacco words: smoked cocktails are not tobacco.
 const SUMMARY_COL = "daily_summaries";
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -378,6 +378,24 @@ const invNos = (r: { invoices: any[] }) => r.invoices.map((b) => b.billNumber).s
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Recorded settlements must win over stale/mislabelled copies in either order.
+{
+  const paid = bill({billNumber:"HOD262749822", total:6931,serviceCharge:0,cgst:26.7,sgst:26.7,
+    paymentMethod:"wallet+card",tenders:[{method:"WALLET",amount:1000},{method:"CARD",amount:5931}]});
+  const stale = bill({billNumber:paid.billNumber,at:T("23:00"),total:7654,serviceCharge:687.8,isDuplicate:true});
+  for(const rows of [[paid,stale],[stale,paid]]) {
+    const r=buildGstInvoices(rows,[]).invoices[0];
+    check("Settlement beats stale service-charge copy",r.total===6931 && r.serviceCharge===0,r,paid);
+    check("Settlement preserves card split",r.tenders?.[1]?.method==="CARD" && r.tenders[1].amount===5931,r.tenders,paid.tenders);
+  }
+  const cash=bill({billNumber:"HOD262749827",total:61097,paymentMethod:"wallet+cash",
+    tenders:[{method:"WALLET",amount:60000},{method:"CASH",amount:1097}]});
+  const copy=bill({...cash,at:T("23:00"),isDuplicate:true,tenders:[{method:"WALLET",amount:60000},{method:"WALLET+CASH",amount:1097}]});
+  for(const rows of [[cash,copy],[copy,cash]]) {
+    const r=buildGstInvoices(rows,[]).invoices[0];
+    check("Cash never becomes composite on reprint",r.tenders?.[1]?.method==="CASH" && r.tenders[1].amount===1097,r.tenders,cash.tenders);
+  }
+}
 // REPORT
 // ═══════════════════════════════════════════════════════════════════════════
 console.log("\n═══════════════════════════════════════════════════════════════");
