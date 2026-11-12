@@ -502,18 +502,40 @@ export async function getVenueMenuTab(tabId: VenueMenuTabId): Promise<VenueMenuT
   return { tabId, ...(snap.data() as Omit<VenueMenuTab, "tabId">) };
 }
 
+import { sameJson } from "./menu-photo-model.ts";
 export async function saveVenueMenuTab(
   tabId: VenueMenuTabId,
   categories: VenueMenuTab["categories"],
   updatedBy?: string,
+  // 🆕 Optional optimistic-concurrency guard (Menu Editor). `expectedCategories`
+  // is the server version the draft was based on; `null` = doc must not exist
+  // yet. Mismatch throws code "menu-conflict" and writes nothing. Omitted →
+  // legacy unconditional write (other callers unchanged).
+  guard?: { expectedCategories: VenueMenuTab["categories"] | null },
 ): Promise<void> {
   // Full replace (not merge) — the editor sends the entire categories array
   // every save, so a stale `categories` field on the doc would shadow deletes.
-  await setDoc(doc(db, VENUE_MENU_COL, tabId), {
+  const ref = doc(db, VENUE_MENU_COL, tabId);
+  const payload = {
     tabId,
     categories,
     updatedBy: updatedBy || "",
     updatedAt: serverTimestamp(),
+  };
+  if (!guard) { await setDoc(ref, payload); return; }
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const current = snap.exists() ? ((snap.data() as VenueMenuTab).categories || []) : null;
+    const expected = guard.expectedCategories;
+    const match = expected === null
+      ? current === null
+      : current !== null && sameJson(current, expected);
+    if (!match) {
+      const err = new Error("This menu tab was published from another device after you started editing.") as Error & { code?: string };
+      err.code = "menu-conflict";
+      throw err;
+    }
+    tx.set(ref, payload);
   });
 }
 

@@ -22,6 +22,12 @@ import { checkManagerPin } from "@/lib/manager-pin";
 import { HOD_MENU_ITEMS } from "@/lib/hod-menu";
 import type { StaffMember, MenuOverride } from "@/lib/types";
 import { centeredTextPrompt, centeredConfirm } from "@/lib/centered-ui";
+import MenuPhotoDialog from "@/components/menu-photos/MenuPhotoDialog";
+import BulkPhotoReview from "@/components/menu-photos/BulkPhotoReview";
+import {
+  withPhoto, withoutPhoto, locateItem, newPhotoId, sameJson,
+  decideRemoteSnapshot, snapshotPhotoTarget, resolvePhotoTarget, type PhotoTargetSnapshot,
+} from "@/lib/menu-photo-model";
 
 // Same ROTATING manager PIN gate used elsewhere in AdminPage (owner-settable,
 // lib/manager-pin.ts).
@@ -51,7 +57,31 @@ export default function MenuEditor({ currentStaff }: Props) {
   const [tabId, setTabId] = useState<VenueMenuTabId>("food");
   const [remote, setRemote] = useState<VenueMenuTab | null>(null);
   // Local working copy — edits live here until "Publish" writes them back.
-  const [draft, setDraft] = useState<VenueMenuCategory[]>([]);
+  const [draft, _setDraftState] = useState<VenueMenuCategory[]>([]);
+  // 🆕 Race guard — draftRef updates SYNCHRONOUSLY on every edit (so a remote
+  // snapshot arriving in the same tick can't see a stale "clean" draft), and
+  // baseline = the server version the draft was loaded from (never silently
+  // replaced by a remote publish while the draft is dirty).
+  const draftRef = useRef<VenueMenuCategory[]>([]);
+  const baselineRef = useRef<VenueMenuCategory[]>([]);
+  const baselineExistsRef = useRef(false);
+  // Our own in-flight publish: its snapshot echo can land BEFORE saveVenueMenuTab
+  // resolves, and must re-base (not be flagged as a foreign conflict).
+  const pendingPublishRef = useRef<VenueMenuCategory[] | null>(null);
+  const [baseline, setBaselineState] = useState<VenueMenuCategory[]>([]);
+  const [conflict, setConflict] = useState<VenueMenuTab | "deleted" | null>(null);
+  const setDraft = (u: VenueMenuCategory[] | ((d: VenueMenuCategory[]) => VenueMenuCategory[])) => {
+    const next = typeof u === "function" ? u(draftRef.current) : u;
+    draftRef.current = next;
+    _setDraftState(next);
+  };
+  const adoptServer = (cats: VenueMenuCategory[], exists: boolean) => {
+    baselineRef.current = deepClone(cats);
+    baselineExistsRef.current = exists;
+    setBaselineState(baselineRef.current);
+    setDraft(deepClone(cats));
+    setConflict(null);
+  };
   const [search, setSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string>("");
@@ -91,6 +121,9 @@ export default function MenuEditor({ currentStaff }: Props) {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
   const [bulkRtBusy, setBulkRtBusy] = useState(false);
+  // Menu photos — both flows write DRAFT photo fields only; Publish stays the authority.
+  const [photoFor, setPhotoFor] = useState<{ snap: PhotoTargetSnapshot; item: VenueMenuItem; cat: string } | null>(null);
+  const [bulkPhotosOpen, setBulkPhotosOpen] = useState(false);
 
   const toggleSelected = (name: string) => {
     setSelectedNames((prev) => {
@@ -193,10 +226,20 @@ export default function MenuEditor({ currentStaff }: Props) {
   useEffect(() => {
     setLoaded(false);
     setMessage("");
+    let first = true;
     const unsub = subscribeToVenueMenuTab(tabId, (t) => {
       setRemote(t);
-      setDraft(t ? deepClone(t.categories) : deepClone(defaultVenueMenuTab(tabId).categories));
-      setLoaded(true);
+      const incoming = t ? (t.categories || []) : defaultVenueMenuTab(tabId).categories;
+      if (first) { first = false; adoptServer(incoming, !!t); setLoaded(true); return; }
+      if (t && pendingPublishRef.current && sameJson(incoming, pendingPublishRef.current)) {
+        baselineRef.current = deepClone(incoming); baselineExistsRef.current = true;
+        setBaselineState(baselineRef.current); setConflict(null);
+        return;
+      }
+      const decision = decideRemoteSnapshot(draftRef.current, baselineRef.current, incoming);
+      if (decision === "adopt") adoptServer(incoming, !!t);
+      else if (decision === "conflict") setConflict(t || "deleted");
+      else { baselineExistsRef.current = !!t || baselineExistsRef.current; setConflict(null); }
     });
     return unsub;
   }, [tabId]);
@@ -213,8 +256,7 @@ export default function MenuEditor({ currentStaff }: Props) {
   // away from NAB/SMOKE (and any other unpublished tab) always triggered the
   // "Discard them and switch tabs?" confirm even with zero edits. Now `dirty`
   // is true ONLY when the user has genuinely changed the draft.
-  const dirtyBaseline = remote ? (remote.categories || []) : defaultVenueMenuTab(tabId).categories;
-  const dirty = loaded && JSON.stringify(draft) !== JSON.stringify(dirtyBaseline);
+  const dirty = loaded && !sameJson(draft, baseline);
 
   // ── Mutators ─────────────────────────────────────────────────────────
   const updateItem = (ci: number, ii: number, patch: Partial<VenueMenuItem>) => {
@@ -223,6 +265,31 @@ export default function MenuEditor({ currentStaff }: Props) {
       next[ci].items[ii] = { ...next[ci].items[ii], ...patch };
       return next;
     });
+  };
+  const applyPhotoByKey = (key: string, url: string, fit: "cover" | "contain"): boolean => {
+    const loc = locateItem(draftRef.current, key);
+    if (!loc) return false;
+    setDraft((d) => {
+      const next = deepClone(d);
+      next[loc.ci].items[loc.ii] = withPhoto(next[loc.ci].items[loc.ii], url, fit, newPhotoId);
+      return next;
+    });
+    return true;
+  };
+  // Single-item dialog: re-resolve by category+name and reject if the item was
+  // renamed/repriced/re-photographed/removed while the dialog/upload was open.
+  const applyPhotoToSnapshot = (snap: PhotoTargetSnapshot, mutate: (it: VenueMenuItem) => VenueMenuItem): boolean => {
+    const loc = resolvePhotoTarget(draftRef.current, snap);
+    if (!loc) {
+      showNotice("warn", "PHOTO NOT APPLIED", `"${snap.n}" changed or was removed while the photo dialog was open, so nothing was attached. Reopen the photo button on the correct row.`);
+      return false;
+    }
+    setDraft((d) => {
+      const next = deepClone(d);
+      next[loc.ci].items[loc.ii] = mutate(next[loc.ci].items[loc.ii]);
+      return next;
+    });
+    return true;
   };
   const deleteItem = async (ci: number, ii: number) => {
     const item = draft[ci].items[ii];
@@ -283,6 +350,7 @@ export default function MenuEditor({ currentStaff }: Props) {
   };
 
   const publish = async () => {
+    if (conflict) { showNotice("err", "PUBLISH BLOCKED — MENU CHANGED", "Another device published this tab after you started editing. Use the banner: DISCARD MY DRAFT & LOAD LATEST, then redo your edits. Your draft is kept until you choose."); return; }
     const itemCount = draft.reduce((n, c) => n + c.items.length, 0);
     // Sanity: catch obviously bad prices BEFORE the manager-PIN prompt.
     for (const c of draft) {
@@ -303,13 +371,15 @@ export default function MenuEditor({ currentStaff }: Props) {
     const changes: string[] = [];
     try {
       const base = new Map<string, number>();
-      for (const c of (remote?.categories || [])) for (const it of c.items) base.set(`${c.cat}|${it.n}`, it.p);
+      const basePhoto = new Map<string, string>();
+      for (const c of (baselineExistsRef.current ? baselineRef.current : [])) for (const it of c.items) { base.set(`${c.cat}|${it.n}`, it.p); basePhoto.set(`${c.cat}|${it.n}`, it.imageUrl || ""); }
       const seen = new Set<string>();
       for (const c of draft) for (const it of c.items) {
         const k = `${c.cat}|${it.n}`;
         seen.add(k);
         if (!base.has(k)) changes.push(`ADD ${it.n} ₹${it.p} (${c.cat})`);
         else if (base.get(k) !== it.p) changes.push(`PRICE ${it.n}: ₹${base.get(k)} → ₹${it.p} (${c.cat})`);
+        if (base.has(k) && (basePhoto.get(k) || "") !== (it.imageUrl || "")) changes.push(`PHOTO ${it.imageUrl ? (basePhoto.get(k) ? "REPLACED" : "ADDED") : "REMOVED"} ${it.n} (${c.cat})`);
       }
       for (const [k, p] of base) if (!seen.has(k)) {
         const [cat, n] = [k.slice(0, k.indexOf("|")), k.slice(k.indexOf("|") + 1)];
@@ -317,7 +387,14 @@ export default function MenuEditor({ currentStaff }: Props) {
       }
     } catch { /* diff is best-effort — publish must never fail because of it */ }
     try {
-      await saveVenueMenuTab(tabId, draft, currentStaff?.name || "admin");
+      const publishing = deepClone(draftRef.current);
+      pendingPublishRef.current = publishing;
+      await saveVenueMenuTab(tabId, publishing, currentStaff?.name || "admin", {
+        expectedCategories: baselineExistsRef.current ? baselineRef.current : null,
+      });
+      baselineRef.current = publishing;
+      baselineExistsRef.current = true;
+      setBaselineState(publishing);
       if (currentStaff) {
         await logAudit({
           action: "venue_menu_published",
@@ -334,8 +411,12 @@ export default function MenuEditor({ currentStaff }: Props) {
       }
       setMessage(`✅ Published ${itemCount} items to ${VENUE_MENU_TAB_LABELS[tabId]} — live on hodclub.in.`);
     } catch (e: any) {
-      setMessage(`❌ Publish failed: ${e?.message || e}`);
+      if (e?.code === "menu-conflict") {
+        setConflict(remote || "deleted");
+        setMessage("❌ Not published — this tab changed on another device. Your draft is kept. Discard & load latest, then redo edits.");
+      } else setMessage(`❌ Publish failed: ${e?.message || e}`);
     }
+    pendingPublishRef.current = null;
     setSaving(false);
   };
 
@@ -515,8 +596,17 @@ export default function MenuEditor({ currentStaff }: Props) {
           </button>
         )}
         <button
+          data-testid="button-bulk-photos"
+          onClick={() => setBulkPhotosOpen(true)}
+          disabled={!loaded || saving}
+          className="px-3 py-2 rounded text-xs"
+          title="Bulk ZIP photo upload — matches items on THIS tab only"
+          style={{ background: "#fff", color: INK, border: `2px solid ${INK}`, fontWeight: 900, letterSpacing: 0.3, textTransform: "uppercase", minHeight: 36 }}>
+          Bulk Photos (ZIP) — {VENUE_MENU_TAB_LABELS[tabId]} tab only
+        </button>
+        <button
           onClick={publish}
-          disabled={!dirty || saving}
+          disabled={!dirty || saving || !!conflict}
           className="px-4 py-2 rounded text-sm"
           style={{
             background: dirty && !saving ? TEAL : "#E8E8E2",
@@ -583,6 +673,30 @@ export default function MenuEditor({ currentStaff }: Props) {
         </div>
       )}
 
+      {conflict && (
+        <div data-testid="banner-menu-conflict" className="mb-3 p-3 rounded-lg flex items-center gap-2 flex-wrap"
+          style={{ background: "#FFF3C4", border: `3px solid ${INK}`, boxShadow: `4px 4px 0 ${INK}` }}>
+          <div className="flex-1" style={{ minWidth: 220, color: INK }}>
+            <div style={{ fontWeight: 900, textTransform: "uppercase", fontSize: 13 }}>Menu changed on another device — publish blocked</div>
+            <div className="text-xs" style={{ fontWeight: 700, color: "#3D3D3D" }}>
+              {conflict === "deleted" ? "This tab's live menu was removed" : `${conflict.updatedBy || "Someone"} published ${VENUE_MENU_TAB_LABELS[tabId]}`} after you started editing.
+              Your unsaved draft (including photos) is kept on screen. To publish, discard it, load the latest menu, and redo your changes — uploaded photos can be re-attached from the same files/ZIP.
+            </div>
+          </div>
+          <button data-testid="button-conflict-reload"
+            onClick={async () => {
+              if (!(await centeredConfirm("DISCARD DRAFT", "Discard your unsaved edits on this tab and load the latest published menu?", "DISCARD & LOAD", "CANCEL", true))) return;
+              const t = conflict === "deleted" ? null : conflict;
+              adoptServer(t ? (t.categories || []) : defaultVenueMenuTab(tabId).categories, !!t);
+              setMessage("");
+            }}
+            className="px-4 py-2 rounded text-xs"
+            style={{ background: ORANGE, color: INK, border: `2px solid ${INK}`, fontWeight: 900, textTransform: "uppercase", minHeight: 44 }}>
+            Discard my draft & load latest
+          </button>
+        </div>
+      )}
+
       {/* Categories + items */}
       {!loaded && <div style={{ color: "#3D3D3D", fontWeight: 700 }}>Loading…</div>}
       {loaded && visible.length === 0 && (
@@ -640,6 +754,19 @@ export default function MenuEditor({ currentStaff }: Props) {
                           title="Select for bulk rooftop routing"
                         />
                       )}
+                      <button
+                        data-testid={`button-item-photo-${realCi}-${ii}`}
+                        onClick={() => { const it = draft[realCi]?.items[ii]; if (it) setPhotoFor({ snap: snapshotPhotoTarget(draft[realCi].cat, it), item: deepClone(it), cat: draft[realCi].cat }); }}
+                        disabled={selectMode}
+                        title={item.imageUrl ? "Change / remove photo (draft)" : "Add photo (draft)"}
+                        className="rounded flex items-center justify-center"
+                        style={{ width: 44, height: 44, flexShrink: 0, overflow: "hidden", background: item.imageUrl ? "#fff" : "#FFF0FB", border: `2px ${item.imageUrl ? "solid" : "dashed"} ${INK}`, color: INK, fontWeight: 900, fontSize: 10, lineHeight: 1.05, textTransform: "uppercase", padding: 0 }}>
+                        {item.imageUrl
+                          ? <img src={item.imageUrl} alt="" width={40} height={40} loading="lazy" decoding="async"
+                              onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                              style={{ width: 40, height: 40, objectFit: item.imageFit || "cover", background: "#fff" }} />
+                          : <span>+<br />Photo</span>}
+                      </button>
                       <input
                         value={item.n}
                         // 🔒 Name editing is LOCKED while select mode is on — the bulk
@@ -852,6 +979,24 @@ export default function MenuEditor({ currentStaff }: Props) {
           }}>
           {message}
         </div>
+      )}
+
+      {photoFor && (
+        <MenuPhotoDialog
+          item={photoFor.item}
+          categoryName={photoFor.cat}
+          onClose={() => setPhotoFor(null)}
+          onApply={(url, fit) => { const { snap } = photoFor; setPhotoFor(null); applyPhotoToSnapshot(snap, (it) => withPhoto(it, url, fit, newPhotoId)); }}
+          onRemove={() => { const { snap } = photoFor; setPhotoFor(null); applyPhotoToSnapshot(snap, withoutPhoto); }}
+        />
+      )}
+      {bulkPhotosOpen && (
+        <BulkPhotoReview
+          tabLabel={VENUE_MENU_TAB_LABELS[tabId]}
+          draft={draft}
+          onClose={() => setBulkPhotosOpen(false)}
+          onApplyOne={applyPhotoByKey}
+        />
       )}
 
       {pinReq && createPortal(

@@ -31,6 +31,12 @@ export interface VenueMenuItem {
   v?: boolean;          // is veg (food only)
   oos?: boolean;        // out of stock — hides item in wallet
   sub?: string;         // optional sub-category label (e.g. "30ml" / "Bottle")
+  // Optional customer-menu photo. Set in the draft by the Menu Editor uploader;
+  // goes live only via Publish. Removing clears these keys — the stored file is
+  // never deleted (it may be shared). imageId stays stable across replacement.
+  imageUrl?: string;
+  imageFit?: "cover" | "contain";
+  imageId?: string;
 }
 
 export interface VenueMenuCategory {
