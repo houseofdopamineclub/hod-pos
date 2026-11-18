@@ -1,0 +1,75 @@
+import { auth } from "./firebase";
+
+export type Reviewer = { phone: string; consent: boolean };
+export type StorySettings = {
+  enabled: boolean; notifyEnabled: boolean; prepareAt: string; count: number;
+  reviewers: Reviewer[]; templateName: string; templateLanguage: string; wabaId: string;
+  templateConfirmed: boolean; footageFolder: string; approvedClipIds: string[]; rightsConfirmed: boolean;
+};
+export type StoryStatus = "draft" | "approved" | "rejected" | "changes_requested" | "marked_posted";
+export type Story = {
+  id: string; title: string; body: string; kind: "event" | "education" | "footage";
+  eventTitle: string; eventDate: string; eventUrl: string; type: "image" | "video";
+  status: StoryStatus; sourceLabel: string; sourceLinks: string[]; audio: "none";
+  note?: string; assetPath?: string;
+};
+export type Batch = {
+  id: string; date: string; status: "queued" | "generating" | "ready" | "failed"; revision: number;
+  stories: Story[]; warnings: string[]; error?: string; createdAt: number;
+};
+export type SourceScan = { folders: { label: string; url: string }[]; files: { id: string; name: string; mimeType: string; path: string }[]; warnings: string[] };
+export type StudioStatus = {
+  settings: StorySettings; sources: SourceScan | null; batch: Batch | null;
+  history: { id: string; date: string; status: string }[]; manualPublishing: true;
+  schedule?: { date: string; status: string; error?: string } | null;
+};
+
+export const STORY_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/storyStudioAdmin";
+export const REVIEW_URL_PREFIX = "https://asia-south1-hod-tickets.cloudfunctions.net/storyStudioReview#";
+
+export const DEFAULT_SETTINGS: StorySettings = {
+  enabled: false, notifyEnabled: false, prepareAt: "09:00", count: 7, reviewers: [],
+  templateName: "hod_story_review_ready", templateLanguage: "en", wabaId: "", templateConfirmed: false,
+  footageFolder: "", approvedClipIds: [], rightsConfirmed: false,
+};
+
+export const istToday = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+
+export async function storyRequest<T = Record<string, unknown>>(action: string, fields: Record<string, unknown> = {}): Promise<T> {
+  await Promise.race([
+    auth.authStateReady(),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Sign-in is still loading. Please retry once it finishes.")), 10000)),
+  ]);
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous) throw new Error("Your secure POS session has expired. Log out, then sign in again as Boss.");
+  let token: string;
+  try { token = await user.getIdToken(); }
+  catch { throw new Error("Your secure POS session could not be refreshed. Log out and sign in again as Boss."); }
+  let response: Response;
+  try {
+    response = await fetch(STORY_ENDPOINT, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action, ...fields }),
+    });
+  } catch { throw new Error("Network error reaching Story Studio. Check the connection and retry."); }
+  const result = await response.json().catch(() => null);
+  if (response.status === 401) throw new Error("Boss authorization is no longer valid. Log out and sign in again as Boss.");
+  if (!response.ok || !result?.ok) throw new Error(result?.error || "Story Studio request failed. Retry in a moment.");
+  return result as T;
+}
+
+// Signed media URLs live only in memory for this tab session; refetched before expiry.
+const mediaCache = new Map<string, { url: string; filename: string; at: number }>();
+const MEDIA_TTL = 8 * 60 * 1000;
+export async function storyMedia(batchId: string, id: string, revision: number, download = false) {
+  const key = `${batchId}:${id}:${revision}:${download ? "d" : "v"}`;
+  const hit = mediaCache.get(key);
+  if (hit && Date.now() - hit.at < MEDIA_TTL) return hit;
+  const r = await storyRequest<{ url: string; filename: string }>("media", { batchId, id, ...(download ? { download: true } : {}) });
+  const entry = { url: r.url, filename: r.filename, at: Date.now() };
+  mediaCache.set(key, entry);
+  return entry;
+}
+export const dropMedia = (batchId: string, id: string) => {
+  for (const k of [...mediaCache.keys()]) if (k.startsWith(`${batchId}:${id}:`)) mediaCache.delete(k);
+};

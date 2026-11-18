@@ -7,6 +7,7 @@ import EventListings from "@/pages/EventListings";
 import YouTubeShorts from "@/pages/YouTubeShorts";
 import PinterestPins from "@/pages/PinterestPins";
 import GoogleBusinessProfile from "@/pages/GoogleBusinessProfile";
+import StoryStudio from "@/pages/StoryStudio";
 
 // 🆕 2026-07-12 (Khushi) — NEW "EVENTS" mode. The 🎟 Events tab was MOVED out
 // of Boss Mode into its own standalone mode (same EventsAdmin component — only
@@ -23,7 +24,7 @@ export default function EventsMode() {
   const [, navigate] = useLocation();
   // Meta ads spend planning is owner-only; staff with Events access never see it.
   const isBoss = hasRole("admin");
-  const [view, setView] = useState<"events" | "ads" | "listings" | "youtube" | "pinterest" | "gbp">("events");
+  const [view, setView] = useState<"events" | "ads" | "listings" | "youtube" | "pinterest" | "gbp" | "stories">("events");
 
   // ROLE GATE (mirrors MenuMode). AuthGate only proves *someone* is logged in —
   // an already-logged-in staffer could deep-link to /events. Allow admin /
@@ -54,13 +55,13 @@ export default function EventsMode() {
       <div style={{ padding: "14px 18px 24px" }}>
         {isBoss && (
           <div role="tablist" style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-            {([["events", "🎟 Events"], ["ads", "📣 Meta Ads"], ["listings", "📝 Listings"], ["youtube", "▶ YouTube"], ["pinterest", "📌 Pinterest"], ["gbp", "Google My Business Profile"]] as const).map(([id, label]) => (
+            {([["events", "🎟 Events"], ["ads", "📣 Meta Ads"], ["listings", "📝 Listings"], ["youtube", "▶ YouTube"], ["pinterest", "📌 Pinterest"], ["gbp", "Google My Business Profile"], ["stories", "Story Studio"]] as const).map(([id, label]) => (
               <button key={id} role="tab" aria-selected={view === id} onClick={() => setView(id)}
                 style={{ background: view === id ? PINK : "#fff", border: "2px solid #000", borderRadius: 8, padding: "8px 14px", fontWeight: 900, fontSize: 13, color: INK, cursor: "pointer" }}>{label}</button>
             ))}
           </div>
         )}
-        {isBoss && view === "ads" ? <MetaAdsPlanner /> : isBoss && view === "listings" ? <EventListings /> : isBoss && view === "youtube" ? <YouTubeShorts /> : isBoss && view === "pinterest" ? <PinterestPins /> : isBoss && view === "gbp" ? <GoogleBusinessProfile onOpenListings={() => setView("listings")} /> : <EventsAdmin />}
+        {isBoss && view === "ads" ? <MetaAdsPlanner /> : isBoss && view === "listings" ? <EventListings /> : isBoss && view === "youtube" ? <YouTubeShorts /> : isBoss && view === "pinterest" ? <PinterestPins /> : isBoss && view === "stories" ? <StoryStudio /> : isBoss && view === "gbp" ? <GoogleBusinessProfile onOpenListings={() => setView("listings")} /> : <EventsAdmin />}
       </div>
     </div>
   );
