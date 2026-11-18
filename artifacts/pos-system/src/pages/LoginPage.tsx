@@ -10,6 +10,7 @@ import {
   staffRoles,
 } from "@/lib/mode-access";
 import type { StaffRole } from "@/lib/types";
+import { readRememberedOwner, saveRememberedOwner, forgetRememberedOwner } from "@/lib/remembered-owner";
 
 // 🆕 2026-05-27 v3.107 (Khushi LIVE) — TWO-FIELD STAFF LOGIN + abstract orbs.
 // Khushi clarification (with hand-drawn architecture screenshot):
@@ -230,10 +231,35 @@ export default function LoginPage() {
   const isNarrow = useIsNarrow();
   const [, setLocation] = useLocation();
   const [pin, setPin] = useState("");
-  const [staffId, setStaffId] = useState("");
+  const [rememberedOwner, setRememberedOwner] = useState(readRememberedOwner);
+  const [staffId, setStaffId] = useState(readRememberedOwner);
+  const [rememberOwner, setRememberOwner] = useState(false);
+  const [useRememberedOwner, setUseRememberedOwner] = useState(() => !!readRememberedOwner());
   const [error, setError] = useState("");
   const [seeding, setSeeding] = useState(false);
   const loginInFlightRef = useRef(false);
+
+  useEffect(() => {
+    if (!isLoggedIn) {
+      const saved = readRememberedOwner();
+      setRememberedOwner(saved);
+      setStaffId(saved);
+      setUseRememberedOwner(!!saved);
+      setPin("");
+    }
+  }, [isLoggedIn]);
+
+  const changeAccount = (forget: boolean) => {
+    if (forget) {
+      forgetRememberedOwner();
+      setRememberedOwner("");
+    }
+    setUseRememberedOwner(false);
+    setRememberOwner(false);
+    setStaffId("");
+    setPin("");
+    setError("");
+  };
 
   // ── WRONG-PIN LOCKOUT (5 fails → 60s, same as before)
   const MAX_FAILS = 5;
@@ -299,6 +325,7 @@ export default function LoginPage() {
     if (pin.length < 4) { flashError("ENTER PIN"); return; }
     loginInFlightRef.current = true;
     try {
+      let verifiedStaff;
       if (STAFF_AUTH_ENABLED) {
         const res = await loginByStaffIdServer(id, pin, null);
         if (!res.ok) {
@@ -307,17 +334,31 @@ export default function LoginPage() {
           if (res.reason === "service_unavailable") { flashError("STAFF LOGIN SERVICE UNAVAILABLE — CONTACT ADMIN"); return; }
           registerFail(); flashError("WRONG ID OR PIN"); return;
         }
+        verifiedStaff = res.staff;
       } else {
         const found = loginByStaffId(id, pin, null);
         if (!found) { registerFail(); flashError("WRONG ID OR PIN"); return; }
+        verifiedStaff = found;
+      }
+      // Role comes only from the completed login, never from saved device data.
+      if (verifiedStaff && canAccessBossMode(verifiedStaff)) {
+        if (rememberOwner || (useRememberedOwner && id === rememberedOwner)) {
+          if (saveRememberedOwner(id)) setRememberedOwner(id);
+        }
+      } else if (id === rememberedOwner) {
+        forgetRememberedOwner();
+        setRememberedOwner("");
       }
       clearFails();
       setStaffId(""); setPin(""); setError("");
-      // 🆕 2026-07-12 — ALWAYS land on the "/" tile home screen after login.
-      // The browser may still be parked on a mode URL (e.g. /admin) from a
-      // previous session; without this, logging in resumed that URL and
-      // dropped the owner straight into Boss Mode, skipping the tiles.
-      setLocation("/");
+      // Only a freshly verified remembered owner takes the sales shortcut.
+      // Everyone else keeps the existing mode-picker landing.
+      if (useRememberedOwner && verifiedStaff && canAccessBossMode(verifiedStaff)) {
+        setActiveMode("admin");
+        setLocation("/admin");
+      } else {
+        setLocation("/");
+      }
     } finally {
       loginInFlightRef.current = false;
     }
@@ -379,7 +420,17 @@ export default function LoginPage() {
             <input type="text" name="username" autoComplete="username" tabIndex={-1} aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }} />
             <input type="password" name="password" autoComplete="new-password" tabIndex={-1} aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }} />
 
-            <div>
+            {useRememberedOwner && rememberedOwner ? (
+              <div className="rounded-lg p-3" style={{ border: "2px solid #000", background: "#fff", color: "#000" }}>
+                <p className="text-xs font-bold">WELCOME BACK</p>
+                <p className="font-bold mt-1">{rememberedOwner}</p>
+                <p className="text-xs mt-1">Enter your PIN to sign in. Your PIN is never saved.</p>
+                <div className="flex flex-wrap gap-3 mt-3">
+                  <button type="button" className="text-xs font-bold underline" onClick={() => changeAccount(false)}>Use another account</button>
+                  <button type="button" className="text-xs font-bold underline" onClick={() => changeAccount(true)}>Forget this device</button>
+                </div>
+              </div>
+            ) : <div>
               <label className="block text-[11px] mb-1 tracking-widest font-bold" style={{ color: "#000" }}>EMPLOYEE ID</label>
               <input
                 type="text"
@@ -397,7 +448,7 @@ export default function LoginPage() {
                 className="w-full px-3 py-3 rounded-lg text-center text-lg tracking-widest font-mono"
                 style={{ background: "#fff", border: "2px solid #000", color: "#000", letterSpacing: "0.18em" }}
               />
-            </div>
+            </div>}
 
             <div>
               <label className="block text-[11px] mb-1 tracking-widest font-bold" style={{ color: "#000" }}>PIN</label>
@@ -427,6 +478,12 @@ export default function LoginPage() {
             </div>
 
             {error && <p className="text-center text-xs font-bold tracking-wide" style={{ color: "#FF5733" }}>{error}</p>}
+            {!useRememberedOwner && (
+              <label className="flex items-start gap-2 text-xs font-semibold" style={{ color: "#000" }}>
+                <input type="checkbox" checked={rememberOwner} onChange={e => setRememberOwner(e.target.checked)} />
+                <span>Remember my ID on this personal device (owners only). You will still enter your PIN.</span>
+              </label>
+            )}
             {lockedNow && <p className="text-center text-xs font-bold tracking-wide" style={{ color: "#FF5733" }}>🔒 TOO MANY WRONG ATTEMPTS — WAIT {lockSecs}S</p>}
 
             <button

@@ -1,0 +1,6 @@
+.boss-mobile-only{display:none}
+@media (max-width:767px){
+  .boss-desktop-only{display:none!important}
+  .boss-mobile-only{display:block}
+}
+.boss-select{width:100%;padding:10px 12px;font-size:15px;font-weight:900;text-transform:uppercase;background:#FF90E8;color:#000;border:2px solid #000;border-radius:10px;box-shadow:2px 2px 0 #000;appearance:auto}

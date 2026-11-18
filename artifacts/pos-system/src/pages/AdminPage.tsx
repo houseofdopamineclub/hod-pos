@@ -26,7 +26,7 @@ import { getTabletFloor, setTabletFloor, type TabletFloor,
   subscribeToTablePricingSettings, updateTablePricingSettings, type TablePricingSettings, type TablePricingTierKey, TABLE_PRICING_OVERRIDE_TABLES,
 } from "@/lib/firestore-hod";
 import { formatINR } from "@/lib/utils-pos";
-import { LiveMonitor } from "./LiveMonitor";
+// LiveMonitor hidden from Boss nav for now (source retained in ./LiveMonitor).
 import Reports from "./Reports";
 import AgentsReport from "./AgentsReport";
 import SalesTab from "./SalesTab";
@@ -40,7 +40,7 @@ import GuestRelationPage from "./GuestRelationPage";
 import ReviewsPage from "./ReviewsPage";
 import DoorCoversPage from "./DoorCoversPage";
 import BillReprintTab from "./BillReprintTab";
-import OwnerSalesLinkCard from "@/components/OwnerSalesLinkCard";
+import "./boss-nav.css";
 import OwnerDailyWhatsAppCard from "@/components/OwnerDailyWhatsAppCard";
 import KitchenPreparationReport from "./KitchenPreparationReport";
 
@@ -458,7 +458,8 @@ const SHADOW_SM = "2px 2px 0px #000";
 export default function AdminPage() {
   const { currentStaff, allStaff, hasRole, logout } = useStaff();
   const [, navigate] = useLocation();
-  const [tab, setTab] = useState<"monitor" | "reports" | "kitchen-report" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("monitor");
+  const [tab, setTab] = useState<"monitor" | "owner-reports" | "reports" | "kitchen-report" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("sales");
+  const [moreOpen, setMoreOpen] = useState(false);
   const [doorPricing, setDoorPricing] = useState<DoorPricingSettings>({ priceOverrideEnabled: false });
   const [doorPricingSaving, setDoorPricingSaving] = useState(false);
   const [tablePricing, setTablePricing] = useState<TablePricingSettings>({
@@ -810,104 +811,126 @@ export default function AdminPage() {
 
   return (
     <div className="min-h-screen" style={{ background: "#F4F4F0", color: "#000", fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" }}>
-      <header className="flex items-center justify-between px-4 py-3" style={{ borderBottom: "2px solid #000", background: "#F4F4F0" }}>
-        <div className="flex items-center gap-4">
-          <button onClick={logout} className="text-sm font-bold" style={{ color: "#000" }}>← Modes</button>
-          <h1 className="text-lg font-black tracking-tight uppercase" style={{ color: "#000" }}>👑 BOSS MODE</h1>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-xs font-semibold" style={{ color: "#555" }}>{currentStaff?.name}</span>
-          <button onClick={logout} className="text-xs px-3 py-1 font-bold"
-            style={{ background: "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>
-            Logout
-          </button>
-        </div>
-      </header>
+      {(() => {
+        const groups: Array<Array<{ id: typeof tab; label: string }>> = [
+          [
+            { id: "sales",        label: "Sales" },
+            ...(hasRole("admin") ? [{ id: "owner-reports" as typeof tab, label: "Owner Reports" }] : []),
+            { id: "reports",      label: "Reports" },
+            { id: "kitchen-report", label: "Kitchen Report" },
+            { id: "agents",       label: "Agents" },
+            { id: "audit",        label: "Audit" },
+            { id: "error-notif",  label: "Error Notifications" },
+            { id: "guest-relation", label: "Guest Relation" },
+            { id: "reviews", label: "Reviews" },
+            { id: "door-covers",  label: "Door Covers" },
+            { id: "bill-reprint", label: "Bill Reprint" },
+          ],
+          [
+            { id: "menu",         label: "OOS / Discount" },
+            { id: "menu-log",     label: "Menu Log" },
+            { id: "bot-knowledge",label: "Bot Knowledge" },
+          ],
+          [
+            { id: "staff",        label: "Staff" },
+            { id: "locks",        label: "Locks" },
+          ],
+          [
+            { id: "door-pricing", label: "Door Pricing" },
+            { id: "table-pricing",label: "Table Cover Pricing" },
+            { id: "tablet",       label: "This Tablet" },
+            { id: "settings",     label: "Settings" },
+          ],
+          [
+            { id: "digitory-sync",label: "Digitory Sync" },
+          ],
+        ];
+        const all = groups.flat();
+        const cur = all.find((t) => t.id === tab)?.label || "Sales";
+        const goModes = () => navigate("/");
+        return (<>
+          {/* Desktop header + wide tab bar */}
+          <div className="boss-desktop-only">
+            <header className="flex items-center justify-between px-4 py-3" style={{ borderBottom: "2px solid #000", background: "#F4F4F0" }}>
+              <div className="flex items-center gap-4">
+                <button data-testid="button-modes" onClick={goModes} className="text-sm font-bold" style={{ color: "#000" }}>← Modes</button>
+                <h1 className="text-lg font-black tracking-tight uppercase" style={{ color: "#000" }}>BOSS MODE</h1>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-semibold" style={{ color: "#555" }}>{currentStaff?.name}</span>
+                <button data-testid="button-logout" onClick={logout} className="text-xs px-3 py-1 font-bold"
+                  style={{ background: "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>
+                  Logout
+                </button>
+              </div>
+            </header>
+            <div className="flex gap-1.5 px-4 py-3 flex-wrap items-center" style={{ borderBottom: "2px solid #000", background: "#F4F4F0" }}>
+              {groups.flatMap((grp, gi) => [
+                ...grp.map((t) => (
+                  <button key={t.id} data-testid={`tab-${t.id}`} onClick={() => setTab(t.id)}
+                    className="px-3 py-1.5 text-sm font-bold transition-colors"
+                    style={{
+                      background: tab === t.id ? "#FF90E8" : "#fff",
+                      color: "#000",
+                      border: "2px solid #000",
+                      boxShadow: tab === t.id ? SHADOW_MD : SHADOW_SM,
+                      transform: tab === t.id ? "translate(-1px, -1px)" : "none",
+                    }}>
+                    {t.label}
+                  </button>
+                )),
+                gi < groups.length - 1
+                  ? <div key={`div-${gi}`} className="mx-0.5 h-6 w-0.5" style={{ background: "#000" }} />
+                  : null,
+              ])}
+            </div>
+          </div>
 
-      {/* Tab bar — grouped by purpose */}
-      <div className="flex gap-1.5 px-4 py-3 flex-wrap items-center" style={{ borderBottom: "2px solid #000", background: "#F4F4F0" }}>
-        {(() => {
-          const groups: Array<Array<{ id: typeof tab; label: string }>> = [
-            [
-              { id: "monitor",      label: "🔴 Live Monitor" },
-              { id: "reports",      label: "📋 Reports" },
-              { id: "kitchen-report", label: "🍳 Kitchen Report" },
-              { id: "sales",        label: "💰 Sales" },
-              // 🙈 2026-07-22 (owner) — Detailed Sales tab HIDDEN ("not required
-              // as of now"). Re-add the line below to bring it back.
-              // { id: "detailed-sales", label: "📊 Detailed Sales" },
-              { id: "agents",       label: "👥 Agents" },
-              { id: "audit",        label: "🛡 Audit" },
-              { id: "error-notif",  label: "⚠️ Error Notifications" },
-              { id: "guest-relation", label: "👥 Guest Relation" },
-              { id: "reviews", label: "⭐ Reviews" },
-              { id: "door-covers",  label: "🚪 Door Covers" },
-              { id: "bill-reprint", label: "🧾 Bill Reprint" },
-            ],
-            [
-              // 🆕 2026-07-12 — 🎟 Events tab MOVED to its own EVENTS mode
-              // (home-screen tile, per-staff eventsAccess). See EventsMode.tsx.
-              { id: "menu",         label: "OOS / Discount" },
-              { id: "menu-log",     label: "📖 Menu Log" },
-              { id: "bot-knowledge",label: "🧠 Bot Knowledge" },
-            ],
-            [
-              { id: "staff",        label: "Staff" },
-              { id: "locks",        label: "🔓 Locks" },
-            ],
-            [
-              { id: "door-pricing", label: "💰 Door Pricing" },
-              { id: "table-pricing",label: "🎟️ Table Cover Pricing" },
-              { id: "tablet",       label: "🖨 This Tablet" },
-              { id: "settings",     label: "⚙️ Settings" },
-            ],
-            [
-              { id: "digitory-sync",label: "🔗 Digitory Sync" },
-            ],
-          ];
-          return groups.flatMap((grp, gi) => [
-            ...grp.map((t) => (
-              <button key={t.id} onClick={() => setTab(t.id)}
-                className="px-3 py-1.5 text-sm font-bold transition-colors"
-                style={{
-                  background: tab === t.id ? "#FF90E8" : "#fff",
-                  color: "#000",
-                  border: "2px solid #000",
-                  boxShadow: tab === t.id ? SHADOW_MD : SHADOW_SM,
-                  transform: tab === t.id ? "translate(-1px, -1px)" : "none",
-                }}>
-                {t.label}
+          {/* Mobile compact sticky top row: Modes / Boss / More */}
+          <div className="boss-mobile-only" style={{ position: "sticky", top: 0, zIndex: 40, background: "#F4F4F0", borderBottom: "2px solid #000" }}>
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <button data-testid="button-modes-mobile" onClick={goModes} className="px-3 py-1.5 text-xs font-black uppercase"
+                style={{ background: "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>← Modes</button>
+              <div className="text-center leading-tight min-w-0">
+                <div className="text-sm font-black uppercase tracking-tight">Boss</div>
+                <div className="text-[11px] font-bold truncate" style={{ color: "#555" }} data-testid="text-current-section">{cur}</div>
+              </div>
+              <button data-testid="button-more" aria-expanded={moreOpen} aria-controls="boss-more-menu" onClick={() => setMoreOpen((o) => !o)} className="px-3 py-1.5 text-xs font-black uppercase"
+                style={{ background: moreOpen ? "#FF90E8" : "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>
+                {moreOpen ? "Close" : "More"}
               </button>
-            )),
-            gi < groups.length - 1
-              ? <div key={`div-${gi}`} className="mx-0.5 h-6 w-0.5" style={{ background: "#000" }} />
-              : null,
-          ]);
-        })()}
-      </div>
+            </div>
+            {moreOpen && (
+              <div id="boss-more-menu" className="px-3 pb-3" style={{ maxHeight: "70dvh", overflowY: "auto" }}>
+                <select aria-label="Boss section" data-testid="select-section" className="boss-select" value={tab}
+                  onChange={(e) => { setTab(e.target.value as typeof tab); setMoreOpen(false); }}>
+                  {all.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                </select>
+                <div className="flex items-center justify-between mt-3">
+                  <span className="text-xs font-semibold" style={{ color: "#555" }}>{currentStaff?.name}</span>
+                  <button data-testid="button-logout-mobile" onClick={logout} className="text-xs px-3 py-1.5 font-black uppercase"
+                    style={{ background: "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>Logout</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </>);
+      })()}
 
       <div className="p-4">
-        {tab === "monitor"      && <LiveMonitor />}
         {tab === "reports"      && <Reports embedded />}
         {tab === "kitchen-report" && <KitchenPreparationReport />}
-        {tab === "sales"        && (
-          <>
-            {hasRole("admin") && (STAFF_AUTH_ENABLED ? (
-              <>
-                <OwnerSalesLinkCard />
-                <OwnerDailyWhatsAppCard />
-              </>
-            ) : (
-              <section
-                data-testid="status-owner-sales-link-unavailable"
-                style={{ background: "#FFF4D6", border: "2px solid #000", borderRadius: 14, padding: 16, marginBottom: 18, boxShadow: "3px 3px 0 #000", fontWeight: 800, fontSize: 12.5 }}
-              >
-                🔒 PRIVATE OWNER SALES LINK IS UNAVAILABLE IN THIS BUILD. Publish the production POS with verified staff authentication enabled (VITE_STAFF_AUTH=1).
-              </section>
-            ))}
-            <SalesTab />
-          </>
-        )}
+        {tab === "owner-reports" && hasRole("admin") && (STAFF_AUTH_ENABLED ? (
+          <OwnerDailyWhatsAppCard />
+        ) : (
+          <section
+            data-testid="status-owner-reports-unavailable"
+            style={{ background: "#FFF4D6", border: "2px solid #000", borderRadius: 14, padding: 16, marginBottom: 18, boxShadow: "3px 3px 0 #000", fontWeight: 800, fontSize: 12.5 }}
+          >
+            OWNER REPORTS ARE UNAVAILABLE IN THIS BUILD. Publish the production POS with verified staff authentication enabled (VITE_STAFF_AUTH=1).
+          </section>
+        ))}
+        {tab === "sales"        && <SalesTab />}
         {tab === "detailed-sales" && <DetailedSalesTab />}
         {tab === "agents"       && <AgentsReport />}
         {tab === "audit"        && <AuditPage embedded />}

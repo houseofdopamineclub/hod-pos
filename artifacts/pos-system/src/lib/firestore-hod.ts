@@ -2442,7 +2442,7 @@ export async function activateCoverOrder(
   // retry re-hit the same guard, silently failed, and the bartender got a
   // fresh popup on every tap until 30s had passed. The human YES is the check.
   roundMeta?: { scOn?: boolean; discountPct?: number; note?: string; force?: boolean }
-): Promise<{ newBalance: number; updatedRounds: HodTabRound[] }> {
+): Promise<{ newBalance: number; updatedRounds: HodTabRound[]; activatedRound?: HodTabRound }> {
   const ref = doc(db, COVERS_COL, coverId);
   const note = items.map((it) => `${it.qty}x ${it.n}`).join(", ");
   const now = new Date().toISOString();
@@ -2592,7 +2592,8 @@ export async function activateCoverOrder(
       // bar round (consolidated above), so the bar-home parked card must drop.
       barParked: false,
     });
-    return { newBalance: freshNewBal, updatedRounds: updRounds };
+    return { newBalance: freshNewBal, updatedRounds: updRounds,
+      activatedRound: updRounds.find(r => r.activatedAt === now) };
   }));
   return result;
 }

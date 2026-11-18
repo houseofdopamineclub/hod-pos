@@ -18,6 +18,8 @@ import {
   buildSettledPayMap, applySettledPayFallback, dropVoidedBills, type SettledPayInfo, type SettledPayLookup,
 } from "@/lib/gst-engine";
 import { closeOnBackdrop, centeredConfirm, centeredAlert } from "@/lib/centered-ui";
+import { loadAuditRounds } from "@/lib/audit-source-evidence";
+import { matchingBillRound, evidencedWalletTender, roundPunchLabel, type AuditRound } from "@/lib/audit-round-evidence";
 
 const GOLD = "#C9A84C";
 const RED = "#EF4444";
@@ -1126,7 +1128,7 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
           }
           return "";
         })();
-        if (walletAdded > 0 && !/wallet|prepaid/i.test(base)) {
+        if ((walletAdded > 0 || b.tenders?.some(t => /wallet|prepaid/i.test(t.method))) && !/wallet|prepaid/i.test(base)) {
           return base ? `Wallet (prepaid) + ${base}` : "Wallet (prepaid)";
         }
         return base || "UNSETTLED / PAYMENT NOT RECORDED";
@@ -1139,11 +1141,25 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       if (ncCrossRefCount > 0) {
         L.push(`Note: ${ncCrossRefCount} bill print(s) had no payment recorded but the SAME guest was settled as NC comp/ladies/owners that night — moved to Section 4 (NC Register), no GST due.`);
       }
+      const sourceRounds = new Map<string, AuditRound[]>();
+      const evidenceRef = (b: (typeof invoices)[number]) => b.reservationId ||
+        (/^(HODENT|HODTIC|WALKIN-)/.test(b.tableId) ? b.tableId : "");
+      const refs = [...new Set(invoices.map(evidenceRef).filter(Boolean))];
+      // Bounded one-shot reads. Never install collection listeners for export.
+      for (let i = 0; i < refs.length; i += 8) {
+        await Promise.all(refs.slice(i, i + 8).map(async ref => {
+          sourceRounds.set(ref, await loadAuditRounds(ref));
+        }));
+      }
       const punchDetails = (b: (typeof invoices)[number]) => {
         const ref = (b.reservationId || "").replace(/^hist:/, "");
         const matches = ref ? kots.filter(k => !k.isDuplicate && (k.reservationId || "").replace(/^hist:/, "") === ref && k.at <= b.at) : [];
-        const names = [...new Set(matches.map(k => k.punchedBy).filter(Boolean))];
-        const times = [...new Set(matches.map(k => k.punchedAt).filter((v): v is string => !!v))].sort();
+        const rounds = sourceRounds.get(evidenceRef(b)) || [];
+        const single = b.roundBill ? matchingBillRound(rounds, b.at, b.total) : null;
+        const eligible = b.roundBill ? (single ? [single] : []) :
+          rounds.filter(r => r.placedAt && Date.parse(r.placedAt) <= Date.parse(b.at));
+        const names = [...new Set([...matches.map(k => k.punchedBy), ...eligible.map(roundPunchLabel)].filter(Boolean))];
+        const times = [...new Set([...matches.map(k => k.punchedAt), ...eligible.map(r => r.placedAt)].filter((v): v is string => !!v))].sort();
         return [names.join("; ") || "Not recorded", times.map(t => dt(t).join(" ")).join("; ") || "Not recorded"];
       };
       L.push(row(["Date", "Time", "Invoice No", "Table", "Customer", "Cashier 2 (Settled by)", "Payment",
@@ -1159,6 +1175,10 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
       };
       for (const b of invoices) {
         const [date, time] = dt(b.at); const g = gstBreakup(b);
+        if (b.roundBill && /^(HODENT|HODTIC|WALKIN-)/.test(b.tableId)) {
+          const round = matchingBillRound(sourceRounds.get(evidenceRef(b)) || [], b.at, b.total);
+          b.tenders = evidencedWalletTender(round, b.total, b.tenders || []);
+        }
         const { modeAmts, walletAdded } = fillModeAmts(b);
         const itemsDesc = b.items.length > 0
           ? b.items.map((it) => `${it.n} x${it.qty}`).join("; ")
@@ -1654,6 +1674,19 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
  *  Reuses already-fetched data — no extra Firestore reads. */
 function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) => string; onClose: () => void }) {
   const isBill = ev.kind === "bill";
+  const [confirmedTenders, setConfirmedTenders] = useState<Array<{method: string; amount: number}> | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setConfirmedTenders(null);
+    if (ev.kind === "bill" && ev.row.roundBill && ev.row.tableId && /^(HODENT|HODTIC|WALKIN-)/.test(ev.row.tableId)) {
+      loadAuditRounds(ev.row.tableId).then(rounds => {
+        const round = matchingBillRound(rounds, ev.at, ev.row.total);
+        if (!cancelled) setConfirmedTenders(evidencedWalletTender(round, ev.row.total, ev.tenders || []));
+      }).catch(() => { /* Unresolved amount remains explicitly visible below. */ });
+    }
+    return () => { cancelled = true; };
+  }, [ev]);
+  const shownTenders = confirmedTenders || (ev.kind === "bill" ? ev.tenders || [] : []);
   const items: HodOrderItem[] = isBill ? ev.row.items : ev.kind === "kot" ? ev.items : [];
   // Bill line items reflect the CURRENT full running tab. If this row is a
   // reprint, or the tab was edited after this print, the items can sum to a
@@ -1720,11 +1753,11 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
               </div>
               {/* Payment breakdown — uses per-tender amounts when available (past-loaded
                   bills via getBillKotPrintsByRange), otherwise shows method labels */}
-              {(ev.tenders && ev.tenders.length > 0) ? (
+              {(shownTenders.length > 0) ? (
                 <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid #e5e7eb" }}>
                   <div style={{ fontSize: 11, color: "#555", fontWeight: 700, marginBottom: 6 }}>PAID VIA</div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                    {ev.tenders.map((t, i) => (
+                    {shownTenders.map((t, i) => (
                       <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                         <span style={{ fontSize: 13, fontWeight: 800, background: "#F2C744", border: "1px solid #000", padding: "3px 10px" }}>
                           {prettyPayMode(t.method) || t.method}
@@ -1733,6 +1766,11 @@ function DetailModal({ ev, fmt, onClose }: { ev: AuditEvent; fmt: (iso: string) 
                       </div>
                     ))}
                   </div>
+                  {Math.abs(ev.row.total - shownTenders.reduce((n, t) => n + t.amount, 0)) > 0.01 && (
+                    <div role="alert" style={{ color: "#b91c1c", marginTop: 8, fontWeight: 800 }}>
+                      Payment breakdown incomplete: ₹{(ev.row.total - shownTenders.reduce((n, t) => n + t.amount, 0)).toLocaleString("en-IN")} unresolved. This does not establish an unpaid balance.
+                    </div>
+                  )}
                 </div>
               ) : ev.row.paymentMethod ? (
                 <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid #e5e7eb", display: "flex", alignItems: "center", gap: 8 }}>

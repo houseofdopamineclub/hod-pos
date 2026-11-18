@@ -952,7 +952,15 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       {/* 🆕 2026-06-30 (Khushi) — REPORT SUB-TABS. Venue Sales (existing) + the
           three per-mode reports (Door / Bar / Captain) consolidated here. Only the
           active sub-tab mounts, so its Firestore subscriptions run on demand. */}
-      {!ownerView && <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
+      {!ownerView && <div className="boss-mobile-only" style={{ marginBottom: 14 }}>
+        <select aria-label="Sales report" data-testid="select-sales-subtab" className="boss-select" value={subTab}
+          onChange={(e) => setSubTab(e.target.value as typeof subTab)}>
+          {([["venue", "Venue Sales"], ["nc", "NC"], ["door", "Door Reports"], ["bar", "Bar Reports"], ["captain", "Captain Reports"], ["sales", "Sales Report"]] as const).map(([k, lbl]) => (
+            <option key={k} value={k}>{lbl}</option>
+          ))}
+        </select>
+      </div>}
+      {!ownerView && <div className="boss-desktop-only" style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
         {([["venue", "💰 VENUE SALES"], ["nc", "🎟️ NC"], ["door", "🚪 DOOR REPORTS"], ["bar", "🍸 BAR REPORTS"], ["captain", "🪩 CAPTAIN REPORTS"], ["sales", "📊 SALES REPORT"]] as const).map(([k, lbl]) => (
           <button key={k} onClick={() => setSubTab(k)}
             style={{

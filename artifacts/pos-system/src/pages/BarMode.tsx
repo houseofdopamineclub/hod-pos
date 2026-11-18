@@ -1469,6 +1469,9 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
         floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: servingFloor }) || "Unknown",
         customerName: cv.name || "", staff: staffName,
         bookingRef: cv.ref || "", reservationId: cover.id,
+        punchedBy: result.activatedRound?.placedBy ||
+          (/^customer_self_order(?:_bar)?$/.test(result.activatedRound?.source || "") ? "Customer self-order" : staffName),
+        punchedAt: result.activatedRound?.placedAt,
         customerPhone: (cv as any).phone || (cv as any).customerPhone || "",
         roundNum: (cv.transactions || []).filter((t) => t.type === "activate").length + 1,
         items: allItems, roundTotal: total,
@@ -1509,6 +1512,16 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
           const _pmMode = tendersOverride && tendersOverride.length === 1
             ? tendersOverride[0].method
             : tendersOverride && tendersOverride.length > 1 ? "split" : undefined;
+          const activatedRound = result.activatedRound;
+          const directAmount = Math.min(finalB, Math.max(0, Number(activatedRound?.directPaid) || 0));
+          const directTenders = tendersOverride?.length ? tendersOverride
+            : (isWalkinCover ? pendingWalkInTendersRef.current || [] : []);
+          // The committed activation records the direct share. The remainder
+          // was debited from the wallet, not newly collected cash.
+          const roundTenders = [
+            ...(finalB > directAmount ? [{ method: "wallet", amount: finalB - directAmount }] : []),
+            ...directTenders,
+          ];
           const recordArgsB = {
             by: staffName, total: finalB, itemCount: allItems.length,
             billNumberBase: billBaseB,
@@ -1516,8 +1529,8 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
             roundBill: true,
             subtotal: paperAmts.subtotal, discount: paperAmts.discount,
             serviceCharge: paperAmts.serviceCharge, tax: paperAmts.cgst + paperAmts.sgst,
-            paymentMode: _pmMode,
-            tenders: tendersOverride && tendersOverride.length > 0 ? tendersOverride : undefined,
+            paymentMode: roundTenders.length > 1 ? "split" : roundTenders[0]?.method || _pmMode,
+            tenders: roundTenders,
           };
           // 🆕 2026-07-16 — EVERY round bill allocates a FRESH sequential serial
           // (never reuses cv.invoiceNumber — that's only round 1's number).
@@ -1578,11 +1591,10 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
           // Fail-open: no tender → the chit simply omits the line.
           // 🆕 2026-07-07 — also print the tender line for COVER bills that had a
           // direct overage collect (tendersOverride is passed by that path too).
-          const walkInTenders = (tendersOverride && tendersOverride.length)
-            ? tendersOverride
-            : (isWalkinCover ? (pendingWalkInTendersRef.current || undefined) : undefined);
+          const walkInTenders = roundTenders;
           const okB = await printBill({
             tableId: cv.tableId || cv.ref || "WALLET",
+            reservationId: cover.id,
             floorLabel: physicalFloorLabel({ floorLabel: cv.floorLabel, tableId: cv.tableId, tabletFloor: floorB }) || "Unknown",
             customerName: cv.name,
             staff: staffName,
