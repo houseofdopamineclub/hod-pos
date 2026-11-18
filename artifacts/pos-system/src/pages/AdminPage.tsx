@@ -459,7 +459,6 @@ export default function AdminPage() {
   const { currentStaff, allStaff, hasRole, logout } = useStaff();
   const [, navigate] = useLocation();
   const [tab, setTab] = useState<"monitor" | "owner-reports" | "reports" | "kitchen-report" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("sales");
-  const [moreOpen, setMoreOpen] = useState(false);
   const [doorPricing, setDoorPricing] = useState<DoorPricingSettings>({ priceOverrideEnabled: false });
   const [doorPricingSaving, setDoorPricingSaving] = useState(false);
   const [tablePricing, setTablePricing] = useState<TablePricingSettings>({
@@ -886,8 +885,8 @@ export default function AdminPage() {
             </div>
           </div>
 
-          {/* Mobile compact sticky top row: Modes / Boss / More */}
-          <div className="boss-mobile-only" style={{ position: "sticky", top: 0, zIndex: 40, background: "#F4F4F0", borderBottom: "2px solid #000" }}>
+          {/* Mobile navigation stays visible initially, then scrolls with content. */}
+          <div className="boss-mobile-only" style={{ background: "#F4F4F0", borderBottom: "2px solid #000" }}>
             <div className="flex items-center justify-between gap-2 px-3 py-2">
               <button data-testid="button-modes-mobile" onClick={goModes} className="px-3 py-1.5 text-xs font-black uppercase"
                 style={{ background: "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>← Modes</button>
@@ -895,24 +894,18 @@ export default function AdminPage() {
                 <div className="text-sm font-black uppercase tracking-tight">Boss</div>
                 <div className="text-[11px] font-bold truncate" style={{ color: "#555" }} data-testid="text-current-section">{cur}</div>
               </div>
-              <button data-testid="button-more" aria-expanded={moreOpen} aria-controls="boss-more-menu" onClick={() => setMoreOpen((o) => !o)} className="px-3 py-1.5 text-xs font-black uppercase"
-                style={{ background: moreOpen ? "#FF90E8" : "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>
-                {moreOpen ? "Close" : "More"}
-              </button>
+              <button data-testid="button-logout-mobile" onClick={logout} className="text-xs px-3 py-1.5 font-black uppercase"
+                style={{ background: "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>Logout</button>
             </div>
-            {moreOpen && (
-              <div id="boss-more-menu" className="px-3 pb-3" style={{ maxHeight: "70dvh", overflowY: "auto" }}>
-                <select aria-label="Boss section" data-testid="select-section" className="boss-select" value={tab}
-                  onChange={(e) => { setTab(e.target.value as typeof tab); setMoreOpen(false); }}>
-                  {all.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-                </select>
-                <div className="flex items-center justify-between mt-3">
-                  <span className="text-xs font-semibold" style={{ color: "#555" }}>{currentStaff?.name}</span>
-                  <button data-testid="button-logout-mobile" onClick={logout} className="text-xs px-3 py-1.5 font-black uppercase"
-                    style={{ background: "#fff", color: "#000", border: "2px solid #000", boxShadow: SHADOW_SM }}>Logout</button>
-                </div>
-              </div>
-            )}
+            <nav className="boss-mobile-grid" aria-label="Boss sections">
+              {all.map(t => (
+                <button key={t.id} type="button" data-testid={`mobile-tab-${t.id}`}
+                  className="boss-mobile-tab" aria-current={tab === t.id ? "page" : undefined}
+                  onClick={() => setTab(t.id)}>
+                  {t.label}
+                </button>
+              ))}
+            </nav>
           </div>
         </>);
       })()}

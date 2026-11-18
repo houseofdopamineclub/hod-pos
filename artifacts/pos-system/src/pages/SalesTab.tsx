@@ -8,6 +8,7 @@
 //  + BarMode to the rupee). Gumroad theme, fail-open.
 // ─────────────────────────────────────────────────────────────────────────
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { createPortal } from "react-dom";
 import {
   PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend,
@@ -953,12 +954,16 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
           three per-mode reports (Door / Bar / Captain) consolidated here. Only the
           active sub-tab mounts, so its Firestore subscriptions run on demand. */}
       {!ownerView && <div className="boss-mobile-only" style={{ marginBottom: 14 }}>
-        <select aria-label="Sales report" data-testid="select-sales-subtab" className="boss-select" value={subTab}
-          onChange={(e) => setSubTab(e.target.value as typeof subTab)}>
-          {([["venue", "Venue Sales"], ["nc", "NC"], ["door", "Door Reports"], ["bar", "Bar Reports"], ["captain", "Captain Reports"], ["sales", "Sales Report"]] as const).map(([k, lbl]) => (
-            <option key={k} value={k}>{lbl}</option>
-          ))}
-        </select>
+        <Select value={subTab} onValueChange={value => setSubTab(value as typeof subTab)}>
+          <SelectTrigger aria-label="Sales report" data-testid="select-sales-subtab" className="boss-sales-trigger">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper" sideOffset={5} className="boss-sales-options">
+            {([["venue", "Venue Sales"], ["nc", "NC"], ["door", "Door Reports"], ["bar", "Bar Reports"], ["captain", "Captain Reports"], ["sales", "Sales Report"]] as const).map(([k, lbl]) => (
+              <SelectItem key={k} value={k} className="boss-sales-option">{lbl}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>}
       {!ownerView && <div className="boss-desktop-only" style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 18 }}>
         {([["venue", "💰 VENUE SALES"], ["nc", "🎟️ NC"], ["door", "🚪 DOOR REPORTS"], ["bar", "🍸 BAR REPORTS"], ["captain", "🪩 CAPTAIN REPORTS"], ["sales", "📊 SALES REPORT"]] as const).map(([k, lbl]) => (
