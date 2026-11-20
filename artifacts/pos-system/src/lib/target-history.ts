@@ -1,9 +1,9 @@
 import { aggregateVenueSales, buildSalesTickets, fetchVenueRange } from "./venue-sales";
-import { fetchGstRange, summarizeGstPerNight } from "./gst-engine";
+import { fetchGstRange, summarizeGstPerNight, GST_NIGHT_SCHEMA } from "./gst-engine";
 import { foodNames, isFood, classifyDepartment } from "./owner-sales-backfill";
 import { targetRequest } from "./target-report-client";
 import { getOperationalNightStr } from "./utils-pos";
-import { collection, getDocsFromServer, query, where } from "firebase/firestore";
+import { collection, getDocsFromServer, query, where, orderBy, limit } from "firebase/firestore";
 import { db } from "./firebase";
 import { countTargetArrivals } from "./target-arrivals";
 
@@ -14,10 +14,12 @@ const paise = (n: number) => {
   return result;
 };
 let active: Promise<void> | null = null;
-async function capture(night: string) {
+export async function calculateTargetNight(night: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(night) || night > getOperationalNightStr()) throw new Error("Invalid operational night");
   const startedAt = Date.now();
   const raw = await fetchVenueRange(night, night, true);
+  const firstCover = await getDocsFromServer(query(collection(db, "covers"), orderBy("date", "asc"), limit(1)));
+  const coverHistoryStarts = firstCover.docs[0]?.data()?.date;
   const guestlist = await getDocsFromServer(query(collection(db, "guestlist"), where("date", "==", night)));
   const gst = await fetchGstRange(night, night, raw.nc);
   const venue = aggregateVenueSales(raw, foodNames).total;
@@ -48,7 +50,19 @@ async function capture(night: string) {
     nab: departments ? paise(departments.NAB.net) : null,
     smoke: departments ? paise(departments.SMOKE.net) : null,
   };
-  await targetRequest("publishNight", { night, startedAt, sourceVersion: 1, values });
+  return { night, startedAt, sourceVersion: 1, values, diagnostics: {
+    invoices: gst.invoices.length, covers: raw.covers.length, bookings: raw.bookings.length,
+    gstSchemaVersion: GST_NIGHT_SCHEMA,
+    auditGrandTotal: paise(gst.sum.total), auditNet: paise(gst.sum.subtotal-gst.sum.discount),
+    tables: raw.reservations.length + raw.history.length,
+    fundedTableWallets: [...raw.reservations, ...raw.history]
+      .filter(r => Number((r as unknown as { coverActivated?: number }).coverActivated || 0) > 0).length,
+    coverHistoryStarts: typeof coverHistoryStarts === "string" ? coverHistoryStarts : null,
+    coverHistoryAvailable: typeof coverHistoryStarts === "string" && night >= coverHistoryStarts,
+  } };
+}
+async function capture(night: string) {
+  await targetRequest("publishNight", await calculateTargetNight(night));
 }
 export function refreshTargetNight(night: string): Promise<void> {
   if (active) return Promise.reject(new Error("A source refresh is already running"));

@@ -10,7 +10,8 @@ export type TargetDashboard = {
   status: string; warnings: string[];
   settings: { historyStart: string; metric: "owner_total" | "net"; confirmed: boolean; enabled: boolean; revision: number };
   template: { name: string; body: string; approved: boolean };
-  plan: null | { month: string; benchmarkMonth: string; total: number; lockedAt: string };
+  plan: null | { month: string; benchmarkMonth: string; total: number; lockedAt: string; recoveredHistory?: boolean; pendingMonths?: string[] };
+  historyDetails?: null | { netSource: string; netSourceAt?: string; historicalFieldsUnavailable: string[] };
   metrics: TargetMetric[];
   month: { target: number | null; actual: number | null; targetToDate: number | null; remaining: number | null; missing: string[] };
   missingHistory: string[];

@@ -15,6 +15,7 @@ import {
 } from "recharts";
 import { getOperationalNightStr, zeroTenderMix, addCoverTender, tenderMixTotal, TENDER_BUCKETS, TENDER_LABELS } from "@/lib/utils-pos";
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
+import { targetRequest } from "@/lib/target-report-client";
 import {
   getVenueSalesCached, peekVenueSalesLocal, fetchVenueRange, buildSalesTickets,
   buildRunningTickets, buildAccountSummary,
@@ -164,6 +165,8 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
   // changing the inputs WITHOUT tapping LOAD never triggers an off-range fetch.
   const [loadedBounds, setLoadedBounds] = useState<{ s: string; e: string } | null>(null);
   const [cacheNote, setCacheNote] = useState("");
+  const [walletHistory, setWalletHistory] = useState<"none" | "pending" | "complete" | "incomplete">("none");
+  const venueLoadSequence = useRef(0);
   const [ticketBusy, setTicketBusy] = useState(false);
   const [itemBusy, setItemBusy] = useState(false);
   const [itemCat, setItemCat] = useState<ItemCat>("all");
@@ -204,6 +207,11 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
     let s = start, e = end;
     if (s > e) { const t = s; s = e; e = t; setStart(s); setEnd(e); }
     const sameRange = loadedBounds?.s === s && loadedBounds?.e === e;
+    const requestSequence = ++venueLoadSequence.current;
+    // Only the damaged archival period is overlaid. Current-month reads,
+    // invoices, GST caches and all payment/billing paths stay unchanged.
+    const recoverWallets = s >= "2026-09-01" && e <= "2026-10-31";
+    setWalletHistory(recoverWallets ? "pending" : "none");
     let paintedNewRange = false;
     setLoading(true); setErr("");
     // A refresh of the SAME range keeps the verified tiles on screen while the
@@ -219,7 +227,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       // ⚡ 2026-08-08 (owner: "instant") — if every night in the range is a
       // past night already saved on THIS tablet, paint those numbers NOW
       // (zero network), then let the real load below verify + replace them.
-      const peek = peekVenueSalesLocal(s, e, today);
+      const peek = recoverWallets ? null : peekVenueSalesLocal(s, e, today);
       if (peek) {
         paintedNewRange = true;
         setResult(peek);
@@ -228,6 +236,29 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         setCacheNote("Saved on this device — double-checking…");
       }
       const res = await getVenueSalesCached(s, e, today, foodNames);
+      if (requestSequence !== venueLoadSequence.current) return;
+      if (recoverWallets) {
+        try {
+          const history = await targetRequest<{ nights: Record<string, {unredeemed:number;redeemed:number;loaded:number}>; missing: string[] }>(
+            "historicalWalletSummary", { from: s, to: e });
+          if (requestSequence !== venueLoadSequence.current) return;
+          if (history.missing.length) setWalletHistory("incomplete");
+          else {
+            // Replace, never add to an existing cached balance. Display/export
+            // copy only: no write to daily_summaries or the local financial cache.
+            res.total = { ...res.total,
+              notRedeemed: Object.values(history.nights).reduce((a,b)=>a+b.unredeemed,0)/100,
+              redeemed: Object.values(history.nights).reduce((a,b)=>a+b.redeemed,0)/100 };
+            res.perNight = res.perNight.map(n => ({ ...n,
+              notRedeemed: history.nights[n.night].unredeemed/100,
+              redeemed: history.nights[n.night].redeemed/100 }));
+            setWalletHistory("complete");
+          }
+        } catch {
+          if (requestSequence !== venueLoadSequence.current) return;
+          setWalletHistory("incomplete");
+        }
+      }
       setResult(res);
       setLoadedRange(s === e ? s : `${s} → ${e}`);
       setLoadedBounds({ s, e });
@@ -240,6 +271,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       if (liveN) bits.push(`${liveN} live`);
       setCacheNote(bits.length ? `Nights: ${bits.join(" · ")}. Past nights load almost free next time.` : "");
     } catch {
+      if (requestSequence !== venueLoadSequence.current) return;
       setErr("Could not load sales. Please try again.");
       // Never blank a previously rendered same-range dashboard because a
       // background verification failed. For a new range, retain only a valid
@@ -249,7 +281,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         setCacheNote("");
       }
     } finally {
-      setLoading(false);
+      if (requestSequence === venueLoadSequence.current) setLoading(false);
     }
   };
 
@@ -311,7 +343,12 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       ["  NC Comp (Rs1000 lines)", t.ncComp], ["  NC Waived", t.ncWaived], ["  NC Discount", t.ncDiscount],
       ["NC Due (chargeable)", t.ncDue],
     ];
-    for (const [k, v] of rows) L.push([k, Math.round(v)].map(esc).join(","));
+    for (const [k, v] of rows) {
+      const unknown = walletHistory !== "none" && (
+        /Cover Charges|Recharges|Guests/.test(k) ||
+        (walletHistory !== "complete" && /Redeemed|redeemed/.test(k)));
+      L.push([k, unknown ? "Unavailable — historical detail missing" : Math.round(v)].map(esc).join(","));
+    }
     L.push("");
     L.push("PAYMENT METHODS (real tender collected - cash/card/UPI into the drawer)");
     L.push("Method,Amount Rs");
@@ -337,9 +374,11 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
     for (const n of result.perNight) {
       const en = eff?.perNight[n.night];
       L.push([n.night,
-        en ? Math.round(en.net) : "", en ? Math.round(en.gross) : "", en ? en.orders : "", n.guests,
+        en ? Math.round(en.net) : "", en ? Math.round(en.gross) : "", en ? en.orders : "", walletHistory === "none" ? n.guests : "",
         en ? Math.round(en.sc) : "", en ? Math.round(en.tax) : "", en ? Math.round(en.discount) : "",
-        Math.round(n.recharges), Math.round(n.redeemed), Math.round(n.notRedeemed),
+        walletHistory === "none" ? Math.round(n.recharges) : "",
+        walletHistory === "none" || walletHistory === "complete" ? Math.round(n.redeemed) : "",
+        walletHistory === "none" || walletHistory === "complete" ? Math.round(n.notRedeemed) : "",
         en ? (en.fallback ? "Settle Records" : "GST Invoices") : ""].map(esc).join(","));
     }
     const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -1054,11 +1093,11 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
             <Tile label="Gross Sales" value={eff ? inr(Math.round(eff.total.gross)) : "…"}
               sub={eff ? (eff.fallbackNights > 0 ? "incl. SC + GST · incl. settle-record nights" : "incl. SC + GST · matches GST report GRAND TOTAL") : "computing from the GST-report engine…"} />
             <Tile label="Total Orders" value={eff ? String(eff.total.orders) : "…"} sub="GST invoices (final bill prints)" />
-            <Tile label="Total Guests" value={String(t.guests)} />
-            <Tile label="Cover Charges at Door" value={inr(t.coverChargesAtDoor)} />
-            <Tile label="Recharges Made" value={inr(t.recharges)} />
-            <Tile label="Redeemed" value={inr(t.redeemed)}
-              sub={recon
+            <Tile label="Total Guests" value={walletHistory === "none" ? String(t.guests) : "Unavailable"} />
+            <Tile label="Cover Charges at Door" value={walletHistory === "none" ? inr(t.coverChargesAtDoor) : "Unavailable"} sub={walletHistory !== "none" ? "Old archive did not retain the door/recharge split" : undefined} />
+            <Tile label="Recharges Made" value={walletHistory === "none" ? inr(t.recharges) : "Unavailable"} />
+            <Tile label="Redeemed" value={walletHistory === "pending" || walletHistory === "incomplete" ? "Unavailable" : inr(t.redeemed)}
+              sub={walletHistory === "pending" || walletHistory === "incomplete" ? "Historical wallet recovery is incomplete" : recon
                 ? `physical wallet truth · GST Prepaid ${inr(Math.round(recon.sum.byMode.Prepaid || 0))} · ${Math.round(t.redeemed - (recon.sum.byMode.Prepaid || 0)) === 0 ? "MATCHED" : `DIFFERENCE ${inr(Math.round(t.redeemed - (recon.sum.byMode.Prepaid || 0)))}`}`
                 : "physical wallet money actually spent · checking GST…"} />
             {/* 🆕 2026-06-29 (Khushi) — Not Redeemed card now carries a 2nd
@@ -1070,7 +1109,8 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
                 ZERO new reads beyond the one bookings range fetch. */}
             <div style={{ background: C.card, border: `2px solid ${C.ink}`, borderRadius: 14, padding: 16, boxShadow: SHADOW_SM, minWidth: 0 }}>
               <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey }}>Not Redeemed</div>
-              <div style={{ fontSize: 26, fontWeight: 900, fontFamily: NUM_FONT, color: "#B45309", marginTop: 6, lineHeight: 1.1, wordBreak: "break-word" }}>{inr(t.notRedeemed)}</div>
+              <div style={{ fontSize: 26, fontWeight: 900, fontFamily: NUM_FONT, color: "#B45309", marginTop: 6, lineHeight: 1.1, wordBreak: "break-word" }}>{walletHistory === "pending" || walletHistory === "incomplete" ? "Unavailable" : inr(t.notRedeemed)}</div>
+              {walletHistory !== "none" && <div style={{fontSize:11,marginTop:6}}>{walletHistory === "complete" ? "Recovered archived balances; net/GST unchanged." : "Historical wallet recovery is incomplete; not a zero balance."}</div>}
               <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: 3 }}>loaded but unspent — balance left in wallets</div>
               <div style={{ borderTop: `1px dashed ${C.grey}`, marginTop: 12, paddingTop: 10 }}>
                 <div style={{ fontSize: 11, fontWeight: 900, letterSpacing: 0.6, textTransform: "uppercase", color: C.grey }}>Paid Entry</div>
@@ -1095,12 +1135,12 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
                 const rows: Array<[string, string]> = [
                   ["Net Sales", netS !== null ? inr(netS) : "…"],
                   ["Paid Entry (profit)", inr(t.entryCollected)],
-                  ["Not Redeemed", inr(t.notRedeemed)],
+                  ["Not Redeemed", walletHistory === "pending" || walletHistory === "incomplete" ? "Unavailable" : inr(t.notRedeemed)],
                 ];
                 return (
                   <>
                     <div style={{ fontSize: 26, fontWeight: 900, fontFamily: NUM_FONT, color: C.accent, marginTop: 6, lineHeight: 1.1, wordBreak: "break-word" }}>
-                      {netS !== null ? inr(netS + Math.round(t.entryCollected) + Math.round(t.notRedeemed)) : "…"}
+                      {walletHistory === "pending" || walletHistory === "incomplete" ? "Unavailable" : netS !== null ? inr(netS + Math.round(t.entryCollected) + Math.round(t.notRedeemed)) : "…"}
                     </div>
                     <div style={{ borderTop: `1px dashed ${C.grey}`, marginTop: 10, paddingTop: 8 }}>
                       {rows.map(([label, val], i) => (
@@ -1267,12 +1307,12 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT, fontWeight: 800 }}>{cell(en ? Math.round(en.net) : null)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(en ? Math.round(en.gross) : null)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{en ? en.orders : "…"}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{n.guests}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{walletHistory === "none" ? n.guests : "—"}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(en ? Math.round(en.sc) : null)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(en ? Math.round(en.tax) : null)}</td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{cell(en ? Math.round(en.discount) : null)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.recharges)}</td>
-                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{inr(n.notRedeemed)}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{walletHistory === "none" ? inr(n.recharges) : "—"}</td>
+                      <td style={{ padding: "8px 10px", textAlign: "right", fontFamily: NUM_FONT }}>{walletHistory === "pending" || walletHistory === "incomplete" ? "—" : inr(n.notRedeemed)}</td>
                     </tr>
                   );})}
                 </tbody>
