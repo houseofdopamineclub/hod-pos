@@ -83,7 +83,7 @@ export default function TargetReport() {
       const uid = auth.currentUser?.uid ?? null;
       const fresh = () => n === nightRef.current && (auth.currentUser?.uid ?? null) === uid;
       try {
-        if (withRefresh && uid && n === getOperationalNightStr()) await refreshTargetNight(n);
+        if (withRefresh && uid) await refreshTargetNight(n);
         const d = await targetRequest("dashboard", { night: n });
         if (!fresh()) return;
         setData(d); setError("");
@@ -92,7 +92,11 @@ export default function TargetReport() {
           setHistStart(d.settings.historyStart || ""); setMetric(d.settings.metric || "owner_total");
         }
       } catch (e: any) { if (fresh()) { setData(null); setError(e?.message || "Target report unavailable"); } }
-      finally { inflight.current = false; if (fresh()) setLoading(false); }
+      finally {
+        inflight.current = false;
+        if (fresh()) setLoading(false);
+        else void load(true); // A date/account change during the read must load its own data.
+      }
     });
   }, [serial]);
 
@@ -109,7 +113,7 @@ export default function TargetReport() {
       if (document.visibilityState !== "visible" || busyRef.current) return;
       const cur = getOperationalNightStr();
       if (followCurrent.current && nightRef.current !== cur) { setNight(cur); return; }
-      load(true);
+      load(nightRef.current === cur);
     }, 60_000);
     return () => clearInterval(t);
   }, [load]);
@@ -136,7 +140,7 @@ export default function TargetReport() {
           <div className="tr-row">
             <input type="date" aria-label="Operational night" data-testid="input-night" className="tr-btn" value={night} onChange={(e) => pickNight(e.target.value)} />
             <button className="tr-btn pink" data-testid="button-refresh-live" disabled={!!busy}
-              onClick={() => run("refresh", () => refreshTargetNight(night), "Live figures refreshed")}>{busy === "refresh" ? "Refreshing" : "Refresh live"}</button>
+              onClick={() => run("refresh", () => refreshTargetNight(night), "Selected night's figures refreshed")}>{busy === "refresh" ? "Refreshing" : "Refresh figures"}</button>
           </div>
         </div>
         {data && <div className="tr-row" style={{ marginTop: 8 }}>
