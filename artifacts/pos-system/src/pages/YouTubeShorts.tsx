@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import {
-  saveYoutubeSettings, youtubeConnectUrl, youtubeDisconnect, youtubeRetry, youtubeStatus, youtubeUploadNext,
+  metadataPreview, saveUploadMetadata, saveYoutubeSettings, youtubeConnectUrl, youtubeDisconnect, youtubeRetry, youtubeStatus, youtubeUploadNext,
   type Reel, type YoutubeSettings, type YoutubeStatus,
 } from "@/lib/youtube-shorts";
 import { C, box, button, chip, fieldLabel, input, sectionTitle, shadow } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
 import YouTubeDeviceUpload from "./YouTubeDeviceUpload";
+import YouTubeSeoReview from "./YouTubeSeoReview";
 
 // Boss-only YouTube Shorts bot, in the same Gumroad layout as the Meta Ads and
 // Listings tabs. Reels come from ONE Drive folder. Every day at 6 PM the server
@@ -37,6 +38,8 @@ export default function YouTubeShorts() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [edit, setEdit] = useState<{ fileId: string; title: string; context: string } | null>(null);
+  const [preview, setPreview] = useState<Record<string, { title: string; description: string; missingContext?: boolean }>>({});
   const [view, setView] = useState<"all" | "todo" | "done">("todo");
 
   async function load(refresh = false) {
@@ -80,8 +83,12 @@ export default function YouTubeShorts() {
     if (!next) return;
     const ok = await metaConfirm({
       title: "Upload this reel to YouTube now?",
-      lines: [`“${next.name}”${next.date ? ` — for ${fmt(next.date)}` : ""}`, "Takes about a minute. Keep this page open."],
-      okLabel: "⬆ Upload now", tone: "publish",
+      lines: [
+        `Public title: “${preview[next.fileId]?.title || next.proposedTitle || next.title || next.name}”`,
+        `File: ${next.name}${next.date ? ` — for ${fmt(next.date)}` : ""}`,
+        ...(next.missingContext ? ["The bot has few details for this reel. Add them with Edit text first if you can."] : []),
+        "Takes about a minute. Keep this page open."],
+      okLabel: "Upload now", tone: "publish",
     });
     if (!ok) return;
     setBusy("upload"); setError(""); setNotice("");
@@ -90,6 +97,27 @@ export default function YouTubeShorts() {
       setNotice(r.uploaded ? `Uploaded: ${r.uploaded.title}` : "Nothing to upload right now.");
       await load();
     } catch (e: any) { setError(e.message); await load(); } finally { setBusy(""); }
+  }
+
+  async function saveMeta() {
+    if (!edit) return;
+    if (edit.title.trim().length > 100) { setError("Title can be at most 100 characters."); return; }
+    setBusy("meta"); setError(""); setNotice("");
+    try {
+      const r = await saveUploadMetadata(edit.fileId, edit.title.trim(), edit.context.trim());
+      setPreview(p => ({ ...p, [edit.fileId]: { title: r.text.title, description: r.text.description, missingContext: r.missingContext } }));
+      setNotice("Saved. This text will be used when the reel goes up.");
+      setEdit(null);
+      await load();
+    } catch (e: any) { setError(e.message); } finally { setBusy(""); }
+  }
+
+  async function previewReel(r: Reel) {
+    setBusy("prev:" + r.fileId); setError("");
+    try {
+      const p = await metadataPreview({ name: r.name, fileId: r.fileId });
+      setPreview(x => ({ ...x, [r.fileId]: { title: p.text.title, description: p.text.description, missingContext: p.missingContext } }));
+    } catch (e: any) { setError(e.message); } finally { setBusy(""); }
   }
 
   async function retry(r: Reel) {
@@ -144,6 +172,8 @@ export default function YouTubeShorts() {
       </div>
 
       <YouTubeDeviceUpload connected={!!conn && !conn.broken} onUploaded={() => load()} />
+
+      <YouTubeSeoReview connected={!!conn && !conn.broken} />
 
       <div style={card}>
         <h2 style={sectionTitle}>Drive reels folder (1 a day, automatic)</h2>
@@ -203,19 +233,44 @@ export default function YouTubeShorts() {
             const s = r.fileId === st.next ? STATUS.due : STATUS[r.status];
             return (
               <div key={r.fileId} style={{ ...box(r.fileId === st.next ? C.cream : "#fff", r.fileId === st.next ? 5 : 3), display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-                <span style={{ fontSize: 26 }}>🎬</span>
                 <div style={{ flex: 1, minWidth: 200 }}>
-                  <div style={{ fontWeight: 900, fontSize: 15, wordBreak: "break-word" }}>{r.title || r.name}</div>
+                  <div style={{ fontWeight: 900, fontSize: 15, wordBreak: "break-word" }}>{r.title || preview[r.fileId]?.title || r.proposedTitle || r.name}</div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
                     <span style={chip(s.bg)}>{s.label}</span>
                     {r.date && <span style={chip(C.yellow)}>EVENT {fmt(r.date).toUpperCase()}</span>}
                     {r.status === "scheduled" && r.dueDate && <span style={{ fontSize: 12, fontWeight: 800 }}>goes up {fmt(r.dueDate)}, 6 PM</span>}
                     {r.status === "uploaded" && r.privacy === "private" && <span style={chip("#fff")}>PRIVATE</span>}
-                    {r.title && <span style={{ fontSize: 12, color: "#555", fontWeight: 700 }}>{r.name}</span>}
+                    {r.missingContext && r.status !== "uploaded" && <span style={chip(C.cream)}>NEEDS DETAILS</span>}
+                    <span style={{ fontSize: 12, color: "#555", fontWeight: 700 }}>file: {r.name}</span>
                   </div>
                   {r.error && r.status !== "uploaded" && <div style={{ fontSize: 12, color: C.red, fontWeight: 800, marginTop: 4 }}>Last try: {r.error}{r.fails ? ` (${r.fails}×)` : ""}</div>}
+                  {edit?.fileId === r.fileId && (
+                    <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
+                      <label><span style={fieldLabel}>Public title (exact, max 100; empty = bot writes one)</span>
+                        <input value={edit.title} maxLength={100} style={{ ...input, width: "100%" }} disabled={running}
+                          onChange={e => setEdit({ ...edit, title: e.target.value })} data-testid={`input-reel-title-${r.fileId}`} /></label>
+                      <label><span style={fieldLabel}>What is this reel? (night, artist, offer; you confirm it, nothing is matched by date)</span>
+                        <textarea value={edit.context} rows={2} style={{ ...input, width: "100%", fontSize: 14 }} disabled={running}
+                          onChange={e => setEdit({ ...edit, context: e.target.value })} data-testid={`input-reel-context-${r.fileId}`} /></label>
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <button style={button(C.yellow, "sm")} onClick={saveMeta} disabled={running} data-testid={`button-reel-save-${r.fileId}`}>{busy === "meta" ? "Saving…" : "Save and refresh text"}</button>
+                        <button style={button("#fff", "sm")} onClick={() => setEdit(null)} disabled={running}>Cancel</button>
+                      </div>
+                    </div>
+                  )}
+                  {preview[r.fileId]?.description && edit?.fileId !== r.fileId && r.status !== "uploaded" && (
+                    <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: "pre-wrap", marginTop: 6, maxHeight: 80, overflow: "auto" }}>{preview[r.fileId].description}</div>
+                  )}
                   {r.status === "stuck" && <div style={{ fontSize: 12, fontWeight: 800, marginTop: 4 }}>The upload was cut off. Check YouTube Studio first — if it's not there, press Retry.</div>}
                 </div>
+                {r.status !== "uploaded" && r.status !== "uploading" && edit?.fileId !== r.fileId && (
+                  <button style={button("#fff", "sm")} disabled={running} data-testid={`button-reel-edit-${r.fileId}`}
+                    onClick={() => { setPreview(x => { const n = { ...x }; delete n[r.fileId]; return n; }); setEdit({ fileId: r.fileId, title: r.ownerTitle ?? r.title ?? "", context: r.context ?? "" }); }}>Edit text</button>
+                )}
+                {r.status !== "uploaded" && r.status !== "uploading" && edit?.fileId !== r.fileId && (
+                  <button style={button("#fff", "sm")} disabled={running} onClick={() => previewReel(r)} data-testid={`button-reel-preview-${r.fileId}`}>
+                    {busy === "prev:" + r.fileId ? "Checking…" : "Preview text"}</button>
+                )}
                 {r.url && <a href={r.url} target="_blank" rel="noreferrer" style={{ ...button("#fff", "sm"), boxShadow: shadow(2) }}>Watch ↗</a>}
                 {(r.status === "failed" || r.status === "stuck") && <button style={button("#fff", "sm")} onClick={() => retry(r)} disabled={running}>Retry</button>}
               </div>
@@ -231,7 +286,6 @@ export default function YouTubeShorts() {
             const scheduled = v.publishAt && Date.parse(v.publishAt) > Date.now();
             return (
               <div key={v.videoId} style={{ ...box("#fff", 3), display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-                <span style={{ fontSize: 26 }}>📱</span>
                 <div style={{ flex: 1, minWidth: 200 }}>
                   <div style={{ fontWeight: 900, fontSize: 15, wordBreak: "break-word" }}>{v.title || v.name}</div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>

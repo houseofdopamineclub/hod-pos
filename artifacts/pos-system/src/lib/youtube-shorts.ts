@@ -6,6 +6,7 @@ export type ReelStatus = "uploaded" | "uploading" | "stuck" | "due" | "scheduled
 export type Reel = {
   fileId: string; name: string; folderName: string; date: string | null; dueDate: string | null; status: ReelStatus;
   url: string; privacy: string; title: string; at: string; error: string; fails: number;
+  proposedTitle?: string; missingContext?: boolean; context?: string; ownerTitle?: string;
 };
 export type YoutubeSettings = { folderUrl: string; enabled: boolean; daysBefore: number };
 export type YoutubeStatus = {
@@ -26,13 +27,22 @@ const MESSAGES: Record<string, string> = {
   youtube_not_connected: "Connect YouTube first.",
   youtube_reconnect: "Google logged the bot out. Press Connect YouTube again.",
   youtube_auth_failed: "Google refused the connection. Press Connect YouTube again.",
-  youtube_quota: "YouTube's daily upload limit is reached. It continues tomorrow.",
+  youtube_quota: "YouTube's daily quota is reached. Resume tomorrow.",
+  youtube_seo_permission: "Use Allow text editing to grant metadata permission.",
+  draft_changed: "Another session changed this draft. Refresh and review again.",
+  draft_locked: "This update is being verified. Its draft cannot be edited.",
+  channel_changed: "The connected channel changed. Scan and review again.",
+  batch_busy: "An update is still running. Wait a few minutes before checking again.",
+  invalid_metadata: "Use a title up to 100 characters, description up to 5,000 bytes and tags up to 500 bytes.",
   youtube_no_channel: "That Google account has no YouTube channel.",
   youtube_upload_refused: "YouTube refused the upload. Try again later.",
   youtube_upload_failed: "The upload failed. It will be retried.",
   daily_limit: "Today's upload limit is reached. Try the rest tomorrow.",
   invalid_schedule: "Pick a time at least 10 minutes from now (and within 6 months).",
-  invalid_title: "Title can be at most 90 characters.",
+  invalid_title: "Title can be at most 100 characters.",
+  seo_conflict: "This video was changed on YouTube since the draft was made. Refresh and review again.",
+  seo_permission: "Allow the bot to edit titles and descriptions first.",
+  seo_too_many: "Approve at most 5 videos at a time.",
   invalid_file: "This file name can't be used.",
   video_not_found: "YouTube doesn't show this video. Check YouTube Studio.",
   reel_too_big: "This reel is too big (over 450 MB). Export a smaller file.",
@@ -48,7 +58,7 @@ export class YoutubeError extends Error {
   constructor(public code: string, message: string) { super(message); this.name = "YoutubeError"; }
 }
 
-async function post<T>(body: unknown): Promise<T> {
+export async function post<T>(body: unknown): Promise<T> {
   const user = auth.currentUser;
   if (!user) throw new YoutubeError("unauthorized", "Sign in again.");
   let res: Response;
@@ -78,7 +88,7 @@ export const youtubeUploadNext = () =>
 export const youtubeRetry = (fileId: string) => post<YoutubeStatus>({ action: "retry", fileId });
 export const youtubeDisconnect = () => post<{ disconnected: boolean }>({ action: "disconnect" });
 
-type DeviceStart = { token: string; metadata: unknown };
+type DeviceStart = { session: string };
 
 /**
  * Sends one video from this phone/computer straight to YouTube.
@@ -86,33 +96,13 @@ type DeviceStart = { token: string; metadata: unknown };
  */
 export async function uploadFromDevice(
   file: File,
-  opts: { title?: string; scheduleAt?: number | null },
+  opts: { title?: string; context?: string; scheduleAt?: number | null },
   onProgress: (pct: number) => void,
 ): Promise<DeviceVideo> {
-  const start = await post<DeviceStart>({ action: "deviceStart", name: file.name, title: opts.title || "", scheduleAt: opts.scheduleAt ?? null });
+  const start = await post<DeviceStart>({ action: "deviceStart", name: file.name, mimeType: file.type || "video/mp4", title: opts.title || "", context: opts.context || "", scheduleAt: opts.scheduleAt ?? null });
   const type = file.type || "video/mp4";
-  let init: Response;
-  try {
-    init = await fetch("https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${start.token}`,
-        "Content-Type": "application/json; charset=UTF-8",
-        "X-Upload-Content-Length": String(file.size),
-        "X-Upload-Content-Type": type,
-      },
-      body: JSON.stringify(start.metadata),
-    });
-  } catch {
-    throw new YoutubeError("network_error", "Couldn't reach YouTube. Check the internet and try again.");
-  }
-  if (!init.ok) {
-    const j: any = await init.json().catch(() => null);
-    const reason = j?.error?.errors?.[0]?.reason;
-    if (reason === "quotaExceeded" || reason === "uploadLimitExceeded") throw new YoutubeError("youtube_quota", MESSAGES.youtube_quota);
-    throw new YoutubeError("youtube_upload_refused", MESSAGES.youtube_upload_refused);
-  }
-  const session = init.headers.get("Location");
+  // The server opens the YouTube upload session; this browser never gets an OAuth token.
+  const session = start.session;
   if (!session) throw new YoutubeError("youtube_upload_refused", MESSAGES.youtube_upload_refused);
   // XHR (not fetch) so the bar can show upload progress.
   const video = await new Promise<{ id: string }>((resolve, reject) => {
@@ -132,3 +122,29 @@ export async function uploadFromDevice(
   onProgress(100);
   return done.video;
 }
+
+// ---- Public video copy (titles, descriptions, tags) ----
+export type SeoText = { title: string; description: string; tags: string[] };
+export type SeoState = "pending" | "verified" | "skipped" | "quota_limited" | "failed" | "uncertain" | "applying";
+export type SeoRow = {
+  videoId: string;
+  original: SeoText & { categoryId: string; [k: string]: unknown };
+  proposed: SeoText;
+  revision: number; state: SeoState; missingContext: boolean; error?: string;
+  sentAt?: number | null;
+};
+export type SeoPage<K extends string> = { rows: SeoRow[]; canWrite: boolean } & Record<K, string>;
+export const seoScan = (pageToken?: string) => post<SeoPage<"nextPageToken">>({ action: "seoScan", ...(pageToken ? { pageToken } : {}) });
+export const seoList = (after?: string) => post<SeoPage<"nextCursor"> & {scanNextPageToken?: string}>({ action: "seoList", ...(after ? { after } : {}) });
+export const seoSave = (videoId: string, revision: number, proposed: SeoText) => post<{ row: SeoRow }>({ action: "seoSave", videoId, revision, proposed });
+export const SEO_APPLY_MAX = 5;
+export const seoApply = (items: { videoId: string; revision: number }[]) => post<{ rows: SeoRow[] }>({ action: "seoApply", items, approved: true });
+export const seoConnect = () => post<{ url: string }>({ action: "seoConnect" });
+/** Device files: pass name + title/context. Drive reels: pass fileId to use the saved owner title/context. */
+export const metadataPreview = (args: { name: string; title?: string; context?: string; fileId?: string }) =>
+  post<{ text: SeoText; missingContext: boolean }>({
+    action: "metadataPreview", name: args.name,
+    ...(args.title ? { title: args.title } : {}), ...(args.context ? { context: args.context } : {}), ...(args.fileId ? { fileId: args.fileId } : {}),
+  });
+export const saveUploadMetadata = (fileId: string, title: string, context: string) =>
+  post<{ text: SeoText; missingContext?: boolean }>({ action: "saveUploadMetadata", fileId, title, context });
