@@ -43,6 +43,7 @@ import BillReprintTab from "./BillReprintTab";
 import "./boss-nav.css";
 import OwnerDailyWhatsAppCard from "@/components/OwnerDailyWhatsAppCard";
 import KitchenPreparationReport from "./KitchenPreparationReport";
+import TargetReport from "./TargetReport";
 
 // ROTATING Manager PIN (owner-settable in Boss → Staff —
 // lib/manager-pin.ts).
@@ -458,7 +459,7 @@ const SHADOW_SM = "2px 2px 0px #000";
 export default function AdminPage() {
   const { currentStaff, allStaff, hasRole, logout } = useStaff();
   const [, navigate] = useLocation();
-  const [tab, setTab] = useState<"monitor" | "owner-reports" | "reports" | "kitchen-report" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">("sales");
+  const [tab, setTab] = useState<"monitor" | "owner-reports" | "targets" | "reports" | "kitchen-report" | "sales" | "detailed-sales" | "agents" | "audit" | "error-notif" | "guest-relation" | "reviews" | "door-covers" | "bill-reprint" | "menu" | "menu-log" | "bot-knowledge" | "staff" | "tablet" | "locks" | "settings" | "door-pricing" | "table-pricing" | "digitory-sync">(() => (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "targets") ? "targets" : "sales");
   const [doorPricing, setDoorPricing] = useState<DoorPricingSettings>({ priceOverrideEnabled: false });
   const [doorPricingSaving, setDoorPricingSaving] = useState(false);
   const [tablePricing, setTablePricing] = useState<TablePricingSettings>({
@@ -814,7 +815,7 @@ export default function AdminPage() {
         const groups: Array<Array<{ id: typeof tab; label: string }>> = [
           [
             { id: "sales",        label: "Sales" },
-            ...(hasRole("admin") ? [{ id: "owner-reports" as typeof tab, label: "Owner Reports" }] : []),
+            ...(hasRole("admin") ? [{ id: "owner-reports" as typeof tab, label: "Owner Reports" }, { id: "targets" as typeof tab, label: "Targets" }] : []),
             { id: "reports",      label: "Reports" },
             { id: "kitchen-report", label: "Kitchen Report" },
             { id: "agents",       label: "Agents" },
@@ -923,6 +924,7 @@ export default function AdminPage() {
             OWNER REPORTS ARE UNAVAILABLE IN THIS BUILD. Publish the production POS with verified staff authentication enabled (VITE_STAFF_AUTH=1).
           </section>
         ))}
+        {tab === "targets" && hasRole("admin") && <TargetReport />}
         {tab === "sales"        && <SalesTab />}
         {tab === "detailed-sales" && <DetailedSalesTab />}
         {tab === "agents"       && <AgentsReport />}

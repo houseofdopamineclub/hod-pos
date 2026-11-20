@@ -10,10 +10,10 @@ const HISTORY_DAYS = 62;
 const MAX_NIGHT_ATTEMPTS = 3;
 const BETWEEN_NIGHTS_MS = 250;
 const norm = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
-const foodNames = new Set(HOD_MENU_ITEMS.filter((item) => item.group === "food").map((item) => norm(item.name)));
+export const foodNames = new Set(HOD_MENU_ITEMS.filter((item) => item.group === "food").map((item) => norm(item.name)));
 const menuInfo = new Map(HOD_MENU_ITEMS.map((item) => [norm(item.name), { group: item.group, isAlcohol: item.isAlcohol }]));
-const isFood = (item: { n: string; t?: string }) => item.t ? item.t === "food" : foodNames.has(norm(item.n || ""));
-const classifyDepartment = (item: { n: string; t?: string; alc?: boolean }): GstDepartmentKey => {
+export const isFood = (item: { n: string; t?: string }) => item.t ? item.t === "food" : foodNames.has(norm(item.n || ""));
+export const classifyDepartment = (item: { n: string; t?: string; alc?: boolean }): GstDepartmentKey => {
   const name = item.n || "";
   const menu = menuInfo.get(norm(name));
   if (item.t === "food" || (item.t == null && (menu?.group === "food" || foodNames.has(norm(name))))) return "FOOD";

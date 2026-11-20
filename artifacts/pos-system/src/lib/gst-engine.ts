@@ -107,7 +107,7 @@ export type CoverPayInfo = {
 export type PrepaidCapDiag = { coversLoaded: number; fetchError: string; cappedBills: number; droppedTotal: number; fromCache: boolean; overTenderBills: number; overTenderTrimmed: number };
 export const newPrepaidCapDiag = (): PrepaidCapDiag => ({ coversLoaded: 0, fetchError: "", cappedBills: 0, droppedTotal: 0, fromCache: false, overTenderBills: 0, overTenderTrimmed: 0 });
 
-export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: PrepaidCapDiag): Promise<Map<string, CoverPayInfo>> {
+export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: PrepaidCapDiag, strict = false): Promise<Map<string, CoverPayInfo>> {
   const coverPayByRef = new Map<string, CoverPayInfo>();
   try {
     // 🆕 2026-07-16 — MUST be a SERVER read. The POS enables IndexedDB offline
@@ -176,6 +176,7 @@ export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: Pr
     if (diag) diag.coversLoaded = coverPayByRef.size;
   } catch (e) {
     // fail-open — inference proceeds uncapped exactly as before
+    if (strict) throw e;
     if (diag) diag.fetchError = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
   }
   return coverPayByRef;
@@ -201,7 +202,7 @@ export type SettledPayLookup = { map: Map<string, SettledPayInfo>; voided: Set<s
  *  ALSO collects VOIDED bills (status:"voided" — printed then voided, no money
  *  ever collected) so the register can DROP their payment-less prints entirely
  *  instead of labelling them "Unknown (check records)". */
-export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promise<SettledPayLookup> {
+export async function buildSettledPayMap(fromYmd: string, toYmd: string, strict = false): Promise<SettledPayLookup> {
   const map = new Map<string, SettledPayInfo>();
   const ambiguous = new Set<string>();
   const voided = new Set<string>();
@@ -275,7 +276,7 @@ export async function buildSettledPayMap(fromYmd: string, toYmd: string): Promis
           if (map.has(tKey)) { map.delete(tKey); ambiguous.add(tKey); return; }
           map.set(tKey, info);
         });
-      } catch { /* fail-open — this collection/night just contributes nothing */ }
+      } catch (error) { if (strict) throw error; /* legacy fail-open */ }
     })
   ));
   // Poison voided amount keys that collide with a PAID bill's amount on the
@@ -746,7 +747,7 @@ export async function fetchGstRangeCached(
 /** One-call convenience: run the FULL GST-report pipeline for a night range
  *  (club nights, noon→noon IST). THROWS on bill-fetch failure — callers must
  *  surface the error, never render silently-wrong numbers. */
-export async function fetchGstRange(fromYmd: string, toYmd: string): Promise<GstRangeResult> {
+export async function fetchGstRange(fromYmd: string, toYmd: string, strictNcRows?: BillDueDoc[]): Promise<GstRangeResult> {
   const start = gstNightStartMsOf(fromYmd);
   // End = last millisecond BEFORE NOON IST the day after `to` (exclusive boundary).
   const end = gstNightStartMsOf(toYmd) + 86_400_000 - 1;
@@ -754,11 +755,11 @@ export async function fetchGstRange(fromYmd: string, toYmd: string): Promise<Gst
     throw new Error("Invalid date range");
   }
   const [{ bills: rawBills, kots }, ncRows, coverPayByRef, settledPay] = await Promise.all([
-    getBillKotPrintsByRange(start, end),
-    fetchNcForRange(fromYmd, toYmd).catch(() => [] as BillDueDoc[]),
-    buildCoverPayMap(fromYmd, toYmd),
-    buildSettledPayMap(fromYmd, toYmd).catch(
-      (): SettledPayLookup => ({ map: new Map<string, SettledPayInfo>(), voided: new Set<string>() })
+    getBillKotPrintsByRange(start, end, strictNcRows !== undefined),
+    strictNcRows !== undefined ? Promise.resolve(strictNcRows) : fetchNcForRange(fromYmd, toYmd).catch(() => [] as BillDueDoc[]),
+    buildCoverPayMap(fromYmd, toYmd, undefined, strictNcRows !== undefined),
+    buildSettledPayMap(fromYmd, toYmd, strictNcRows !== undefined).catch(
+      (error): SettledPayLookup => { if (strictNcRows !== undefined) throw error; return { map: new Map<string, SettledPayInfo>(), voided: new Set<string>() }; }
     ),
   ]);
   // 🆕 2026-07-25 (owner) — PRE-PAYMENT customer view copies are paper only:

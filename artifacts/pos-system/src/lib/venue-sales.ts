@@ -31,7 +31,7 @@
 //      + NC-collected. Wallet/aggregator/comp are tracked on `pay` but are NOT
 //      shown in the 4-tender pie (they are not drawer tender).
 // ─────────────────────────────────────────────────────────────────────────
-import { collection, doc, getDocs, query, serverTimestamp, setDoc, where } from "firebase/firestore";
+import { collection, doc, getDocs, getDocsFromServer, query, serverTimestamp, setDoc, where } from "firebase/firestore";
 import { db } from "./firebase";
 import {
   computeHodBreakdown,
@@ -58,6 +58,7 @@ export interface VenueRaw {
 export async function fetchVenueRange(
   startNight: string,
   endNight: string,
+  strict = false,
 ): Promise<VenueRaw> {
   const rangeDocs = async <T,>(col: string, field: string): Promise<T[]> => {
     try {
@@ -66,9 +67,10 @@ export async function fetchVenueRange(
         where(field, ">=", startNight),
         where(field, "<=", endNight),
       );
-      const snap = await getDocs(q);
+      const snap = await (strict ? getDocsFromServer(q) : getDocs(q));
       return snap.docs.map((d) => ({ id: d.id, _docId: d.id, ...(d.data() as object) })) as T[];
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return []; // 🛟 fail-open
     }
   };
@@ -92,16 +94,17 @@ export async function fetchVenueRange(
           jobs.push((async () => {
             try {
               const q = query(collection(db, "billDue"), where(field, "array-contains-any", ch));
-              const snap = await getDocs(q);
+              const snap = await (strict ? getDocsFromServer(q) : getDocs(q));
               snap.docs.forEach((d) =>
                 byId.set(d.id, { id: d.id, ...(d.data() as object) } as unknown as BillDueDoc));
-            } catch { /* 🛟 fail-open per query */ }
+            } catch (error) { if (strict) throw error; /* legacy fail-open */ }
           })());
         }
       }
       await Promise.all(jobs);
       return Array.from(byId.values());
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       return []; // 🛟 fail-open
     }
   };

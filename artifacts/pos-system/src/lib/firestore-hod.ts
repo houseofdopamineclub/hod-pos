@@ -4953,7 +4953,7 @@ function mapPrintItems(raw: unknown): RangePrintItem[] {
     alc: it.alc === true ? true : it.alc === false ? false : undefined,
   }));
 }
-export async function getBillKotPrintsByRange(startMs: number, endMs: number): Promise<{
+export async function getBillKotPrintsByRange(startMs: number, endMs: number, strict = false): Promise<{
   bills: RangeBillRow[];
   kots: RangeKotRow[];
 }> {
@@ -4977,8 +4977,8 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
       where("reprintedAt", "<=", new Date(endMs).toISOString()),
     );
     const [snap, snapRe] = await Promise.all([
-      getDocs(q),
-      getDocs(qReprints).catch((e) => { console.warn("[getBillKotPrintsByRange] reprintedAt query failed", e); return null; }),
+      strict ? getDocsFromServer(q) : getDocs(q),
+      (strict ? getDocsFromServer(qReprints) : getDocs(qReprints)).catch((e) => { if (strict) throw e; console.warn("[getBillKotPrintsByRange] reprintedAt query failed", e); return null; }),
     ]);
     const byId = new Map<string, { id: string; data: Record<string, unknown> }>();
     snap.forEach((d) => byId.set(d.id, { id: d.id, data: d.data() as Record<string, unknown> }));
@@ -5043,6 +5043,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number): P
     });
   } catch (e) {
     console.error("[getBillKotPrintsByRange] failed", e);
+    if (strict) throw e;
     throw e; // surfaced to the owner so they know the pull failed (not silently empty)
   }
   return { bills, kots };
