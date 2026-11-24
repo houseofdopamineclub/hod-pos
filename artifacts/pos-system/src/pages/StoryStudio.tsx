@@ -70,9 +70,9 @@ export default function StoryStudio() {
     const t = setInterval(() => {
       if (document.visibilityState !== "visible") return;
       refreshBatch(batchId).catch(() => undefined);
-    }, building ? 5000 : 30000);
+    }, building || busy === "publish" ? 5000 : 30000);
     return () => clearInterval(t);
-  }, [batchId, bStatus, refreshBatch]);
+  }, [batchId, bStatus, refreshBatch, busy]);
 
   const expired = !!batch && batch.date < istToday();
   const canMutate = !!batch && batch.status === "ready" && !expired && !busy;
@@ -203,9 +203,14 @@ export default function StoryStudio() {
         setNotice("Replacement queued. The edited Story needs a fresh approval.");
       })} busy={busy === "revise"} />}
       {publishIds && batch && <PublishDialog stories={stories.filter((s) => publishIds.includes(s.id))} busy={busy === "publish"} onClose={() => setPublishIds(null)} onConfirm={(ids) => run("publish", async () => {
-        const r = await storyRequest<{ batch: Batch; results: { id: string; state: string; error?: string }[] }>("publish", { batchId: batch.id, revision: batch.revision, ids, confirm: true });
-        setBatch(r.batch); setPublishIds(null);
-        const ok = r.results.filter((x) => x.state === "success").length, bad = r.results.filter((x) => x.state !== "success");
+        let current = batch;
+        const results: {id: string; state: string; error?: string}[] = [];
+        for (const id of ids) {
+          const r = await storyRequest<{ batch: Batch; results: { id: string; state: string; error?: string }[] }>("publish", { batchId: current.id, revision: current.revision, ids: [id], confirm: true });
+          current = r.batch; results.push(...r.results); setBatch(current);
+        }
+        setPublishIds(null);
+        const ok = results.filter((x) => x.state === "success").length, bad = results.filter((x) => x.state !== "success");
         if (bad.length) setError(`${ok} published. ${bad.map((x) => x.error).join(" ")}`); else setNotice(`${ok} Stor${ok === 1 ? "y" : "ies"} published to Instagram.`);
       })} />}
       {notifyOpen && batch && status && <NotifyDialog reviewers={status.settings.reviewers.filter((r) => r.consent).length} busy={busy === "notify"} onClose={() => setNotifyOpen(false)} onSend={() => run("notify", async () => {
@@ -276,7 +281,7 @@ function Media({ batch, s, full }: { batch: Batch; s: Story; full?: boolean }) {
 }
 
 function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSelect, onView, onEdit, onMove, onDecide, onPosted, onRequest, onRestore, setError, setNotice }: {
-  s: Story; pos: number; total: number; batch: Batch; canMutate: boolean; selected: boolean; onResolve: (o: "posted" | "not_posted") => void;
+  s: Story; pos: number; total: number; batch: Batch; canMutate: boolean; selected: boolean; onResolve: (o: "posted" | "not_posted" | "check") => void;
   onSelect: (v: boolean) => void; onView: () => void; onEdit: () => void; onMove: (d: -1 | 1) => void;
   onDecide: (d: "approved" | "rejected" | "changes_requested", note?: string) => void; onPosted: () => void; onRequest: (note: string) => void; onRestore: () => void;
   setError: (s: string) => void; setNotice: (s: string) => void;
@@ -288,7 +293,7 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
   const download = async () => {
     try {
       const m = await storyMedia(batch.id, s.id, batch.revision, true);
-      const a = document.createElement("a"); a.href = m.url; a.download = m.filename; a.rel = "noopener noreferrer"; a.target = "_blank";
+      const a = document.createElement("a"); a.href = m.url; a.download = m.filename; a.rel = "noopener noreferrer"; a.target = "_self";
       document.body.appendChild(a); a.click(); a.remove();
     } catch (e) { setError((e as Error).message); }
   };
@@ -316,6 +321,7 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
           <div className="ss-warn" data-testid={`publish-unknown-${s.id}`}>
             <div>{s.publish?.error || "Instagram did not confirm. Open Instagram and check before doing anything else."}</div>
             <div className="ss-row" style={{ marginTop: 6 }}>
+              <button className="ss-btn sm" disabled={!canMutate} onClick={() => onResolve("check")}>Check status with Instagram</button>
               <button className="ss-btn dark sm" disabled={!canMutate} onClick={() => onResolve("posted")}>It is live</button>
               <button className="ss-btn sm" disabled={!canMutate} onClick={() => onResolve("not_posted")}>Not on Instagram</button>
             </div>
@@ -343,7 +349,7 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
             <ol className="ss-steps">
               <li>Download the Story to this phone.</li>
               <li>Instagram: new Story, pick the file.</li>
-              <li>Add music in Instagram if wanted (file has no audio).</li>
+              <li>{s.audio === "original" ? "The promo keeps its original audio." : "Add music in Instagram if wanted."}</li>
               {s.eventUrl && <li>Add a Link sticker with the exact URL below.</li>}
               <li>Share, then press Marked posted.</li>
             </ol>
@@ -422,7 +428,7 @@ function PublishDialog({ stories, busy, onClose, onConfirm }: { stories: Story[]
       <div className="ss-dialog">
         <h3>Publish to Instagram</h3>
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {stories.map((s) => <label key={s.id} className="ss-check"><input type="checkbox" checked={ids.includes(s.id)} onChange={(e) => setIds(e.target.checked ? [...ids, s.id] : ids.filter((x) => x !== s.id))} />{s.title}</label>)}
+          {stories.map((s) => <label key={s.id} className="ss-check"><input type="checkbox" disabled={busy} checked={ids.includes(s.id)} onChange={(e) => setIds(e.target.checked ? [...ids, s.id] : ids.filter((x) => x !== s.id))} />{s.title} — {STATUS_LABEL[s.status]}</label>)}
         </div>
         {needsApp.length > 0 && <p className="ss-meta">{needsApp.length} selected Stor{needsApp.length === 1 ? "y has" : "ies have"} an event link. The API cannot add link stickers or music; for those, download and post from the app instead.</p>}
         <label className="ss-check" style={{ marginTop: 8 }}><input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} data-testid="check-confirm-publish" />Post {ids.length} Stor{ids.length === 1 ? "y" : "ies"} publicly now.</label>
