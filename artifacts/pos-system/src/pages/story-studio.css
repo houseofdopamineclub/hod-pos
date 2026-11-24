@@ -60,3 +60,8 @@
 .ss-sum{cursor:pointer;font-weight:900;text-transform:uppercase;font-size:14px;letter-spacing:.5px;list-style:none}
 .ss-sum::-webkit-details-marker{display:none}
 @media (max-width:640px){.ss-grid{grid-template-columns:1fr}.ss-media{max-height:none}.ss-hero{box-shadow:none}}
+.ss-upl{display:flex;flex-direction:column;gap:10px}
+.ss-file{display:flex;align-items:center;justify-content:center;min-height:52px;border:2px dashed var(--ink);border-radius:10px;background:#FFFEFB;font-weight:900;font-size:12px;text-transform:uppercase;letter-spacing:.4px;cursor:pointer;position:relative;padding:8px;text-align:center;word-break:break-all}
+.ss-file input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.ss-file:focus-within{outline:3px solid var(--pink)}
+@media (max-width:640px){.ss-btn{min-height:44px}.ss-btn.sm{min-height:40px;padding:8px 10px}.ss-in{min-height:44px;font-size:16px}}

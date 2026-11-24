@@ -11,7 +11,7 @@ export type Story = {
   id: string; title: string; body: string; kind: "event" | "education" | "footage" | "weekly" | "photo" | "conversation"; format?: "story" | "feed";
   eventTitle: string; eventDate: string; eventUrl: string; type: "image" | "video";
   status: StoryStatus; sourceLabel: string; sourceLinks: string[]; audio: "none" | "original";
-  note?: string; assetPath?: string; revising?: boolean; revisionCount?: number;
+  note?: string; assetPath?: string; thumbnailPath?: string; revising?: boolean; revisionCount?: number;
   original?: { title: string; body: string; style?: string; format?: string; assetPath?: string };
   renderError?: string;
   publish?: { state: "pending" | "success" | "error" | "unknown" | "confirmed_manually" | "cleared"; mediaId?: string; error?: string; at?: number };
@@ -65,11 +65,11 @@ export async function storyRequest<T = Record<string, unknown>>(action: string, 
 // Signed media URLs live only in memory for this tab session; refetched before expiry.
 const mediaCache = new Map<string, { url: string; filename: string; at: number }>();
 const MEDIA_TTL = 8 * 60 * 1000;
-export async function storyMedia(batchId: string, id: string, revision: number, download = false) {
-  const key = `${batchId}:${id}:${revision}:${download ? "d" : "v"}`;
+export async function storyMedia(batchId: string, id: string, revision: number, download = false, thumbnail = false) {
+  const key = `${batchId}:${id}:${revision}:${download ? "d" : thumbnail ? "t" : "v"}`;
   const hit = mediaCache.get(key);
   if (hit && Date.now() - hit.at < MEDIA_TTL) return hit;
-  const r = await storyRequest<{ url: string; filename: string }>("media", { batchId, id, ...(download ? { download: true } : {}) });
+  const r = await storyRequest<{ url: string; filename: string }>("media", { batchId, id, ...(download ? { download: true } : {}), ...(thumbnail && !download ? { thumbnail: true } : {}) });
   const entry = { url: r.url, filename: r.filename, at: Date.now() };
   mediaCache.set(key, entry);
   return entry;

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./story-studio.css";
-import StoryPromoUpload from "./StoryPromoUpload";
+import StoryUploadCreate from "./StoryUploadCreate";
 import {
-  DEFAULT_SETTINGS, REVIEW_URL_PREFIX, dropMedia, istToday, storyMedia, storyRequest,
-  type Batch, type SourceScan, type Story, type StorySettings, type StudioStatus,
+  DEFAULT_SETTINGS, dropMedia, istToday, storyMedia, storyRequest,
+  type Batch, type Story, type StorySettings, type StudioStatus,
 } from "@/lib/story-studio";
 
 type Tab = "review" | "approved" | "posted" | "all";
@@ -13,6 +13,7 @@ const inTab = (s: Story, t: Tab) => t === "all" ? true : t === "review" ? s.stat
 const QUARTERS = Array.from({ length: 96 }, (_, i) => `${String(Math.floor(i / 4)).padStart(2, "0")}:${String((i % 4) * 15).padStart(2, "0")}`);
 const fmtDate = (d: string) => { const [y, m, dd] = d.split("-").map(Number); return new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }); };
 
+const newId = () => crypto.randomUUID();
 async function copyText(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
 }
@@ -32,6 +33,8 @@ export default function StoryStudio() {
   const [editing, setEditing] = useState<Story | null>(null);
   const [share, setShare] = useState<{ url: string; expiresAt: number } | null>(null);
   const [notifyOpen, setNotifyOpen] = useState(false);
+  const [notifySent, setNotifySent] = useState(false);
+  const notifyReq = useRef<string>("");
   const [ig, setIg] = useState<{ ready: boolean; reason?: string; username?: string } | null>(null);
   const [publishIds, setPublishIds] = useState<string[] | null>(null);
   const seq = useRef(0);
@@ -44,7 +47,7 @@ export default function StoryStudio() {
     try {
       const r = await storyRequest<StudioStatus>("status", { date });
       if (my !== seq.current) return;
-      setStatus(r); setBatch(r.batch); setCount(r.settings?.count || 7); setSelected(new Set()); setShare(null);
+      setStatus(r); setBatch(r.batch); setNotifySent(false); notifyReq.current = ""; setCount(r.settings?.count || 7); setSelected(new Set()); setShare(null);
     } catch (e) { if (my === seq.current) setError((e as Error).message); }
     finally { if (my === seq.current) setLoading(false); }
   }, [date]);
@@ -114,6 +117,8 @@ export default function StoryStudio() {
   };
 
   const counts = useMemo(() => Object.fromEntries(TABS.map(([t]) => [t, stories.filter((s) => inTab(s, t)).length])) as Record<Tab, number>, [stories]);
+  const reviewLeft = counts.review; const nStories = stories.length;
+  useEffect(() => { if (tab === "review" && nStories > 0 && reviewLeft === 0) setTab("all"); }, [tab, reviewLeft, nStories]);
   const visible = stories.filter((s) => inTab(s, tab));
   const selectable = visible.filter((s) => s.status === "draft" || s.status === "changes_requested");
 
@@ -133,28 +138,22 @@ export default function StoryStudio() {
         </div>
       </section>
 
-      <div className="ss-notice" data-testid="text-manual-notice">
-        {ig?.ready
-          ? <><b>Publishing to @{ig.username}.</b> Approval alone never posts. Publish needs a second confirm and sends only approved Stories. Music and link stickers cannot be added by the API: download those Stories and post from the app.</>
-          : <><b>Manual publishing.</b> {ig?.reason || "Instagram publishing is not set up."} Download approved Stories and share them from the HOD Instagram app. "Marked posted" is staff confirmation.</>}
-      </div>
 
       {error && <div className="ss-err" data-testid="text-error"><span>{error}</span><button className="ss-btn sm" onClick={load}>Refresh status</button></div>}
       {notice && <div className="ss-ok" data-testid="text-notice">{notice}</div>}
-      {status?.schedule?.status === "failed" && <div className="ss-err">Daily preparation for {status.schedule.date} failed: {status.schedule.error || "check source setup"}. No automatic retry will send duplicate notifications. Correct the setup and generate a batch manually.</div>}
+      {status?.schedule?.status === "failed" && <div className="ss-err">Daily preparation for {status.schedule.date} failed: {status.schedule.error || "unknown error"}. Generate a batch manually.</div>}
 
       {loading && !status ? (
         <div className="ss-grid">{[0, 1, 2].map((i) => <div key={i} className="ss-card"><div className="ss-media ss-skel" /><div className="ss-body"><div className="ss-skel" style={{ height: 14, borderRadius: 4 }} /></div></div>)}</div>
       ) : !batch ? (
-        status && <div className="ss-empty" data-testid="empty-batch"><h3>No batch for {fmtDate(date)}</h3><p>{date < istToday() ? "This date has passed. Past batches are read-only and none was created." : "Choose how many Stories you want and press Generate. Creatives are built from HOD templates, published events and authorised Drive media."}</p></div>
+        status && <div className="ss-empty" data-testid="empty-batch"><h3>No batch for {fmtDate(date)}</h3><p>{date < istToday() ? "This date has passed." : "Press Generate, or upload a video below."}</p></div>
       ) : (
         <>
-          <BatchBar batch={batch} expired={expired} busy={busy} share={share} setShare={setShare} run={run} onNotify={() => setNotifyOpen(true)} notifyReady={!!status?.settings.notifyEnabled} setNotice={setNotice} />
-          {batch.warnings?.length > 0 && <div className="ss-warn">{batch.warnings.map((w, i) => <div key={i}>{w}</div>)}</div>}
+          <BatchBar batch={batch} expired={expired} busy={busy} share={share} setShare={setShare} run={run} onNotify={() => setNotifyOpen(true)} notifyReady={stories.some((x) => ["approved", "marked_posted", "published"].includes(x.status)) && !!status?.settings.reviewers.some((r) => r.consent)} sentOnce={notifySent} setNotice={setNotice} />
           {batch.status === "failed" ? (
             <div className="ss-err" data-testid="status-failed"><span>Generation failed: {batch.error || "unknown error"}. Nothing was published.</span><button className="ss-btn pink sm" disabled={!!busy || expired} onClick={generate}>Regenerate batch</button></div>
           ) : batch.status !== "ready" && !stories.some((x) => x.revising) ? (
-            <div className="ss-empty" data-testid="status-generating"><h3>{batch.status === "queued" ? "Queued" : "Building Stories"}</h3><p>Checking every 5 seconds. You can leave this page; the batch keeps building.</p></div>
+            <div className="ss-empty" data-testid="status-generating"><h3>{batch.status === "queued" ? "Queued" : "Building Stories"}</h3><p>Checking every 5 seconds.</p></div>
           ) : (
             <>
               <div className="ss-row" style={{ justifyContent: "space-between" }}>
@@ -193,7 +192,8 @@ export default function StoryStudio() {
       )}
 
       {status && <History history={status.history} onPick={setDate} current={date} />}
-      {status && <SettingsPanel initial={status.settings} sources={status.sources} onSaved={(s) => setStatus({ ...status, settings: s })} />}
+      <StoryUploadCreate onCreated={(id) => { if (date === dateRef.current) refreshBatch(id).catch(() => undefined); setNotice("Upload received. Building the Story."); }} />
+      {status && <SettingsPanel initial={status.settings} onSaved={(s) => setStatus({ ...status, settings: s })} />}
 
       {viewer && batch && <Viewer s={viewer} batch={batch} onClose={() => setViewer(null)} />}
       {editing && batch && <EditDialog s={editing} onClose={() => setEditing(null)} onSave={(title, body) => run("revise", async () => {
@@ -214,18 +214,22 @@ export default function StoryStudio() {
         if (bad.length) setError(`${ok} published. ${bad.map((x) => x.error).join(" ")}`); else setNotice(`${ok} Stor${ok === 1 ? "y" : "ies"} published to Instagram.`);
       })} />}
       {notifyOpen && batch && status && <NotifyDialog reviewers={status.settings.reviewers.filter((r) => r.consent).length} busy={busy === "notify"} onClose={() => setNotifyOpen(false)} onSend={() => run("notify", async () => {
-        const r = await storyRequest<{ results: { recipient: string; status: string }[] }>("notify", { batchId: batch.id });
-        setNotifyOpen(false);
-        setNotice(`WhatsApp: ${r.results.map((x) => `${x.recipient} ${x.status}`).join(", ") || "no recipients"}.`);
+        if (!notifyReq.current) notifyReq.current = newId();
+        const r = await storyRequest<{ results?: { recipient: string; status: string }[] }>("notify", { batchId: batch.id, revision: batch.revision, requestId: notifyReq.current });
+        notifyReq.current = ""; setNotifyOpen(false); setNotifySent(true);
+        const res = r.results || [];
+        const acc = res.filter((x) => /^accepted by WhatsApp\b/i.test(x.status)).length;
+        if (!acc && res.length) setError(res.map((x) => x.status).join(" "));
+        else setNotice(res.length ? `WhatsApp accepted for ${acc} of ${res.length} reviewer${res.length === 1 ? "" : "s"}. Delivery not confirmed yet.` : "No reviewers were messaged.");
       })} />}
     </div>
   );
 }
 
-function BatchBar({ batch, expired, busy, share, setShare, run, onNotify, notifyReady, setNotice }: {
+function BatchBar({ batch, expired, busy, share, setShare, run, onNotify, notifyReady, sentOnce, setNotice }: {
   batch: Batch; expired: boolean; busy: string; share: { url: string; expiresAt: number } | null;
   setShare: (s: { url: string; expiresAt: number } | null) => void; run: (l: string, fn: () => Promise<void>) => void;
-  onNotify: () => void; notifyReady: boolean; setNotice: (s: string) => void;
+  onNotify: () => void; notifyReady: boolean; sentOnce: boolean; setNotice: (s: string) => void;
 }) {
   const [copyFail, setCopyFail] = useState(false);
   const ready = batch.status === "ready" && !expired;
@@ -235,15 +239,15 @@ function BatchBar({ batch, expired, busy, share, setShare, run, onNotify, notify
         <div className="ss-row">
           <span className="ss-chip st-approved" style={{ background: expired ? "#ddd" : undefined }} data-testid="status-batch">{expired ? "Expired" : batch.status}</span>
           <strong style={{ fontSize: 14 }}>{fmtDate(batch.date)}</strong>
-          <span className="ss-meta">rev {batch.revision} · {batch.stories.length} stories · built {new Date(batch.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span>
+          <span className="ss-meta">{batch.stories.length} stories · built {new Date(batch.createdAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span>
         </div>
         <div className="ss-row">
           <button className="ss-btn sm" disabled={!ready || !!busy} onClick={() => run("share", async () => { const r = await storyRequest<{ url: string; expiresAt: number }>("share", { batchId: batch.id }); setShare(r); setCopyFail(false); setNotice("New review link created. All earlier links stopped working."); })} data-testid="button-share">{busy === "share" ? "Creating..." : "New review link"}</button>
           <button className="ss-btn bad sm" disabled={!!busy || expired} onClick={() => run("revoke", async () => { await storyRequest("revoke", { batchId: batch.id }); setShare(null); setNotice("All review links for this batch are revoked."); })} data-testid="button-revoke">Revoke links</button>
-          <button className="ss-btn dark sm" disabled={!ready || !!busy || !notifyReady} title={notifyReady ? "" : "Enable WhatsApp notifications in Settings first"} onClick={onNotify} data-testid="button-notify">Send WhatsApp</button>
+          <button className="ss-btn dark sm" disabled={!ready || !!busy || !notifyReady} title={notifyReady ? "" : "Needs an approved Story and an opted-in reviewer"} onClick={onNotify} data-testid="button-notify">{sentOnce ? "Resend" : "Send approved"}</button>
         </div>
       </div>
-      {expired && <div className="ss-meta">This date has passed in IST. The batch is read-only.</div>}
+      {expired && <div className="ss-meta">Read-only.</div>}
       {share && (
         <div className="ss-row" style={{ alignItems: "stretch" }}>
           <div className="ss-copy" style={{ flex: 1 }} data-testid="text-share-url">{share.url}</div>
@@ -268,15 +272,27 @@ function useMediaUrl(batch: Batch, s: Story, enabled = true) {
   return { url, err, retry };
 }
 
+function usePoster(batch: Batch, s: Story) {
+  const [poster, setPoster] = useState("");
+  useEffect(() => {
+    if (s.type !== "video" || !s.thumbnailPath || s.revising) { setPoster(""); return; }
+    let live = true;
+    storyMedia(batch.id, s.id, batch.revision, false, true).then((m) => live && setPoster(m.url)).catch(() => undefined);
+    return () => { live = false; };
+  }, [batch.id, batch.revision, s.id, s.type, s.thumbnailPath, s.revising]);
+  return poster;
+}
+
 function Media({ batch, s, full }: { batch: Batch; s: Story; full?: boolean }) {
   const { url, err, retry } = useMediaUrl(batch, s);
+  const poster = usePoster(batch, s);
   const tried = useRef(false);
   const onErr = () => { if (!tried.current) { tried.current = true; retry(); } };
   if (s.revising || (!s.assetPath && batch.status !== "ready")) return <div className="ph">Rebuilding...</div>;
   if (err) return <div className="ph">Media unavailable. <button className="ss-btn sm" onClick={(e) => { e.stopPropagation(); retry(); }}>Retry</button></div>;
   if (!url) return <div className="ss-skel" style={{ position: "absolute", inset: 0 }} />;
   return s.type === "video"
-    ? <video src={url} muted playsInline loop autoPlay={full} controls={full} preload="metadata" onError={onErr} />
+    ? <video src={poster ? url : `${url}#t=0.5`} poster={poster || undefined} muted={!full} playsInline loop controls={full} preload="metadata" onError={onErr} />
     : <img src={url} alt={s.title} loading="lazy" onError={onErr} />;
 }
 
@@ -312,7 +328,6 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
         <h3>{s.title}</h3>
         <p>{s.body}</p>
         {s.eventTitle && <div className="ss-meta">{s.eventTitle}{s.eventDate ? ` · ${s.eventDate}` : ""}</div>}
-        <div className="ss-meta">Source: {s.sourceLabel}{s.sourceLinks?.map((l, i) => <span key={i}> · <a href={l} target="_blank" rel="noopener noreferrer">link {i + 1}</a></span>)} · Audio: none</div>
         {s.renderError && <div className="ss-err" data-testid={`render-error-${s.id}`}><span>{s.renderError}</span></div>}
         {s.status === "publishing" && <div className="ss-ok" data-testid={`publishing-${s.id}`}>Publishing to Instagram. Do not retry.</div>}
         {s.status === "published" && <div className="ss-ok" data-testid={`published-${s.id}`}>Published to Instagram{s.publish?.mediaId ? ` · media ${s.publish.mediaId}` : ""}.</div>}
@@ -346,19 +361,11 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
 
         {s.status === "approved" && (
           <div className="ss-box" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 6, background: "#fff" }}>
-            <ol className="ss-steps">
-              <li>Download the Story to this phone.</li>
-              <li>Instagram: new Story, pick the file.</li>
-              <li>{s.audio === "original" ? "The promo keeps its original audio." : "Add music in Instagram if wanted."}</li>
-              {s.eventUrl && <li>Add a Link sticker with the exact URL below.</li>}
-              <li>Share, then press Marked posted.</li>
-            </ol>
-            {s.eventUrl && <div className="ss-copy">{s.eventUrl}</div>}
             <div className="ss-row">
               <button className="ss-btn pink sm" onClick={download} data-testid={`button-download-${s.id}`}>Download</button>
               {s.eventUrl && <button className="ss-btn sm" onClick={async () => { const ok = await copyText(s.eventUrl); setLinkFail(!ok); if (ok) setNotice("Event link copied."); }}>Copy link</button>}
             </div>
-            {linkFail && <div className="ss-meta">Clipboard blocked. Select the link text above.</div>}
+            {linkFail && <div className="ss-meta">Clipboard blocked.</div>}
             {!confirmPost ? <button className="ss-btn dark sm" disabled={!canMutate} onClick={() => setConfirmPost(true)} data-testid={`button-posted-${s.id}`}>Marked posted...</button> : (
               <div className="ss-row"><span className="ss-meta">Shared on Instagram?</span><button className="ss-btn dark sm" disabled={!canMutate} onClick={() => { setConfirmPost(false); onPosted(); }}>Yes, mark posted</button><button className="ss-btn sm" onClick={() => setConfirmPost(false)}>Cancel</button></div>
             )}
@@ -459,127 +466,55 @@ function History({ history, onPick, current }: { history: StudioStatus["history"
   );
 }
 
-function SettingsPanel({ initial, sources: initSources, onSaved }: { initial: StorySettings; sources: SourceScan | null; onSaved: (s: StorySettings) => void }) {
+function SettingsPanel({ initial, onSaved }: { initial: StorySettings; onSaved: (s: StorySettings) => void }) {
   const [s, setS] = useState<StorySettings>({ ...DEFAULT_SETTINGS, ...initial });
-  const [sources, setSources] = useState<SourceScan | null>(initSources);
-  const [busy, setBusy] = useState(""); const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  const [phone, setPhone] = useState("");
   const set = <K extends keyof StorySettings>(k: K, v: StorySettings[K]) => setS((p) => ({ ...p, [k]: v }));
-  const videos = (sources?.files || []).filter((f) => f.mimeType.startsWith("video/"));
-  const consented = s.reviewers.filter((r) => r.consent).length;
-  const canNotify = s.templateConfirmed && consented > 0 && !!s.wabaId.trim() && !!s.templateName.trim();
+  const clean = (p: string) => p.replace(/[\s-]/g, "");
+  const valid = (p: string) => /^\+?\d{8,15}$/.test(clean(p));
   const save = async () => {
-    setBusy("save"); setErr(""); setMsg("");
+    setBusy(true); setErr(""); setMsg("");
     try {
-      const out = { ...s, notifyEnabled: s.notifyEnabled && canNotify, approvedClipIds: [] };
+      // Merge so hidden saved fields (template, WABA, folders, rights) are preserved.
+      const out = { ...DEFAULT_SETTINGS, ...initial, enabled: s.enabled, prepareAt: s.prepareAt, count: s.count, notifyEnabled: s.notifyEnabled, reviewers: s.reviewers.map((r) => ({ phone: clean(r.phone), consent: r.consent })) };
       const r = await storyRequest<{ settings: StorySettings }>("saveSettings", { settings: out });
-      setS({ ...DEFAULT_SETTINGS, ...r.settings }); onSaved(r.settings); setMsg("Settings saved.");
-    } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+      setS({ ...DEFAULT_SETTINGS, ...r.settings }); onSaved(r.settings); setMsg("Saved.");
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
-  const importFile = async (file: File | undefined) => {
-    setErr(""); setMsg("");
-    if (!file) return;
-    try {
-      if (file.size > 200_000) throw new Error("Setup file is too large.");
-      const raw = JSON.parse(await file.text());
-      const src = raw && typeof raw === "object" ? (raw.settings && typeof raw.settings === "object" ? raw.settings : raw) : null;
-      if (!src) throw new Error("Setup file must be a JSON object.");
-      const str = (v: unknown, d: string) => typeof v === "string" ? v.trim() : d;
-      const reviewers = Array.isArray(src.reviewers) ? src.reviewers.map((r: unknown) => typeof r === "string" ? r : (r as { phone?: unknown })?.phone).filter((p: unknown): p is string => typeof p === "string" && /^\+?\d{8,15}$/.test(p.replace(/[\s-]/g, ""))).map((p: string) => ({ phone: p.replace(/[\s-]/g, ""), consent: false })) : s.reviewers;
-      const at = str(src.prepareAt, s.prepareAt);
-      const count = Number(src.count);
-      // Import only fills the draft. Every confirmation and switch stays off until the owner ticks it and saves.
-      setS((p) => ({ ...p,
-        prepareAt: QUARTERS.includes(at) ? at : p.prepareAt,
-        count: count >= 5 && count <= 9 ? Math.round(count) : p.count,
-        reviewers, templateName: str(src.templateName, p.templateName), templateLanguage: str(src.templateLanguage, p.templateLanguage),
-        wabaId: str(src.wabaId, p.wabaId), footageFolder: str(src.footageFolder, p.footageFolder),
-        enabled: false, notifyEnabled: false, templateConfirmed: false, rightsConfirmed: false, approvedClipIds: [],
-      }));
-      setMsg(`Loaded ${file.name}. Nothing is saved yet: review time, reviewer consent and confirmations, then press Save settings.`);
-    } catch (e) { setErr(`Could not import setup: ${(e as Error).message}`); }
-  };
-  const scan = async () => {
-    setBusy("scan"); setErr("");
-    try { const r = await storyRequest<{ sources: SourceScan }>("scanSources"); setSources(r.sources); }
-    catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
-  };
+  const bad = s.reviewers.some((r) => !valid(r.phone));
   return (
     <details className="ss-box" data-testid="panel-settings">
-      <summary className="ss-sum">{initial.rightsConfirmed ? "Setup saved. Open to change reviewers, rights or schedule" : "One-time setup: media rights, reviewers, daily time"}</summary>
+      <summary className="ss-sum">Settings</summary>
       <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 12 }}>
         {err && <div className="ss-err">{err}</div>}{msg && <div className="ss-ok">{msg}</div>}
         <div className="ss-set">
           <div className="ss-box" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <strong>Daily preparation</strong>
-            <label className="ss-check"><input type="checkbox" checked={s.enabled} onChange={(e) => set("enabled", e.target.checked)} data-testid="check-enabled" />I want a batch prepared automatically every day (Asia/Kolkata). Nothing is posted; it only waits for review.</label>
+            <label className="ss-check"><input type="checkbox" checked={s.enabled} onChange={(e) => set("enabled", e.target.checked)} data-testid="check-enabled" />Prepare a batch every day (IST). Nothing is posted.</label>
             <div className="ss-row">
               <label className="ss-lbl">Time (IST)<select className="ss-in" value={s.prepareAt} onChange={(e) => set("prepareAt", e.target.value)} data-testid="select-prepare-at">{QUARTERS.map((q) => <option key={q}>{q}</option>)}</select></label>
-              <label className="ss-lbl">Stories / day<select className="ss-in" value={s.count} onChange={(e) => set("count", Number(e.target.value))}>{[5, 6, 7, 8, 9].map((n) => <option key={n}>{n}</option>)}</select></label>
+              <label className="ss-lbl">Stories / day<select className="ss-in" value={s.count} onChange={(e) => set("count", Number(e.target.value))} data-testid="select-settings-count">{[5, 6, 7, 8, 9].map((n) => <option key={n}>{n}</option>)}</select></label>
             </div>
-            <div className="ss-meta">Events, HOD photo-led education, one promo or montage, and a trend Story only when fresh cited references exist.</div>
+            <label className="ss-check"><input type="checkbox" checked={s.notifyEnabled} onChange={(e) => set("notifyEnabled", e.target.checked)} data-testid="check-notify" />Send the review link on WhatsApp automatically when ready (optional)</label>
           </div>
-
-        </div>
-
-        <div className="ss-box" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <strong>Media rights (one-time)</strong>
-          <StoryPromoUpload />
-          <div className="ss-meta">Every generation re-scans Drive. With rights confirmed, Story Studio picks one video per batch: the exact-dated promo for an upcoming event (only when that day has one event and one promo), otherwise a 2-3 source montage of undated HOD crowd or venue footage and photos. Dated videos from other days are never used. Undated venue photos become education backgrounds. Drive audio is muted.</div>
-          <label className="ss-check"><input type="checkbox" checked={s.rightsConfirmed} onChange={(e) => set("rightsConfirmed", e.target.checked)} data-testid="check-rights" />I confirm HOD owns or is licensed to use the photos and videos in these Drive folders, including the people shown.</label>
-          {sources && <div className="ss-meta">{videos.length} video{videos.length === 1 ? "" : "s"} and {(sources.files || []).filter((f) => f.mimeType.startsWith("image/")).length} images found in the last scan.</div>}
-        </div>
-
-        <div className="ss-box" style={{ display: "flex", flexDirection: "column", gap: 10 }} data-testid="box-reviewers">
-          <strong>Reviewers</strong>
-          <div className="ss-meta">The two requested reviewer numbers. Nobody is messaged until their opt-in is ticked here and the WhatsApp template is confirmed under Advanced.</div>
-          <div className="ss-lbl">Reviewers</div>
-          {s.reviewers.length === 0 && <div className="ss-meta">No reviewers yet.</div>}
-          {s.reviewers.map((r, i) => (
-            <div key={i} className="ss-row">
-              <span className="ss-copy" style={{ userSelect: "text" }}>{r.phone}</span>
-              <label className="ss-check"><input type="checkbox" checked={r.consent} onChange={(e) => set("reviewers", s.reviewers.map((x, j) => j === i ? { ...x, consent: e.target.checked } : x))} />Opted in</label>
-              
+          <div className="ss-box" style={{ display: "flex", flexDirection: "column", gap: 10 }} data-testid="box-reviewers">
+            <strong>Reviewers</strong>
+            {s.reviewers.length === 0 && <div className="ss-meta">No reviewers yet.</div>}
+            {s.reviewers.map((r, i) => (
+              <div key={i} className="ss-row">
+                <input className="ss-in" style={{ flex: 1, minWidth: 140 }} inputMode="tel" value={r.phone} aria-invalid={!valid(r.phone)} onChange={(e) => set("reviewers", s.reviewers.map((x, j) => j === i ? { ...x, phone: e.target.value } : x))} data-testid={`input-reviewer-${i}`} />
+                <label className="ss-check"><input type="checkbox" checked={r.consent} onChange={(e) => set("reviewers", s.reviewers.map((x, j) => j === i ? { ...x, consent: e.target.checked } : x))} data-testid={`check-consent-${i}`} />Opted in</label>
+                <button className="ss-btn bad sm" onClick={() => set("reviewers", s.reviewers.filter((_, j) => j !== i))} data-testid={`button-remove-reviewer-${i}`}>Remove</button>
+              </div>
+            ))}
+            <div className="ss-row">
+              <input className="ss-in" style={{ flex: 1, minWidth: 140 }} inputMode="tel" placeholder="+91 98xxxxxxxx" value={phone} onChange={(e) => setPhone(e.target.value)} data-testid="input-new-reviewer" />
+              <button className="ss-btn sm" disabled={!valid(phone) || s.reviewers.some((r) => clean(r.phone) === clean(phone))} onClick={() => { set("reviewers", [...s.reviewers, { phone: clean(phone), consent: false }]); setPhone(""); }} data-testid="button-add-reviewer">Add</button>
             </div>
-          ))}
-        </div>
-
-        <details className="ss-box" data-testid="panel-advanced">
-          <summary className="ss-sum">Advanced configuration</summary>
-          <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 10 }}>
-        <div className="ss-row">
-          <label className="ss-btn sm" data-testid="button-import-setup">Import setup JSON<input type="file" accept="application/json,.json" hidden onChange={(e) => { importFile(e.target.files?.[0]); e.target.value = ""; }} data-testid="input-import-setup" /></label>
-          <span className="ss-meta">Loads a release setup file into this form only. Switches, consent and confirmations stay off until you tick them and save.</span>
-        </div>
-          <div className="ss-box" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <strong>Sources</strong>
-            <label className="ss-lbl">Footage folder (Drive URL or ID)<input className="ss-in" value={s.footageFolder} onChange={(e) => set("footageFolder", e.target.value)} placeholder="Blank uses existing POS event folders" data-testid="input-footage-folder" /></label>
-            <button className="ss-btn sm" disabled={!!busy} onClick={scan} data-testid="button-scan">{busy === "scan" ? "Scanning... can take a minute" : "Scan sources"}</button>
-            {sources && <>
-              {sources.folders.map((f, i) => <div key={i} className="ss-meta">{f.label} · <a href={f.url} target="_blank" rel="noopener noreferrer">open</a></div>)}
-              {sources.warnings.map((w, i) => <div key={i} className="ss-warn" style={{ padding: "5px 8px" }}>{w}</div>)}
-            </>}
           </div>
-        <div className="ss-box" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <strong>WhatsApp review notification</strong>
-          <ol className="ss-steps">
-            <li>In Meta WhatsApp Manager create a Utility template named <b>{s.templateName || "hod_story_review_ready"}</b>, language <b>{s.templateLanguage || "en"}</b>.</li>
-            <li>Body with exactly two variables: {"{{1}}"} = date, {"{{2}}"} = story count.</li>
-            <li>One URL button, type Dynamic, base URL <span className="ss-copy">{REVIEW_URL_PREFIX}</span> followed by {"{{1}}"} (the review token is appended at send time).</li>
-            <li>Wait for Meta approval, then confirm below. Only add numbers that have opted in to receive these messages.</li>
-          </ol>
-          <div className="ss-set">
-            <label className="ss-lbl">Template name<input className="ss-in" value={s.templateName} onChange={(e) => set("templateName", e.target.value)} /></label>
-            <label className="ss-lbl">Language<input className="ss-in" value={s.templateLanguage} onChange={(e) => set("templateLanguage", e.target.value)} /></label>
-            <label className="ss-lbl">WABA ID<input className="ss-in" value={s.wabaId} onChange={(e) => set("wabaId", e.target.value)} inputMode="numeric" /></label>
-          </div>
-          <label className="ss-check"><input type="checkbox" checked={s.templateConfirmed} onChange={(e) => set("templateConfirmed", e.target.checked)} data-testid="check-template" />Meta has approved this template exactly as described.</label>
-          <label className="ss-check"><input type="checkbox" disabled={!canNotify} checked={s.notifyEnabled && canNotify} onChange={(e) => set("notifyEnabled", e.target.checked)} data-testid="check-notify" />I confirm every ticked reviewer opted in and the template is Meta-approved. Send the review link on WhatsApp when a daily batch is ready{!canNotify ? " (needs approved template, WABA ID and an opted-in reviewer)" : ""}.</label>
         </div>
-
-          </div>
-        </details>
-
-        <div className="ss-row"><button className="ss-btn pink" disabled={!!busy || !QUARTERS.includes(s.prepareAt)} onClick={save} data-testid="button-save-settings">{busy === "save" ? "Saving..." : "Save settings"}</button></div>
+        <div className="ss-row"><button className="ss-btn pink" disabled={busy || bad || !QUARTERS.includes(s.prepareAt)} onClick={save} data-testid="button-save-settings">{busy ? "Saving..." : "Save settings"}</button>{bad && <span className="ss-meta">Fix invalid numbers first.</span>}</div>
       </div>
     </details>
   );
