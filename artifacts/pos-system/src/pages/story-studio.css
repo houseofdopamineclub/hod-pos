@@ -28,7 +28,7 @@
 .ss-card.sel{box-shadow:0 0 0 3px var(--pink)}
 @keyframes ss-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .ss-media{position:relative;aspect-ratio:9/16;max-height:420px;background:#1b1b1b;display:flex;align-items:center;justify-content:center;color:var(--cream);cursor:zoom-in;border:0;padding:0;width:100%;font:inherit}
-.ss-media img,.ss-media video{width:100%;height:100%;object-fit:cover;display:block}
+.ss-media img,.ss-media video{width:100%;height:100%;object-fit:contain;display:block}
 .ss-media .ph{font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;opacity:.7;padding:10px;text-align:center}
 .ss-skel{background:linear-gradient(100deg,#222 30%,#333 50%,#222 70%);background-size:300% 100%;animation:ss-sh 1.3s linear infinite}
 @keyframes ss-sh{to{background-position:-150% 0}}

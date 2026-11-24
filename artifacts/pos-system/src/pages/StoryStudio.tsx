@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./story-studio.css";
+import StoryPromoUpload from "./StoryPromoUpload";
 import {
   DEFAULT_SETTINGS, REVIEW_URL_PREFIX, dropMedia, istToday, storyMedia, storyRequest,
   type Batch, type SourceScan, type Story, type StorySettings, type StudioStatus,
@@ -462,8 +463,9 @@ function SettingsPanel({ initial, sources: initSources, onSaved }: { initial: St
 
         <div className="ss-box" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <strong>Approved video clips</strong>
-          <div className="ss-meta">Only pick footage HOD owns outright: clean, no dates, no third-party logos, no faces without consent, no copyrighted music.</div>
-          <label className="ss-check"><input type="checkbox" checked={s.rightsConfirmed} onChange={(e) => set("rightsConfirmed", e.target.checked)} data-testid="check-rights" />I confirm HOD owns the rights to the clips I select and they are clean and undated.</label>
+          <StoryPromoUpload />
+          <div className="ss-meta">Choose authorised HOD footage. Dated promo videos are used only for their matching event; undated footage may be reused. Drive audio is muted.</div>
+          <label className="ss-check"><input type="checkbox" checked={s.rightsConfirmed} onChange={(e) => set("rightsConfirmed", e.target.checked)} data-testid="check-rights" />I confirm HOD has permission to use these clips, including the people shown. Dated promos must match their event.</label>
           {!sources ? <div className="ss-meta">Scan sources to list videos.</div> : videos.length === 0 ? <div className="ss-meta">No videos found in the scanned folders.</div> : (
             <div className="ss-files">{videos.map((f) => (
               <label key={f.id}><input type="checkbox" disabled={!s.rightsConfirmed} checked={s.approvedClipIds.includes(f.id)} onChange={(e) => set("approvedClipIds", e.target.checked ? [...s.approvedClipIds, f.id] : s.approvedClipIds.filter((x) => x !== f.id))} /><span>{f.name} <small>{f.path}</small></span></label>

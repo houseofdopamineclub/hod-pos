@@ -8,9 +8,9 @@ export type StorySettings = {
 };
 export type StoryStatus = "draft" | "approved" | "rejected" | "changes_requested" | "marked_posted";
 export type Story = {
-  id: string; title: string; body: string; kind: "event" | "education" | "footage";
+  id: string; title: string; body: string; kind: "event" | "education" | "footage" | "weekly"; format?: "story" | "feed";
   eventTitle: string; eventDate: string; eventUrl: string; type: "image" | "video";
-  status: StoryStatus; sourceLabel: string; sourceLinks: string[]; audio: "none";
+  status: StoryStatus; sourceLabel: string; sourceLinks: string[]; audio: "none" | "original";
   note?: string; assetPath?: string;
 };
 export type Batch = {
