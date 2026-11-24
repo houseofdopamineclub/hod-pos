@@ -8,7 +8,7 @@ export type StorySettings = {
 };
 export type StoryStatus = "draft" | "approved" | "rejected" | "changes_requested" | "marked_posted" | "publishing" | "published" | "publish_unknown";
 export type Story = {
-  id: string; title: string; body: string; kind: "event" | "education" | "footage" | "weekly"; format?: "story" | "feed";
+  id: string; title: string; body: string; kind: "event" | "education" | "footage" | "weekly" | "photo" | "conversation"; format?: "story" | "feed";
   eventTitle: string; eventDate: string; eventUrl: string; type: "image" | "video";
   status: StoryStatus; sourceLabel: string; sourceLinks: string[]; audio: "none" | "original";
   note?: string; assetPath?: string; revising?: boolean; revisionCount?: number;
