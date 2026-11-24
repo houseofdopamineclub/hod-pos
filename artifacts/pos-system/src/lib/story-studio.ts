@@ -6,12 +6,16 @@ export type StorySettings = {
   reviewers: Reviewer[]; templateName: string; templateLanguage: string; wabaId: string;
   templateConfirmed: boolean; footageFolder: string; approvedClipIds: string[]; rightsConfirmed: boolean;
 };
-export type StoryStatus = "draft" | "approved" | "rejected" | "changes_requested" | "marked_posted";
+export type StoryStatus = "draft" | "approved" | "rejected" | "changes_requested" | "marked_posted" | "publishing" | "published" | "publish_unknown";
 export type Story = {
   id: string; title: string; body: string; kind: "event" | "education" | "footage" | "weekly"; format?: "story" | "feed";
   eventTitle: string; eventDate: string; eventUrl: string; type: "image" | "video";
   status: StoryStatus; sourceLabel: string; sourceLinks: string[]; audio: "none" | "original";
-  note?: string; assetPath?: string;
+  note?: string; assetPath?: string; revising?: boolean; revisionCount?: number;
+  original?: { title: string; body: string; style?: string; format?: string; assetPath?: string };
+  renderError?: string;
+  publish?: { state: "pending" | "success" | "error" | "unknown" | "confirmed_manually" | "cleared"; mediaId?: string; error?: string; at?: number };
+  lastRequest?: { note: string; applied?: string[]; unsupported?: string[]; summary?: string; state?: "queued" | "unsupported" | "restored"; at: number };
 };
 export type Batch = {
   id: string; date: string; status: "queued" | "generating" | "ready" | "failed"; revision: number;
@@ -20,7 +24,7 @@ export type Batch = {
 export type SourceScan = { folders: { label: string; url: string }[]; files: { id: string; name: string; mimeType: string; path: string }[]; warnings: string[] };
 export type StudioStatus = {
   settings: StorySettings; sources: SourceScan | null; batch: Batch | null;
-  history: { id: string; date: string; status: string }[]; manualPublishing: true;
+  history: { id: string; date: string; status: string }[]; manualPublishing: true; instagramConfigured?: boolean;
   schedule?: { date: string; status: string; error?: string } | null;
 };
 
