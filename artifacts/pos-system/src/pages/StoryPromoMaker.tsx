@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fmtSecs, istToday, storyRequest, type PromoEvent, type Track } from "@/lib/story-studio";
 import StoryMusicLibrary, { usePlayer, WaveCrop } from "./StoryMusicLibrary";
 
@@ -52,6 +52,8 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
   const [showLib, setShowLib] = useState(false);
   const [busy, setBusy] = useState(""); const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
   const { playing, pos, play } = usePlayer();
+  // Files already uploaded in this session: a retry after an error reuses them instead of uploading again.
+  const sent = useRef(new Map<File, { id: string; at: number }>());
 
   useEffect(() => {
     storyRequest<{ events: PromoEvent[] }>("promoEvents").then((r) => setEvents(r.events || [])).catch(() => setEvents([]));
@@ -89,12 +91,15 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
   const eventOk = mode === "listed" ? !!eventId : !!custom.date && custom.date >= istToday() && !!(custom.title.trim() || custom.artist.trim());
 
   async function upload(file: File) {
+    const done = sent.current.get(file);
+    if (done && Date.now() - done.at < 50 * 60000) return done.id;
     const r = await storyRequest<{ id: string; url: string }>("uploadStart", {
       purpose: "creative", date: istToday(), mime: mimeOf(file), size: file.size, instruction: "", rightsConfirmed: true, preserveAudio: false,
     });
     const res = await fetch(r.url, { method: "PUT", headers: { "Content-Type": mimeOf(file) }, body: file });
     if (!res.ok) throw new Error(`${file.name} did not upload. Check the connection and try again.`);
     await storyRequest("uploadFinish", { id: r.id });
+    sent.current.set(file, { id: r.id, at: Date.now() });
     return r.id;
   }
   async function create() {
@@ -116,13 +121,19 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
         try { out = await storyRequest<{ batchId: string; date: string }>("createPromo", body); }
         catch (e) { if (i === 2 || !/network/i.test((e as Error).message)) throw e; }
       }
+      sent.current.clear();
       setFiles([]); setLens([]); setArtist(null); setText(""); setDirection(""); setRights(false); setTitle("");
       setMsg("Promo received. It is shown above while it builds (about 2 minutes), then goes to review.");
       if (out) onCreated(out.batchId, out.date || istToday());
-    } catch (e) { setErr((e as Error).message); }
+    } catch (e) {
+      const kept = sent.current.size;
+      setErr((e as Error).message + (kept ? ` (${kept} file${kept > 1 ? "s" : ""} already uploaded will not be sent again.)` : ""));
+    }
     finally { setBusy(""); }
   }
 
+  const blocker = !eventOk ? (mode === "listed" ? "choose the event in step 1" : "give the custom event a title or artist and a date from today")
+    : !files.length ? "add clips or photos in step 2" : !rights ? "tick the permission box" : "";
   const soundOpts: [Sound, string][] = [["music", "Music only"], ["mix", "Music + clip sound low"], ["clip", "Clip sound only"]];
   return (
     <section className="ss-box ss-upl" data-testid="panel-promo-maker">
@@ -213,7 +224,9 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
       <div className="ss-meta">Every promo downloads both with music and without music once approved.</div>
       {err && <div className="ss-err" data-testid="text-promo-error"><span>{err}</span></div>}
       {msg && !files.length && <div className="ss-ok" data-testid="text-promo-status">{msg}</div>}
-      <div className="ss-row"><button className="ss-btn pink" disabled={!!busy || !files.length || !rights || !eventOk} onClick={create} data-testid="button-create-promo">{busy || "Make promo video"}</button></div>
+      {busy && <div className="ss-ok" role="status" data-testid="text-promo-busy"><b>{busy}</b> Keep this page open until the promo appears above.</div>}
+      {!busy && blocker && <div className="ss-meta" data-testid="text-promo-blocker">To make the promo: {blocker}</div>}
+      <div className="ss-row"><button className="ss-btn pink" disabled={!!busy || !!blocker} onClick={create} data-testid="button-create-promo">{busy || "Make promo video"}</button></div>
     </section>
   );
 }
