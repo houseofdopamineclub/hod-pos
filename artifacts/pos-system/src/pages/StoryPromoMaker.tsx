@@ -2,12 +2,27 @@ import { useEffect, useMemo, useState } from "react";
 import { fmtSecs, istToday, storyRequest, type PromoEvent, type Track } from "@/lib/story-studio";
 import StoryMusicLibrary, { usePlayer, WaveCrop } from "./StoryMusicLibrary";
 
-const MAX_FILES = 8;
+const MAX_FILES = 15;
 const isVideo = (f: File) => /^video\//.test(f.type) || /\.mov$/i.test(f.name);
 const mimeOf = (f: File) => f.type || (/\.mov$/i.test(f.name) ? "video/quicktime" : "");
 const sizeLabel = (n: number) => n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`;
 const fmtDay = (d: string) => { const [y, m, dd] = d.split("-").map(Number); return new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }); };
 type Sound = "music" | "mix" | "clip";
+
+/**
+ * Camera photos (often 15-35 MB, 8K) are shrunk in the browser to a 2400 px JPEG before upload.
+ * The video is 1080x1920, so nothing visible is lost, uploads are faster and the server stays light.
+ */
+async function shrinkPhoto(f: File): Promise<File> {
+  if (f.size < 2.5 * 1024 * 1024) return f;
+  const bmp = await createImageBitmap(f, { imageOrientation: "from-image" } as ImageBitmapOptions);
+  const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas"); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext("2d")!.drawImage(bmp, 0, 0, c.width, c.height); bmp.close();
+  const blob = await new Promise<Blob | null>((r) => c.toBlob(r, "image/jpeg", 0.9));
+  if (!blob) throw new Error(`${f.name} could not be prepared. Try exporting it as JPG.`);
+  return new File([blob], f.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+}
 
 function videoLength(f: File): Promise<number> {
   return new Promise((resolve) => {
@@ -56,11 +71,18 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
   const addFiles = async (list: FileList | null) => {
     setErr(""); setMsg("");
     const picked = Array.from(list || []);
-    const bad = picked.find((f) => !/^(video\/(mp4|quicktime)|image\/(jpeg|png))$/.test(mimeOf(f)));
-    if (bad) setErr(`${bad.name}: use MP4, MOV, JPG or PNG.`);
-    const ok = picked.filter((f) => f !== bad && (isVideo(f) ? f.size <= 180 * 1024 * 1024 : f.size <= 12 * 1024 * 1024));
-    if (ok.length < picked.length - (bad ? 1 : 0)) setErr("Videos must be under 180 MB and photos under 12 MB.");
+    const problems: string[] = [], ok: File[] = [];
+    setBusy("Preparing files...");
+    for (const f of picked) {
+      if (!/^(video\/(mp4|quicktime)|image\/(jpeg|png))$/.test(mimeOf(f))) { problems.push(`${f.name}: use MP4, MOV, JPG or PNG`); continue; }
+      if (isVideo(f)) { if (f.size > 180 * 1024 * 1024) problems.push(`${f.name}: video is ${sizeLabel(f.size)}, the limit is 180 MB (trim or export at 1080p)`); else ok.push(f); continue; }
+      try { const small = await shrinkPhoto(f); if (small.size > 12 * 1024 * 1024) problems.push(`${f.name}: photo is too large`); else ok.push(small); }
+      catch (e) { problems.push((e as Error).message); }
+    }
+    setBusy("");
     const room = ok.slice(0, MAX_FILES - files.length);
+    if (ok.length > room.length) problems.push(`Only ${MAX_FILES} files per promo; ${ok.length - room.length} were left out`);
+    if (problems.length) setErr(problems.join(" · "));
     const d = await Promise.all(room.map((f) => isVideo(f) ? videoLength(f) : Promise.resolve(0)));
     setFiles((cur) => [...cur, ...room]); setLens((cur) => [...cur, ...d]);
   };
@@ -142,7 +164,7 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
       <div className="ss-promo-step"><b>2 · Footage</b>
         <label className="ss-file" data-testid="label-promo-files">
           <input type="file" multiple accept="video/mp4,video/quicktime,.mov,image/jpeg,image/png" disabled={!!busy || files.length >= MAX_FILES} onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} data-testid="input-promo-files" />
-          <span>{files.length ? "Add more clips or photos" : "Raw clips and photos (MP4 / MOV / JPG / PNG)"}</span>
+          <span>{files.length ? `Add more clips or photos (${files.length}/${MAX_FILES})` : `Raw clips and photos, up to ${MAX_FILES} (MP4 / MOV / JPG / PNG)`}</span>
         </label>
         {files.length > 0 && (
           <ul className="ss-flist">{files.map((f, i) => (
@@ -151,7 +173,7 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
           </ul>
         )}
         <label className="ss-file ss-file-sm" data-testid="label-promo-artist">
-          <input type="file" accept="image/jpeg,image/png" disabled={!!busy} onChange={(e) => { const f = e.target.files?.[0]; if (f && f.size <= 12 * 1024 * 1024) setArtist(f); e.target.value = ""; }} data-testid="input-promo-artist-photo" />
+          <input type="file" accept="image/jpeg,image/png" disabled={!!busy} onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; try { setArtist(await shrinkPhoto(f)); } catch (x) { setErr((x as Error).message); } }} data-testid="input-promo-artist-photo" />
           <span>{artist ? `Artist photo: ${artist.name}` : mode === "listed" && ev?.hasPoster ? "Artist photo (optional, else the event poster is used)" : "Artist photo (optional)"}</span>
         </label>
         {artist && <button className="ss-btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setArtist(null)}>Remove artist photo</button>}
