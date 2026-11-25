@@ -8,12 +8,15 @@ export type StorySettings = {
 };
 export type StoryStatus = "draft" | "approved" | "rejected" | "changes_requested" | "marked_posted" | "publishing" | "published" | "publish_unknown";
 export type Story = {
-  id: string; title: string; body: string; kind: "event" | "education" | "footage" | "weekly" | "photo" | "conversation"; format?: "story" | "feed";
+  id: string; title: string; body: string; kind: "event" | "education" | "footage" | "weekly" | "photo" | "conversation" | "promo"; format?: "story" | "feed";
   eventTitle: string; eventDate: string; eventUrl: string; type: "image" | "video";
   status: StoryStatus; sourceLabel: string; sourceLinks: string[]; audio: "none" | "original";
   note?: string; assetPath?: string; thumbnailPath?: string; revising?: boolean; revisionCount?: number;
   original?: { title: string; body: string; style?: string; format?: string; assetPath?: string };
   renderError?: string;
+  silentPath?: string; customEvent?: boolean;
+  promo?: { look: string; logo: string; sound: "music" | "mix" | "clip"; copy: { title: string; artist: string; lines: string[] }; music: { trackId: string; name: string; safeForAds: boolean; start: number; auto?: boolean } | null };
+  promoFacts?: { duration: number; bpm: number; shots: number; sound: string };
   publish?: { state: "pending" | "success" | "error" | "unknown" | "confirmed_manually" | "cleared"; mediaId?: string; error?: string; at?: number };
   lastRequest?: { note: string; applied?: string[]; unsupported?: string[]; summary?: string; state?: "queued" | "unsupported" | "restored"; at: number };
 };
@@ -65,11 +68,11 @@ export async function storyRequest<T = Record<string, unknown>>(action: string, 
 // Signed media URLs live only in memory for this tab session; refetched before expiry.
 const mediaCache = new Map<string, { url: string; filename: string; at: number }>();
 const MEDIA_TTL = 8 * 60 * 1000;
-export async function storyMedia(batchId: string, id: string, revision: number, download = false, thumbnail = false) {
-  const key = `${batchId}:${id}:${revision}:${download ? "d" : thumbnail ? "t" : "v"}`;
+export async function storyMedia(batchId: string, id: string, revision: number, download = false, thumbnail = false, noMusic = false) {
+  const key = `${batchId}:${id}:${revision}:${download ? "d" : thumbnail ? "t" : "v"}${noMusic ? "n" : ""}`;
   const hit = mediaCache.get(key);
   if (hit && Date.now() - hit.at < MEDIA_TTL) return hit;
-  const r = await storyRequest<{ url: string; filename: string }>("media", { batchId, id, ...(download ? { download: true } : {}), ...(thumbnail && !download ? { thumbnail: true } : {}) });
+  const r = await storyRequest<{ url: string; filename: string }>("media", { batchId, id, ...(download ? { download: true } : {}), ...(thumbnail && !download ? { thumbnail: true } : {}), ...(noMusic ? { variant: "nomusic" } : {}) });
   const entry = { url: r.url, filename: r.filename, at: Date.now() };
   mediaCache.set(key, entry);
   return entry;
@@ -77,3 +80,16 @@ export async function storyMedia(batchId: string, id: string, revision: number, 
 export const dropMedia = (batchId: string, id: string) => {
   for (const k of [...mediaCache.keys()]) if (k.startsWith(`${batchId}:${id}:`)) mediaCache.delete(k);
 };
+
+/** Starts a browser download of a signed media URL. */
+export function saveFile(url: string, filename: string) {
+  const a = document.createElement("a"); a.href = url; a.download = filename; a.rel = "noopener noreferrer"; a.target = "_self";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+export type Track = {
+  id: string; name: string; moods: string[]; safeForAds: boolean; state: "pending" | "ready" | "failed"; error: string;
+  duration: number; bpm: number; firstBeat: number; drop: number; suggestedStart: number; peaks: number[]; createdAt: number; lastUsedAt: number; size: number;
+};
+export type PromoEvent = { id: string; title: string; date: string; time: string; artist: string; hasPoster: boolean };
+export const fmtSecs = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;

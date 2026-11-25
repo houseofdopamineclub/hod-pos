@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./story-studio.css";
-import StoryUploadCreate from "./StoryUploadCreate";
+import StoryPromoMaker from "./StoryPromoMaker";
 import {
-  DEFAULT_SETTINGS, dropMedia, istToday, storyMedia, storyRequest,
+  DEFAULT_SETTINGS, dropMedia, istToday, saveFile, storyMedia, storyRequest,
   type Batch, type Story, type StorySettings, type StudioStatus,
 } from "@/lib/story-studio";
 
@@ -193,7 +193,7 @@ export default function StoryStudio() {
 
       {status && <History history={status.history} onPick={setDate} current={date} />}
       <HistoryTabs />
-      <StoryUploadCreate onCreated={(id, d) => { setNotice(""); if (d !== dateRef.current) setDate(d); else refreshBatch(id).catch(() => undefined); }} />
+      <StoryPromoMaker onCreated={(id, d) => { setNotice(""); if (d !== dateRef.current) setDate(d); else refreshBatch(id).catch(() => undefined); }} />
       {status && <SettingsPanel initial={status.settings} onSaved={(s) => setStatus({ ...status, settings: s })} />}
 
       {viewer && batch && <Viewer s={viewer} batch={batch} onClose={() => setViewer(null)} />}
@@ -307,13 +307,11 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
   const [confirmPost, setConfirmPost] = useState(false);
   const [linkFail, setLinkFail] = useState(false);
   const pending = (s.status === "draft" || s.status === "changes_requested") && !s.revising;
-  const download = async () => {
-    try {
-      const m = await storyMedia(batch.id, s.id, batch.revision, true);
-      const a = document.createElement("a"); a.href = m.url; a.download = m.filename; a.rel = "noopener noreferrer"; a.target = "_self";
-      document.body.appendChild(a); a.click(); a.remove();
-    } catch (e) { setError((e as Error).message); }
+  const download = async (noMusic = false) => {
+    try { const m = await storyMedia(batch.id, s.id, batch.revision, true, false, noMusic); saveFile(m.url, m.filename); }
+    catch (e) { setError((e as Error).message); }
   };
+  const twoCopies = s.kind === "promo" && !!s.silentPath;
   return (
     <article className={`ss-card${selected ? " sel" : ""}`} data-testid={`card-story-${s.id}`}>
       <button className="ss-media" onClick={onView} aria-label={`Open ${s.title} full screen`}>
@@ -328,7 +326,8 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
         </div>
         <h3>{s.title}</h3>
         <p>{s.body}</p>
-        {s.eventTitle && <div className="ss-meta">{s.eventTitle}{s.eventDate ? ` · ${s.eventDate}` : ""}</div>}
+        {s.eventTitle && <div className="ss-meta">{s.eventTitle}{s.eventDate ? ` · ${s.eventDate}` : ""}{s.customEvent ? " · custom event" : ""}</div>}
+        {s.kind === "promo" && s.promo && <div className="ss-meta" data-testid={`promo-facts-${s.id}`}>{s.promo.look} look · {s.promo.sound === "mix" ? "music + clip sound" : s.promo.sound === "clip" ? "clip sound" : "music"}{s.promo.music ? ` · ${s.promo.music.name}${s.promo.music.safeForAds ? " (safe for ads)" : ""}` : ""}{s.promoFacts ? ` · ${Math.round(s.promoFacts.duration)} s` : ""}</div>}
         {s.renderError && <div className="ss-err" data-testid={`render-error-${s.id}`}><span>{s.renderError}</span></div>}
         {s.status === "publishing" && <div className="ss-ok" data-testid={`publishing-${s.id}`}>Publishing to Instagram. Do not retry.</div>}
         {s.status === "published" && <div className="ss-ok" data-testid={`published-${s.id}`}>Published to Instagram{s.publish?.mediaId ? ` · media ${s.publish.mediaId}` : ""}.</div>}
@@ -363,7 +362,8 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
         {s.status === "approved" && (
           <div className="ss-box" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 6, background: "#fff" }}>
             <div className="ss-row">
-              <button className="ss-btn pink sm" onClick={download} data-testid={`button-download-${s.id}`}>Download</button>
+              <button className="ss-btn pink sm" onClick={() => download()} data-testid={`button-download-${s.id}`}>{twoCopies ? "Download with music" : "Download"}</button>
+              {twoCopies && <button className="ss-btn sm" onClick={() => download(true)} data-testid={`button-download-nomusic-${s.id}`}>Without music</button>}
               {s.eventUrl && <button className="ss-btn sm" onClick={async () => { const ok = await copyText(s.eventUrl); setLinkFail(!ok); if (ok) setNotice("Event link copied."); }}>Copy link</button>}
             </div>
             {linkFail && <div className="ss-meta">Clipboard blocked.</div>}
@@ -372,7 +372,7 @@ function StoryCard({ onResolve, s, pos, total, batch, canMutate, selected, onSel
             )}
           </div>
         )}
-        {(s.status === "marked_posted" || s.status === "published") && <button className="ss-btn sm" onClick={download}>Download again</button>}
+        {(s.status === "marked_posted" || s.status === "published") && <div className="ss-row"><button className="ss-btn sm" onClick={() => download()}>Download again</button>{twoCopies && <button className="ss-btn sm" onClick={() => download(true)}>Without music</button>}</div>}
 
         {pending && (
           asking ? (
@@ -461,31 +461,42 @@ function NotifyDialog({ reviewers, busy, onClose, onSend }: { reviewers: number;
 }
 
 type ApprovedItem = { batchId: string; date: string; revision: number; story: Story };
-type DownloadItem = { id: string; batchId: string; storyId: string; date: string; filename: string; title: string; kind: string; type: string; at: number };
-/** Approved Stories across days, and every past download, both re-downloadable. */
+type DownloadItem = { id: string; batchId: string; storyId: string; date: string; filename: string; title: string; kind: string; type: string; variant?: string; at: number };
+const monthLabel = (m: string) => { const [y, mm] = m.split("-").map(Number); return new Date(Date.UTC(y, mm - 1, 1)).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" }); };
+/** Approved Stories across every date (paged, filterable), and every past download, both re-downloadable. */
 function HistoryTabs() {
   const [open, setOpen] = useState<"" | "approved" | "downloads">("");
   const [approved, setApproved] = useState<ApprovedItem[] | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [eventsSeen, setEventsSeen] = useState<string[]>([]);
+  const [month, setMonth] = useState(""); const [eventF, setEventF] = useState("");
   const [downloads, setDownloads] = useState<DownloadItem[] | null>(null);
   const [err, setErr] = useState(""); const [busy, setBusy] = useState("");
+  const loadApproved = async (more: boolean) => {
+    const r = await storyRequest<{ items: ApprovedItem[]; cursor: string | null; events: string[] }>("approvedHistory", { month, event: eventF, ...(more && cursor ? { cursor } : {}) });
+    setApproved((cur) => more && cur ? [...cur, ...r.items] : r.items);
+    setCursor(r.cursor);
+    setEventsSeen((cur) => [...new Set([...(more ? cur : eventF ? cur : []), ...r.events])].sort());
+  };
   useEffect(() => {
     if (!open) return;
     let live = true; setErr("");
     const req = open === "approved"
-      ? storyRequest<{ items: ApprovedItem[] }>("approvedHistory").then((r) => { if (live) setApproved(r.items || []); })
+      ? (setApproved(null), loadApproved(false))
       : storyRequest<{ items: DownloadItem[] }>("downloads").then((r) => { if (live) setDownloads(r.items || []); });
     req.catch((e) => { if (live) setErr((e as Error).message); });
     return () => { live = false; };
-  }, [open]);
-  const get = async (key: string, batchId: string, storyId: string, revision: number) => {
+  }, [open, month, eventF]);
+  const get = async (key: string, batchId: string, storyId: string, revision: number, noMusic = false) => {
     setBusy(key); setErr("");
     try {
-      const m = await storyMedia(batchId, storyId, revision, true);
-      const a = document.createElement("a"); a.href = m.url; a.download = m.filename; a.rel = "noopener"; document.body.appendChild(a); a.click(); a.remove();
+      const m = await storyMedia(batchId, storyId, revision, true, false, noMusic);
+      saveFile(m.url, m.filename);
       if (open === "downloads") storyRequest<{ items: DownloadItem[] }>("downloads").then((r) => setDownloads(r.items || [])).catch(() => undefined);
     } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
   };
   const byDay = <T extends { date: string }>(list: T[]) => list.reduce<[string, T[]][]>((acc, it) => { const last = acc[acc.length - 1]; if (last && last[0] === it.date) last[1].push(it); else acc.push([it.date, [it]]); return acc; }, []);
+  const months = useMemo(() => { const out: string[] = []; const d = new Date(Date.now() + 5.5 * 3600e3); for (let i = 0; i < 24; i++) { out.push(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - i, 1)).toISOString().slice(0, 7)); } return out; }, []);
   return (
     <section className="ss-box ss-hist" data-testid="panel-history">
       <div className="ss-row" style={{ justifyContent: "space-between" }}>
@@ -496,24 +507,34 @@ function HistoryTabs() {
         </div>
       </div>
       {err && <div className="ss-err" style={{ marginTop: 10 }}>{err}</div>}
-      {open === "approved" && (approved === null ? <div className="ss-meta" style={{ marginTop: 10 }}>Loading...</div> : approved.length === 0 ? <div className="ss-meta" style={{ marginTop: 10 }}>No approved Stories yet.</div> :
-        byDay(approved).map(([d, items]) => (
-          <div key={d} className="ss-hday"><div className="ss-hdate">{fmtDate(d)}</div>
-            {items.map((it) => { const k = it.batchId + it.story.id; return (
-              <div key={k} className="ss-hrow" data-testid={`row-approved-${it.batchId}-${it.story.id}`}>
-                <span className="ss-chip">{it.story.kind || "story"}</span><span className="nm">{it.story.title}</span>
-                <span className={`ss-chip st-${it.story.status}`}>{STATUS_LABEL[it.story.status]}</span>
-                <button className="ss-btn pink sm" disabled={!!busy} onClick={() => get(k, it.batchId, it.story.id, it.revision)} data-testid={`button-history-download-${it.batchId}-${it.story.id}`}>{busy === k ? "..." : "Download"}</button>
-              </div>); })}
-          </div>)))}
+      {open === "approved" && (
+        <div className="ss-row" style={{ marginTop: 10 }}>
+          <select className="ss-in" value={month} onChange={(e) => setMonth(e.target.value)} data-testid="select-history-month"><option value="">All dates</option>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</select>
+          <select className="ss-in" style={{ flex: 1, minWidth: 160 }} value={eventF} onChange={(e) => setEventF(e.target.value)} data-testid="select-history-event"><option value="">All events</option>{[...new Set([...eventsSeen, ...(eventF ? [eventF] : [])])].map((e) => <option key={e} value={e}>{e}</option>)}</select>
+        </div>
+      )}
+      {open === "approved" && (approved === null ? <div className="ss-meta" style={{ marginTop: 10 }}>Loading...</div> : approved.length === 0 && !cursor ? <div className="ss-meta" style={{ marginTop: 10 }}>No approved Stories{month || eventF ? " match these filters" : " yet"}.</div> :
+        <>
+          {byDay(approved).map(([d, items]) => (
+            <div key={d} className="ss-hday"><div className="ss-hdate">{fmtDate(d)}</div>
+              {items.map((it) => { const k = it.batchId + it.story.id; const two = it.story.kind === "promo" && !!it.story.silentPath; return (
+                <div key={k} className="ss-hrow" data-testid={`row-approved-${it.batchId}-${it.story.id}`}>
+                  <span className="ss-chip">{it.story.kind || "story"}</span><span className="nm">{it.story.title}{it.story.eventTitle ? <small className="ss-meta"> · {it.story.eventTitle}</small> : null}</span>
+                  <span className={`ss-chip st-${it.story.status}`}>{STATUS_LABEL[it.story.status]}</span>
+                  <button className="ss-btn pink sm" disabled={!!busy} onClick={() => get(k, it.batchId, it.story.id, it.revision)} data-testid={`button-history-download-${it.batchId}-${it.story.id}`}>{busy === k ? "..." : two ? "With music" : "Download"}</button>
+                  {two && <button className="ss-btn sm" disabled={!!busy} onClick={() => get(k + "n", it.batchId, it.story.id, it.revision, true)} data-testid={`button-history-nomusic-${it.batchId}-${it.story.id}`}>{busy === k + "n" ? "..." : "No music"}</button>}
+                </div>); })}
+            </div>))}
+          {cursor && <div className="ss-row" style={{ marginTop: 10 }}><button className="ss-btn sm" disabled={busy === "more"} onClick={async () => { setBusy("more"); try { await loadApproved(true); } catch (e) { setErr((e as Error).message); } finally { setBusy(""); } }} data-testid="button-history-more">{busy === "more" ? "Loading..." : "Load more"}</button></div>}
+        </>)}
       {open === "downloads" && (downloads === null ? <div className="ss-meta" style={{ marginTop: 10 }}>Loading...</div> : downloads.length === 0 ? <div className="ss-meta" style={{ marginTop: 10 }}>Nothing downloaded yet.</div> :
         byDay(downloads).map(([d, items]) => (
           <div key={d} className="ss-hday"><div className="ss-hdate">{fmtDate(d)}</div>
             {items.map((it) => (
               <div key={it.id} className="ss-hrow" data-testid={`row-download-${it.id}`}>
-                <span className="ss-chip">{it.kind || it.type || "story"}</span><span className="nm">{it.title || it.filename}</span>
+                <span className="ss-chip">{it.kind || it.type || "story"}</span><span className="nm">{it.title || it.filename}{it.variant === "nomusic" ? " (no music)" : ""}</span>
                 <small className="ss-meta">{new Date(it.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</small>
-                <button className="ss-btn sm" disabled={!!busy} onClick={() => get(it.id, it.batchId, it.storyId, 0)} data-testid={`button-redownload-${it.id}`}>{busy === it.id ? "..." : "Download again"}</button>
+                <button className="ss-btn sm" disabled={!!busy} onClick={() => get(it.id, it.batchId, it.storyId, 0, it.variant === "nomusic")} data-testid={`button-redownload-${it.id}`}>{busy === it.id ? "..." : "Download again"}</button>
               </div>))}
           </div>)))}
     </section>
