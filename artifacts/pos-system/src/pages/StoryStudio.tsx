@@ -151,7 +151,7 @@ export default function StoryStudio() {
         <>
           <BatchBar batch={batch} expired={expired} busy={busy} share={share} setShare={setShare} run={run} onNotify={() => setNotifyOpen(true)} notifyReady={stories.some((x) => ["approved", "marked_posted", "published"].includes(x.status)) && !!status?.settings.reviewers.some((r) => r.consent)} sentOnce={notifySent} setNotice={setNotice} />
           {batch.status === "failed" ? (
-            <div className="ss-err" data-testid="status-failed"><span>Generation failed: {batch.error || "unknown error"}. Nothing was published.</span><button className="ss-btn pink sm" disabled={!!busy || expired} onClick={generate}>Regenerate batch</button></div>
+            <div className="ss-err" data-testid="status-failed"><span>Generation failed: {batch.error || "unknown error"}. Nothing was published.</span><button className="ss-btn pink sm" disabled={!!busy || expired} onClick={batch.id.startsWith("upload_") ? () => document.querySelector('[data-testid="panel-upload-create"]')?.scrollIntoView({ behavior: "smooth" }) : generate}>{batch.id.startsWith("upload_") ? "Upload again" : "Regenerate batch"}</button></div>
           ) : batch.status !== "ready" && !stories.some((x) => x.revising) ? (
             <div className="ss-empty" data-testid="status-generating"><h3>{batch.status === "queued" ? "Queued" : "Building Stories"}</h3><p>Checking every 5 seconds.</p></div>
           ) : (
@@ -192,7 +192,8 @@ export default function StoryStudio() {
       )}
 
       {status && <History history={status.history} onPick={setDate} current={date} />}
-      <StoryUploadCreate onCreated={(id) => { if (date === dateRef.current) refreshBatch(id).catch(() => undefined); setNotice("Upload received. Building the Story."); }} />
+      <HistoryTabs />
+      <StoryUploadCreate onCreated={(id, d) => { setNotice(""); if (d !== dateRef.current) setDate(d); else refreshBatch(id).catch(() => undefined); }} />
       {status && <SettingsPanel initial={status.settings} onSaved={(s) => setStatus({ ...status, settings: s })} />}
 
       {viewer && batch && <Viewer s={viewer} batch={batch} onClose={() => setViewer(null)} />}
@@ -456,6 +457,66 @@ function NotifyDialog({ reviewers, busy, onClose, onSend }: { reviewers: number;
         <div className="ss-row" style={{ marginTop: 12 }}><button className="ss-btn dark" disabled={!ok || busy || !reviewers} onClick={onSend} data-testid="button-confirm-notify">{busy ? "Sending..." : "Send"}</button><button className="ss-btn" onClick={onClose}>Cancel</button></div>
       </div>
     </div>
+  );
+}
+
+type ApprovedItem = { batchId: string; date: string; revision: number; story: Story };
+type DownloadItem = { id: string; batchId: string; storyId: string; date: string; filename: string; title: string; kind: string; type: string; at: number };
+/** Approved Stories across days, and every past download, both re-downloadable. */
+function HistoryTabs() {
+  const [open, setOpen] = useState<"" | "approved" | "downloads">("");
+  const [approved, setApproved] = useState<ApprovedItem[] | null>(null);
+  const [downloads, setDownloads] = useState<DownloadItem[] | null>(null);
+  const [err, setErr] = useState(""); const [busy, setBusy] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    let live = true; setErr("");
+    const req = open === "approved"
+      ? storyRequest<{ items: ApprovedItem[] }>("approvedHistory").then((r) => { if (live) setApproved(r.items || []); })
+      : storyRequest<{ items: DownloadItem[] }>("downloads").then((r) => { if (live) setDownloads(r.items || []); });
+    req.catch((e) => { if (live) setErr((e as Error).message); });
+    return () => { live = false; };
+  }, [open]);
+  const get = async (key: string, batchId: string, storyId: string, revision: number) => {
+    setBusy(key); setErr("");
+    try {
+      const m = await storyMedia(batchId, storyId, revision, true);
+      const a = document.createElement("a"); a.href = m.url; a.download = m.filename; a.rel = "noopener"; document.body.appendChild(a); a.click(); a.remove();
+      if (open === "downloads") storyRequest<{ items: DownloadItem[] }>("downloads").then((r) => setDownloads(r.items || [])).catch(() => undefined);
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  };
+  const byDay = <T extends { date: string }>(list: T[]) => list.reduce<[string, T[]][]>((acc, it) => { const last = acc[acc.length - 1]; if (last && last[0] === it.date) last[1].push(it); else acc.push([it.date, [it]]); return acc; }, []);
+  return (
+    <section className="ss-box ss-hist" data-testid="panel-history">
+      <div className="ss-row" style={{ justifyContent: "space-between" }}>
+        <strong className="ss-sum">History</strong>
+        <div className="ss-tabs" role="tablist">
+          <button role="tab" className="ss-tab" aria-selected={open === "approved"} onClick={() => setOpen(open === "approved" ? "" : "approved")} data-testid="tab-history-approved">Approved</button>
+          <button role="tab" className="ss-tab" aria-selected={open === "downloads"} onClick={() => setOpen(open === "downloads" ? "" : "downloads")} data-testid="tab-history-downloads">Downloads</button>
+        </div>
+      </div>
+      {err && <div className="ss-err" style={{ marginTop: 10 }}>{err}</div>}
+      {open === "approved" && (approved === null ? <div className="ss-meta" style={{ marginTop: 10 }}>Loading...</div> : approved.length === 0 ? <div className="ss-meta" style={{ marginTop: 10 }}>No approved Stories yet.</div> :
+        byDay(approved).map(([d, items]) => (
+          <div key={d} className="ss-hday"><div className="ss-hdate">{fmtDate(d)}</div>
+            {items.map((it) => { const k = it.batchId + it.story.id; return (
+              <div key={k} className="ss-hrow" data-testid={`row-approved-${it.batchId}-${it.story.id}`}>
+                <span className="ss-chip">{it.story.kind || "story"}</span><span className="nm">{it.story.title}</span>
+                <span className={`ss-chip st-${it.story.status}`}>{STATUS_LABEL[it.story.status]}</span>
+                <button className="ss-btn pink sm" disabled={!!busy} onClick={() => get(k, it.batchId, it.story.id, it.revision)} data-testid={`button-history-download-${it.batchId}-${it.story.id}`}>{busy === k ? "..." : "Download"}</button>
+              </div>); })}
+          </div>)))}
+      {open === "downloads" && (downloads === null ? <div className="ss-meta" style={{ marginTop: 10 }}>Loading...</div> : downloads.length === 0 ? <div className="ss-meta" style={{ marginTop: 10 }}>Nothing downloaded yet.</div> :
+        byDay(downloads).map(([d, items]) => (
+          <div key={d} className="ss-hday"><div className="ss-hdate">{fmtDate(d)}</div>
+            {items.map((it) => (
+              <div key={it.id} className="ss-hrow" data-testid={`row-download-${it.id}`}>
+                <span className="ss-chip">{it.kind || it.type || "story"}</span><span className="nm">{it.title || it.filename}</span>
+                <small className="ss-meta">{new Date(it.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</small>
+                <button className="ss-btn sm" disabled={!!busy} onClick={() => get(it.id, it.batchId, it.storyId, 0)} data-testid={`button-redownload-${it.id}`}>{busy === it.id ? "..." : "Download again"}</button>
+              </div>))}
+          </div>)))}
+    </section>
   );
 }
 
