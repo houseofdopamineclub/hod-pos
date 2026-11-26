@@ -460,6 +460,62 @@ function NotifyDialog({ reviewers, busy, onClose, onSend }: { reviewers: number;
   );
 }
 
+type Preview = { batchId: string; storyId: string; revision: number; type: string; thumb: boolean; title: string; two: boolean; dlKey: string; noMusic?: boolean };
+/** Small preview in History rows; fetched only when the row scrolls into view. */
+function HistThumb({ p, onOpen }: { p: Preview; onOpen: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [seen, setSeen] = useState(false); const [url, setUrl] = useState(""); const [bad, setBad] = useState(false);
+  useEffect(() => {
+    const el = ref.current; if (!el || seen) return;
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); } }, { rootMargin: "200px" });
+    io.observe(el); return () => io.disconnect();
+  }, [seen]);
+  useEffect(() => {
+    if (!seen) return; let live = true;
+    const video = p.type === "video";
+    storyMedia(p.batchId, p.storyId, p.revision, false, video && p.thumb).then((m) => live && setUrl(m.url)).catch(() => live && setBad(true));
+    return () => { live = false; };
+  }, [seen, p.batchId, p.storyId, p.revision, p.type, p.thumb]);
+  return (
+    <button ref={ref} className="ss-hthumb" onClick={onOpen} aria-label={`Preview ${p.title}`} data-testid={`button-history-preview-${p.batchId}-${p.storyId}`}>
+      {bad ? <span>?</span> : !url ? null : p.type === "video" && !p.thumb
+        ? <video src={`${url}#t=0.5`} muted playsInline preload="metadata" />
+        : <img src={url} alt="" loading="lazy" onError={() => setBad(true)} />}
+      {p.type === "video" && <i aria-hidden>▶</i>}
+    </button>
+  );
+}
+/** Full-size preview with download buttons, so you see exactly what you download. */
+function HistViewer({ p, busy, onClose, onDownload }: { p: Preview; busy: string; onClose: () => void; onDownload: (noMusic: boolean) => void }) {
+  const [url, setUrl] = useState(""); const [err, setErr] = useState("");
+  useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  useEffect(() => {
+    let live = true;
+    storyMedia(p.batchId, p.storyId, p.revision).then((m) => live && setUrl(m.url)).catch((e) => live && setErr((e as Error).message));
+    return () => { live = false; };
+  }, [p.batchId, p.storyId, p.revision]);
+  return (
+    <div className="ss-modal" onClick={onClose} role="dialog" aria-modal="true" data-testid="dialog-history-preview">
+      <div className="in" onClick={(e) => e.stopPropagation()}>
+        <div style={{ position: "relative", minHeight: 300, display: "flex", justifyContent: "center", alignItems: "center", color: "#F4F4F0" }}>
+          {err ? <span>{err}</span> : !url ? <span>Loading preview...</span> : p.type === "video"
+            ? <video src={url} controls autoPlay playsInline loop data-testid="video-history-preview" />
+            : <img src={url} alt={p.title} data-testid="img-history-preview" />}
+        </div>
+        <div className="ss-row" style={{ justifyContent: "space-between", color: "#F4F4F0", gap: 8 }}>
+          <strong style={{ flex: 1, minWidth: 0 }}>{p.title}{p.noMusic ? " (no music)" : ""}</strong>
+          {p.two ? <>
+            <button className="ss-btn pink sm" disabled={!!busy} onClick={() => onDownload(false)} data-testid="button-preview-download">{busy === p.dlKey ? "..." : "With music"}</button>
+            <button className="ss-btn sm" disabled={!!busy} onClick={() => onDownload(true)} data-testid="button-preview-nomusic">{busy === p.dlKey + "n" ? "..." : "No music"}</button>
+          </> : <button className="ss-btn pink sm" disabled={!!busy} onClick={() => onDownload(!!p.noMusic)} data-testid="button-preview-download">{busy === p.dlKey ? "..." : "Download"}</button>}
+          <button className="ss-btn sm" onClick={onClose} data-testid="button-preview-close">Close</button>
+        </div>
+        {p.two && <small className="ss-meta" style={{ color: "#F4F4F0" }}>Preview plays the with-music version.</small>}
+      </div>
+    </div>
+  );
+}
+
 type ApprovedItem = { batchId: string; date: string; revision: number; story: Story };
 type DownloadItem = { id: string; batchId: string; storyId: string; date: string; filename: string; title: string; kind: string; type: string; variant?: string; at: number };
 const monthLabel = (m: string) => { const [y, mm] = m.split("-").map(Number); return new Date(Date.UTC(y, mm - 1, 1)).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" }); };
@@ -472,6 +528,7 @@ function HistoryTabs() {
   const [month, setMonth] = useState(""); const [eventF, setEventF] = useState("");
   const [downloads, setDownloads] = useState<DownloadItem[] | null>(null);
   const [err, setErr] = useState(""); const [busy, setBusy] = useState("");
+  const [preview, setPreview] = useState<Preview | null>(null);
   const loadApproved = async (more: boolean) => {
     const r = await storyRequest<{ items: ApprovedItem[]; cursor: string | null; events: string[] }>("approvedHistory", { month, event: eventF, ...(more && cursor ? { cursor } : {}) });
     setApproved((cur) => more && cur ? [...cur, ...r.items] : r.items);
@@ -519,6 +576,7 @@ function HistoryTabs() {
             <div key={d} className="ss-hday"><div className="ss-hdate">{fmtDate(d)}</div>
               {items.map((it) => { const k = it.batchId + it.story.id; const two = it.story.kind === "promo" && !!it.story.silentPath; return (
                 <div key={k} className="ss-hrow" data-testid={`row-approved-${it.batchId}-${it.story.id}`}>
+                  <HistThumb p={{ batchId: it.batchId, storyId: it.story.id, revision: it.revision, type: it.story.type || "image", thumb: !!it.story.thumbnailPath, title: it.story.title, two, dlKey: k }} onOpen={() => setPreview({ batchId: it.batchId, storyId: it.story.id, revision: it.revision, type: it.story.type || "image", thumb: !!it.story.thumbnailPath, title: it.story.title, two, dlKey: k })} />
                   <span className="ss-chip">{it.story.kind || "story"}</span><span className="nm">{it.story.title}{it.story.eventTitle ? <small className="ss-meta"> · {it.story.eventTitle}</small> : null}</span>
                   <span className={`ss-chip st-${it.story.status}`}>{STATUS_LABEL[it.story.status]}</span>
                   <button className="ss-btn pink sm" disabled={!!busy} onClick={() => get(k, it.batchId, it.story.id, it.revision)} data-testid={`button-history-download-${it.batchId}-${it.story.id}`}>{busy === k ? "..." : two ? "With music" : "Download"}</button>
@@ -532,11 +590,15 @@ function HistoryTabs() {
           <div key={d} className="ss-hday"><div className="ss-hdate">{fmtDate(d)}</div>
             {items.map((it) => (
               <div key={it.id} className="ss-hrow" data-testid={`row-download-${it.id}`}>
+                <HistThumb p={{ batchId: it.batchId, storyId: it.storyId, revision: 0, type: it.type || (/\.mp4$/i.test(it.filename) ? "video" : "image"), thumb: false, title: it.title || it.filename, two: false, dlKey: it.id, noMusic: it.variant === "nomusic" }}
+                  onOpen={() => setPreview({ batchId: it.batchId, storyId: it.storyId, revision: 0, type: it.type || (/\.mp4$/i.test(it.filename) ? "video" : "image"), thumb: false, title: it.title || it.filename, two: false, dlKey: it.id, noMusic: it.variant === "nomusic" })} />
                 <span className="ss-chip">{it.kind || it.type || "story"}</span><span className="nm">{it.title || it.filename}{it.variant === "nomusic" ? " (no music)" : ""}</span>
                 <small className="ss-meta">{new Date(it.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</small>
                 <button className="ss-btn sm" disabled={!!busy} onClick={() => get(it.id, it.batchId, it.storyId, 0, it.variant === "nomusic")} data-testid={`button-redownload-${it.id}`}>{busy === it.id ? "..." : "Download again"}</button>
               </div>))}
           </div>)))}
+      {preview && <HistViewer p={preview} busy={busy} onClose={() => setPreview(null)}
+        onDownload={(noMusic) => get(preview.dlKey + (noMusic && preview.two ? "n" : ""), preview.batchId, preview.storyId, preview.revision, noMusic)} />}
     </section>
   );
 }

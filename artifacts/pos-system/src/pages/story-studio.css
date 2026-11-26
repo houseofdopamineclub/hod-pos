@@ -107,3 +107,7 @@
 .ss-track .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ss-mini-wave{display:flex;align-items:center;gap:1px;height:28px}
 .ss-mini-wave span{flex:1;background:#bdbdb6;border-radius:1px}
+.ss-hthumb{position:relative;width:44px;height:78px;flex:0 0 44px;border:2px solid #000;border-radius:6px;background:#1b1416;overflow:hidden;padding:0;cursor:pointer;display:flex;align-items:center;justify-content:center;color:#F4F4F0;font-weight:900}
+.ss-hthumb img,.ss-hthumb video{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+.ss-hthumb i{position:absolute;right:3px;bottom:2px;font-style:normal;font-size:11px;color:#fff;text-shadow:0 0 3px #000}
+.ss-hthumb:focus-visible{outline:3px solid var(--pink);outline-offset:2px}
