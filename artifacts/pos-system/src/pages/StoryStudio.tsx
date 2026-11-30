@@ -69,7 +69,7 @@ export default function StoryStudio() {
   const batchId = batch?.id; const bStatus = batch?.status;
   useEffect(() => {
     if (!batchId) return;
-    const building = bStatus === "queued" || bStatus === "generating";
+    const building = bStatus === "queued" || bStatus === "generating" || bStatus === "ai_waiting";
     const t = setInterval(() => {
       if (document.visibilityState !== "visible") return;
       refreshBatch(batchId).catch(() => undefined);
@@ -132,7 +132,7 @@ export default function StoryStudio() {
         <div className="ss-row">
           <label className="ss-lbl">Date<input className="ss-in" type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} data-testid="input-date" /></label>
           <label className="ss-lbl">Stories<select className="ss-in" value={count} onChange={(e) => setCount(Number(e.target.value))} data-testid="select-count">{[5, 6, 7, 8, 9].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
-          <button className="ss-btn pink" style={{ alignSelf: "flex-end" }} disabled={!!busy || loading || date < istToday() || bStatus === "queued" || bStatus === "generating"} onClick={generate} data-testid="button-generate">
+          <button className="ss-btn pink" style={{ alignSelf: "flex-end" }} disabled={!!busy || loading || date < istToday() || bStatus === "queued" || bStatus === "generating" || bStatus === "ai_waiting"} onClick={generate} data-testid="button-generate">
             {busy === "generate" ? "Queuing..." : batch ? "Generate new batch" : "Generate batch"}
           </button>
         </div>
@@ -153,7 +153,7 @@ export default function StoryStudio() {
           {batch.status === "failed" ? (
             <div className="ss-err" data-testid="status-failed"><span>Generation failed: {batch.error || "unknown error"}. Nothing was published.</span><button className="ss-btn pink sm" disabled={!!busy || expired} onClick={batch.id.startsWith("upload_") ? () => document.querySelector('[data-testid="panel-upload-create"]')?.scrollIntoView({ behavior: "smooth" }) : generate}>{batch.id.startsWith("upload_") ? "Upload again" : "Regenerate batch"}</button></div>
           ) : batch.status !== "ready" && !stories.some((x) => x.revising) ? (
-            <div className="ss-empty" data-testid="status-generating"><h3>{batch.status === "queued" ? "Queued" : "Building Stories"}</h3><p>Checking every 5 seconds.</p></div>
+            <div className="ss-empty" data-testid="status-generating"><h3>{batch.status === "ai_waiting" ? "AI shots generating…" : batch.status === "queued" ? "Queued" : "Building Stories"}</h3><p>{batch.status === "ai_waiting" ? "Google is making the AI shots (usually 2–10 minutes). The promo continues by itself; you can leave this page." : "Checking every 5 seconds."}</p></div>
           ) : (
             <>
               <div className="ss-row" style={{ justifyContent: "space-between" }}>

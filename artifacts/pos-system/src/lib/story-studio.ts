@@ -21,7 +21,7 @@ export type Story = {
   lastRequest?: { note: string; applied?: string[]; unsupported?: string[]; summary?: string; state?: "queued" | "unsupported" | "restored"; at: number };
 };
 export type Batch = {
-  id: string; date: string; status: "queued" | "generating" | "ready" | "failed"; revision: number;
+  id: string; date: string; status: "queued" | "generating" | "ai_waiting" | "ready" | "failed"; revision: number;
   stories: Story[]; warnings: string[]; error?: string; createdAt: number;
 };
 export type SourceScan = { folders: { label: string; url: string }[]; files: { id: string; name: string; mimeType: string; path: string }[]; warnings: string[] };
@@ -94,9 +94,10 @@ export type Track = {
 export type PromoChat = {
   id: string; revision: number; title: string; eventId: string; custom: { title: string; artist: string; date: string; time: string } | null; artistName: string;
   items: { id: string; name: string; video: boolean; duration: number; desc: string }[]; artist: { id: string; name: string } | null;
-  settings: { trackId?: string; sound?: string; musicStart?: number | null; rights?: boolean };
+  settings: { trackId?: string; sound?: string; musicStart?: number | null; rights?: boolean; artistConsent?: boolean; hostLook?: string };
   messages: { role: "owner" | "bot"; text: string; at: number; action?: string }[]; plan: { length?: number } | null; planShown: boolean;
   versions: { n: number; batchId: string; date: string; at: number }[];
 };
+export type AiSpend = { month: string; spentInr: number; shots: number; capInr: number };
 export type PromoEvent = { id: string; title: string; date: string; time: string; artist: string; hasPoster: boolean };
 export const fmtSecs = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;

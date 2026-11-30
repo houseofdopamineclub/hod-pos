@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { fmtSecs, istToday, storyRequest, type PromoChat, type PromoEvent, type Track } from "@/lib/story-studio";
+import { fmtSecs, istToday, storyRequest, type AiSpend, type PromoChat, type PromoEvent, type Track } from "@/lib/story-studio";
 import StoryMusicLibrary, { usePlayer, WaveCrop } from "./StoryMusicLibrary";
 
 const MAX_FILES = 15;
@@ -55,7 +55,7 @@ async function thumbOf(f: File): Promise<string> {
 }
 
 const CHAT_KEY = "hod.promoBot.chat";
-const EXAMPLES = ["Fast style, 20 seconds, start with the crowd clip, lines: For the first time in Bengaluru / 2 floors 1 night", "Cinematic, slow and classy, techno track, keep the artist card"];
+const EXAMPLES = ["Fast style, 20 seconds, start with the crowd clip, lines: For the first time in Bengaluru / 2 floors 1 night", "Cinematic, slow and classy, techno track, keep the artist card", "AI Santa DJing to open, then HOD crowd, girls, cocktails and champagne from Drive"];
 
 export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: string, date: string) => void }) {
   const [events, setEvents] = useState<PromoEvent[]>([]);
@@ -71,6 +71,10 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
   const [start, setStart] = useState<number | null>(null);
   const [sound, setSound] = useState<Sound>("music");
   const [rights, setRights] = useState(false);
+  const [artistConsent, setArtistConsent] = useState(false);
+  const [hostLook, setHostLook] = useState("");
+  const [ai, setAi] = useState<AiSpend | null>(null);
+  const [capDraft, setCapDraft] = useState("");
   const [more, setMore] = useState(false);
   const [showLib, setShowLib] = useState(false);
   const [chat, setChat] = useState<PromoChat | null>(null);
@@ -85,6 +89,7 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
   useEffect(() => {
     storyRequest<{ events: PromoEvent[] }>("promoEvents").then((r) => setEvents(r.events || [])).catch(() => setEvents([]));
     storyRequest<{ tracks: Track[] }>("musicList").then((r) => setTracks(r.tracks || [])).catch(() => undefined);
+    storyRequest<{ ai: AiSpend }>("promoAiStatus").then((r) => { setAi(r.ai); setCapDraft(String(r.ai.capInr)); }).catch(() => undefined);
   }, []);
   // Re-open the last chat after a reload (the server keeps the thread and the uploaded files).
   useEffect(() => {
@@ -93,6 +98,7 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
       const c = r.chat; setChat(c); setTitle(c.title);
       if (c.eventId) { setMode("listed"); setEventId(c.eventId); } else if (c.custom) { setMode("custom"); setCustom({ ...c.custom, time: c.custom.time || "" }); }
       setTrackId(c.settings?.trackId || "auto"); setSound((c.settings?.sound as Sound) || "music"); setRights(!!c.settings?.rights);
+      setArtistConsent(!!c.settings?.artistConsent); setHostLook(c.settings?.hostLook || "");
       if (c.settings?.musicStart != null) setStart(c.settings.musicStart);
     }).catch(() => setChat(null));
   }, [chatId]);
@@ -176,7 +182,7 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
         chatId, requestId, message, title: title.trim(),
         files: [...kept.map((k) => ({ id: k.id, name: k.name, video: k.video, duration: k.duration })), ...fresh],
         ...(artistId ? { artistId, artistPhotoName: artist?.name || chat?.artist?.name || "" } : {}),
-        settings: { trackId, sound, musicStart: track && start != null ? start : null, rights }, thumbs,
+        settings: { trackId, sound, musicStart: track && start != null ? start : null, rights, artistConsent, hostLook: hostLook.trim() }, thumbs,
       };
       if (mode === "listed") { if (eventId) body.eventId = eventId; }
       else body.custom = { ...custom, title: custom.title.trim(), artist: custom.artist.trim(), time: custom.time.trim() };
@@ -187,6 +193,7 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
       }
       if (!out) return;
       fresh.forEach((f) => seen.current.add(f.id));
+      if (out.batchId) storyRequest<{ ai: AiSpend }>("promoAiStatus").then((r) => setAi(r.ai)).catch(() => undefined);
       setChat(out.chat); setPrompt(""); setFiles([]); setLens([]); setArtist(null); sent.current.clear();
       if (out.chat.eventId && out.chat.eventId !== eventId) { setMode("listed"); setEventId(out.chat.eventId); }
       if (out.batchId) onCreated(out.batchId, out.date || istToday());
@@ -310,9 +317,20 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
             <button className="ss-btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setShowLib(!showLib)} data-testid="button-toggle-library">{showLib ? "Hide music library" : "Open music library"}</button>
             {showLib && <StoryMusicLibrary onChanged={setTracks} />}
             <div className="ss-meta">The bot can also change the music when you ask in the chat. Every promo downloads both with and without music once approved.</div>
+            <b style={{ marginTop: 8 }}>AI video shots</b>
+            <div className="ss-meta" data-testid="text-ai-spend">{ai ? `This month: ₹${ai.spentInr} of ₹${ai.capInr} used (${ai.shots} AI shots). ` : ""}Each 8-second AI shot costs about ₹71 (₹106 for the talking host) on the HOD Google bill. AI shots are labelled “AI-generated scene” on screen.</div>
+            <div className="ss-row">
+              <label className="ss-lbl" style={{ width: 160 }}>Monthly AI limit (₹)
+                <input className="ss-in" inputMode="numeric" value={capDraft} onChange={(e) => setCapDraft(e.target.value.replace(/[^0-9]/g, ""))} data-testid="input-ai-cap" /></label>
+              <button className="ss-btn sm" style={{ alignSelf: "flex-end" }} disabled={!!busy || !capDraft || Number(capDraft) === ai?.capInr}
+                onClick={() => storyRequest<{ ai: AiSpend }>("promoAiCap", { capInr: Number(capDraft) }).then((r) => { setAi(r.ai); setCapDraft(String(r.ai.capInr)); }).catch((e) => setErr((e as Error).message))} data-testid="button-save-ai-cap">Save limit</button>
+            </div>
+            <label className="ss-lbl">HOD host look (used for every talking-host shot)
+              <input className="ss-in" maxLength={200} placeholder="Default: confident Indian woman, late twenties, sleek black outfit, gold earrings, warm smile" value={hostLook} onChange={(e) => setHostLook(e.target.value)} data-testid="input-host-look" /></label>
           </>
         )}
         <label className="ss-check"><input type="checkbox" checked={rights} onChange={(e) => setRights(e.target.checked)} data-testid="check-promo-rights" />HOD has permission to use these clips, photos and music.</label>
+        {(artist || chat?.artist) && <label className="ss-check"><input type="checkbox" checked={artistConsent} onChange={(e) => setArtistConsent(e.target.checked)} data-testid="check-artist-consent" />The artist approved animating their photo with AI.</label>}
       </div>
 
       {err && <div className="ss-err" data-testid="text-promo-error"><span>{err}</span></div>}
