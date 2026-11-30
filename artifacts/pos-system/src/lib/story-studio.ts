@@ -91,5 +91,12 @@ export type Track = {
   id: string; name: string; moods: string[]; safeForAds: boolean; state: "pending" | "ready" | "failed"; error: string;
   duration: number; bpm: number; firstBeat: number; drop: number; suggestedStart: number; peaks: number[]; createdAt: number; lastUsedAt: number; size: number;
 };
+export type PromoChat = {
+  id: string; revision: number; title: string; eventId: string; custom: { title: string; artist: string; date: string; time: string } | null; artistName: string;
+  items: { id: string; name: string; video: boolean; duration: number; desc: string }[]; artist: { id: string; name: string } | null;
+  settings: { trackId?: string; sound?: string; musicStart?: number | null; rights?: boolean };
+  messages: { role: "owner" | "bot"; text: string; at: number; action?: string }[]; plan: { length?: number } | null; planShown: boolean;
+  versions: { n: number; batchId: string; date: string; at: number }[];
+};
 export type PromoEvent = { id: string; title: string; date: string; time: string; artist: string; hasPoster: boolean };
 export const fmtSecs = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;

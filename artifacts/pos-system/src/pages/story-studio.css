@@ -111,3 +111,12 @@
 .ss-hthumb img,.ss-hthumb video{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
 .ss-hthumb i{position:absolute;right:3px;bottom:2px;font-style:normal;font-size:11px;color:#fff;text-shadow:0 0 3px #000}
 .ss-hthumb:focus-visible{outline:3px solid var(--pink);outline-offset:2px}
+.ss-chat{display:flex;flex-direction:column;gap:8px;max-height:420px;overflow-y:auto;border:2px solid var(--ink);border-radius:4px;padding:10px;background:#FFFEFB}
+.ss-msg{white-space:pre-wrap;font-size:13px;line-height:1.45;padding:8px 10px;border:2px solid var(--ink);border-radius:4px;max-width:92%}
+.ss-msg.me{align-self:flex-end;background:var(--pink);font-weight:700}
+.ss-msg.bot{align-self:flex-start;background:var(--cream)}
+.ss-prompt{display:flex;flex-direction:column;gap:8px;border:2px solid var(--ink);border-radius:4px;padding:10px;background:var(--cream)}
+.ss-attach{align-items:center;flex-wrap:wrap}
+.ss-attach label.ss-btn{cursor:pointer}
+.ss-more{all:unset;cursor:pointer;font-size:12px;font-weight:900;text-transform:uppercase;letter-spacing:.5px}
+.ss-more:focus-visible{outline:3px solid var(--pink)}

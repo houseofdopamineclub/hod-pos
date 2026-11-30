@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { fmtSecs, istToday, storyRequest, type PromoEvent, type Track } from "@/lib/story-studio";
+import { useEffect, useRef, useState } from "react";
+import { fmtSecs, istToday, storyRequest, type PromoChat, type PromoEvent, type Track } from "@/lib/story-studio";
 import StoryMusicLibrary, { usePlayer, WaveCrop } from "./StoryMusicLibrary";
 
 const MAX_FILES = 15;
@@ -35,13 +35,35 @@ function videoLength(f: File): Promise<number> {
 /** Same length rule as the renderer: 15–30 s depending on how much footage there is. */
 const promoLength = (lens: number[], photos: number) => Math.max(15, Math.min(30, 6 + (lens.reduce((n, d) => n + Math.min(d, 20), 0) + photos * 2.2) * .85));
 
+/** Small JPEG (base64, no prefix) so the Promo Bot can see what each attachment shows. */
+async function thumbOf(f: File): Promise<string> {
+  try {
+    let src: CanvasImageSource, w: number, h: number, cleanup = () => {};
+    if (isVideo(f)) {
+      const v = document.createElement("video"), url = URL.createObjectURL(f);
+      v.muted = true; v.preload = "auto"; v.src = url;
+      await new Promise<void>((ok, bad) => { v.onloadeddata = () => ok(); v.onerror = () => bad(new Error("video")); setTimeout(() => bad(new Error("timeout")), 8000); });
+      v.currentTime = Math.min(1.5, (v.duration || 2) / 2);
+      await new Promise<void>((ok) => { v.onseeked = () => ok(); setTimeout(ok, 3000); });
+      src = v; w = v.videoWidth; h = v.videoHeight; cleanup = () => URL.revokeObjectURL(url);
+    } else { const b = await createImageBitmap(f); src = b; w = b.width; h = b.height; cleanup = () => b.close(); }
+    const k = Math.min(1, 320 / Math.max(w, h)), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+    c.getContext("2d")!.drawImage(src, 0, 0, c.width, c.height); cleanup();
+    return c.toDataURL("image/jpeg", 0.7).split(",")[1] || "";
+  } catch { return ""; }
+}
+
+const CHAT_KEY = "hod.promoBot.chat";
+const EXAMPLES = ["Fast style, 20 seconds, start with the crowd clip, lines: For the first time in Bengaluru / 2 floors 1 night", "Cinematic, slow and classy, techno track, keep the artist card"];
+
 export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: string, date: string) => void }) {
   const [events, setEvents] = useState<PromoEvent[]>([]);
   const [mode, setMode] = useState<"listed" | "custom">("listed");
   const [eventId, setEventId] = useState("");
   const [custom, setCustom] = useState({ title: "", date: istToday(), time: "", artist: "" });
-  const [title, setTitle] = useState(""); const [artistName, setArtistName] = useState(""); const [time, setTime] = useState("");
-  const [text, setText] = useState(""); const [direction, setDirection] = useState("");
+  const [title, setTitle] = useState("");
+  const [prompt, setPrompt] = useState("");
   const [files, setFiles] = useState<File[]>([]); const [lens, setLens] = useState<number[]>([]);
   const [artist, setArtist] = useState<File | null>(null);
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -49,29 +71,44 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
   const [start, setStart] = useState<number | null>(null);
   const [sound, setSound] = useState<Sound>("music");
   const [rights, setRights] = useState(false);
+  const [more, setMore] = useState(false);
   const [showLib, setShowLib] = useState(false);
-  const [busy, setBusy] = useState(""); const [err, setErr] = useState(""); const [msg, setMsg] = useState("");
+  const [chat, setChat] = useState<PromoChat | null>(null);
+  const [chatId, setChatId] = useState(() => localStorage.getItem(CHAT_KEY) || crypto.randomUUID());
+  const [busy, setBusy] = useState(""); const [err, setErr] = useState("");
   const { playing, pos, play } = usePlayer();
-  // Files already uploaded in this session: a retry after an error reuses them instead of uploading again.
+  // Files uploaded in this chat keep their id: later messages and versions reuse them.
   const sent = useRef(new Map<File, { id: string; at: number }>());
+  const seen = useRef(new Set<string>());
+  const thread = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     storyRequest<{ events: PromoEvent[] }>("promoEvents").then((r) => setEvents(r.events || [])).catch(() => setEvents([]));
     storyRequest<{ tracks: Track[] }>("musicList").then((r) => setTracks(r.tracks || [])).catch(() => undefined);
   }, []);
-  useEffect(() => { if (!msg) return; const t = setTimeout(() => setMsg(""), 12000); return () => clearTimeout(t); }, [msg]);
+  // Re-open the last chat after a reload (the server keeps the thread and the uploaded files).
+  useEffect(() => {
+    localStorage.setItem(CHAT_KEY, chatId);
+    storyRequest<{ chat: PromoChat }>("promoChatGet", { chatId }).then((r) => {
+      const c = r.chat; setChat(c); setTitle(c.title);
+      if (c.eventId) { setMode("listed"); setEventId(c.eventId); } else if (c.custom) { setMode("custom"); setCustom({ ...c.custom, time: c.custom.time || "" }); }
+      setTrackId(c.settings?.trackId || "auto"); setSound((c.settings?.sound as Sound) || "music"); setRights(!!c.settings?.rights);
+      if (c.settings?.musicStart != null) setStart(c.settings.musicStart);
+    }).catch(() => setChat(null));
+  }, [chatId]);
+  useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight }); }, [chat?.messages.length]);
   const ev = events.find((e) => e.id === eventId);
-  // Picking an event autofills the editable fields.
-  useEffect(() => { if (ev) { setArtistName(ev.artist); setTime(ev.time); setTitle(""); } }, [eventId]);
 
   const ready = tracks.filter((t) => t.state === "ready");
   const track = ready.find((t) => t.id === trackId) || null;
-  useEffect(() => { setStart(track ? track.suggestedStart : null); }, [trackId, track?.id]);
+  useEffect(() => { if (track && (start == null || start > track.duration)) setStart(track.suggestedStart); if (!track) setStart(null); }, [trackId, track?.id]);
   useEffect(() => { if (trackId === "none") setSound("clip"); }, [trackId]);
-  const length = promoLength(lens.filter((_, i) => isVideo(files[i])), files.filter((f) => !isVideo(f)).length);
+  const length = chat?.plan?.length || promoLength(lens.filter((_, i) => isVideo(files[i])), files.filter((f) => !isVideo(f)).length);
+  const kept = chat?.items || [];
+  const total = kept.length + files.length;
 
   const addFiles = async (list: FileList | null) => {
-    setErr(""); setMsg("");
+    setErr("");
     const picked = Array.from(list || []);
     const problems: string[] = [], ok: File[] = [];
     setBusy("Preparing files...");
@@ -82,13 +119,27 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
       catch (e) { problems.push((e as Error).message); }
     }
     setBusy("");
-    const room = ok.slice(0, MAX_FILES - files.length);
+    const room = ok.slice(0, Math.max(0, MAX_FILES - total));
     if (ok.length > room.length) problems.push(`Only ${MAX_FILES} files per promo; ${ok.length - room.length} were left out`);
     if (problems.length) setErr(problems.join(" · "));
     const d = await Promise.all(room.map((f) => isVideo(f) ? videoLength(f) : Promise.resolve(0)));
     setFiles((cur) => [...cur, ...room]); setLens((cur) => [...cur, ...d]);
   };
-  const eventOk = mode === "listed" ? !!eventId : !!custom.date && custom.date >= istToday() && !!(custom.title.trim() || custom.artist.trim());
+  async function addMusic(f: File | undefined) {
+    if (!f) return;
+    setErr("");
+    if (!rights) { setMore(true); setErr("Tick the permission box in More settings before adding music."); return; }
+    try {
+      setBusy("Uploading music...");
+      const r = await storyRequest<{ id: string; url: string }>("musicStart", { name: f.name, mime: mimeOf(f) || "audio/mpeg", size: f.size, rightsConfirmed: true });
+      const res = await fetch(r.url, { method: "PUT", headers: { "Content-Type": mimeOf(f) || "audio/mpeg" }, body: f });
+      if (!res.ok) throw new Error(`${f.name} did not upload. Check the connection and try again.`);
+      setBusy("Analysing the track (tempo, drop)...");
+      await storyRequest("musicFinish", { id: r.id });
+      const list = await storyRequest<{ tracks: Track[] }>("musicList"); setTracks(list.tracks || []);
+      setTrackId(r.id);
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  }
 
   async function upload(file: File) {
     const done = sent.current.get(file);
@@ -102,65 +153,80 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
     sent.current.set(file, { id: r.id, at: Date.now() });
     return r.id;
   }
-  async function create() {
-    setErr(""); setMsg("");
+
+  async function send(text = prompt) {
+    const message = text.trim();
+    if (!message) return;
+    setErr("");
     const requestId = crypto.randomUUID();
     try {
-      const ids: string[] = [];
+      const fresh: { id: string; name: string; video: boolean; duration: number }[] = [];
+      const thumbs: { id: string; data: string }[] = [];
       const all = [...files, ...(artist ? [artist] : [])];
-      for (const [i, f] of files.entries()) { setBusy(`Uploading ${i + 1} of ${all.length}...`); ids.push(await upload(f)); }
-      let artistId = "";
+      for (const [i, f] of files.entries()) {
+        setBusy(`Uploading ${i + 1} of ${all.length}...`);
+        const id = await upload(f);
+        fresh.push({ id, name: f.name, video: isVideo(f), duration: lens[i] || 0 });
+        if (!seen.current.has(id)) { const data = await thumbOf(f); if (data) thumbs.push({ id, data }); }
+      }
+      let artistId = chat?.artist?.id || "";
       if (artist) { setBusy(`Uploading ${all.length} of ${all.length}...`); artistId = await upload(artist); }
-      setBusy("Making the promo...");
-      const body: Record<string, unknown> = { ids, ...(artistId ? { artistId } : {}), requestId, direction: direction.trim(), text: text.trim(),
-        trackId: trackId, sound, ...(track && start != null ? { musicStart: start } : {}) };
-      if (mode === "listed") Object.assign(body, { eventId, title: title.trim(), artist: artistName.trim(), time: time.trim() });
-      else body.custom = { ...custom, title: custom.title.trim() || title.trim(), artist: custom.artist.trim(), time: custom.time.trim(), text: text.trim() };
-      let out: { batchId: string; date: string } | null = null;
+      setBusy("Promo Bot is thinking...");
+      const body: Record<string, unknown> = {
+        chatId, requestId, message, title: title.trim(),
+        files: [...kept.map((k) => ({ id: k.id, name: k.name, video: k.video, duration: k.duration })), ...fresh],
+        ...(artistId ? { artistId, artistPhotoName: artist?.name || chat?.artist?.name || "" } : {}),
+        settings: { trackId, sound, musicStart: track && start != null ? start : null, rights }, thumbs,
+      };
+      if (mode === "listed") { if (eventId) body.eventId = eventId; }
+      else body.custom = { ...custom, title: custom.title.trim(), artist: custom.artist.trim(), time: custom.time.trim() };
+      let out: { chat: PromoChat; batchId?: string; date?: string } | null = null;
       for (let i = 0; i < 3 && !out; i++) {
-        try { out = await storyRequest<{ batchId: string; date: string }>("createPromo", body); }
+        try { out = await storyRequest<{ chat: PromoChat; batchId?: string; date?: string }>("promoChat", body); }
         catch (e) { if (i === 2 || !/network/i.test((e as Error).message)) throw e; }
       }
-      sent.current.clear();
-      setFiles([]); setLens([]); setArtist(null); setText(""); setDirection(""); setRights(false); setTitle("");
-      setMsg("Promo received. It is shown above while it builds (about 2 minutes), then goes to review.");
-      if (out) onCreated(out.batchId, out.date || istToday());
-    } catch (e) {
-      const kept = sent.current.size;
-      setErr((e as Error).message + (kept ? ` (${kept} file${kept > 1 ? "s" : ""} already uploaded will not be sent again.)` : ""));
-    }
+      if (!out) return;
+      fresh.forEach((f) => seen.current.add(f.id));
+      setChat(out.chat); setPrompt(""); setFiles([]); setLens([]); setArtist(null); sent.current.clear();
+      if (out.chat.eventId && out.chat.eventId !== eventId) { setMode("listed"); setEventId(out.chat.eventId); }
+      if (out.batchId) onCreated(out.batchId, out.date || istToday());
+    } catch (e) { setErr((e as Error).message + (sent.current.size ? " (Files already uploaded will not be sent again.)" : "")); }
     finally { setBusy(""); }
   }
+  function newChat() {
+    if (busy) return;
+    setChat(null); setPrompt(""); setFiles([]); setLens([]); setArtist(null); setTitle(""); setEventId(""); setErr("");
+    sent.current.clear(); seen.current.clear();
+    setChatId(crypto.randomUUID());
+  }
+  const removeKept = (id: string) => setChat((c) => c ? { ...c, items: c.items.filter((k) => k.id !== id) } : c);
 
-  const blocker = !eventOk ? (mode === "listed" ? "choose the event in step 1" : "give the custom event a title or artist and a date from today")
-    : !files.length ? "add clips or photos in step 2" : !rights ? "tick the permission box" : "";
   const soundOpts: [Sound, string][] = [["music", "Music only"], ["mix", "Music + clip sound low"], ["clip", "Clip sound only"]];
+  const planned = !!chat?.planShown;
   return (
     <section className="ss-box ss-upl" data-testid="panel-promo-maker">
-      <div className="ss-upl-head"><strong>Promo video maker</strong><span className="ss-chip ss-chip-y">15–30 s · 9:16</span></div>
+      <div className="ss-upl-head"><strong>Promo Bot</strong><span className="ss-chip ss-chip-y">15–30 s · 9:16</span>
+        {chat && <button className="ss-btn sm" style={{ marginLeft: "auto" }} disabled={!!busy} onClick={newChat} data-testid="button-promo-new">New promo</button>}</div>
 
-      <div className="ss-promo-step"><b>1 · Event</b>
+      <div className="ss-row">
+        <label className="ss-lbl" style={{ flex: 1, minWidth: 180 }}>Title
+          <input className="ss-in" placeholder="Optional, e.g. Ashes" value={title} maxLength={40} onChange={(e) => setTitle(e.target.value)} data-testid="input-promo-title" /></label>
+      </div>
+
+      <div className="ss-promo-step"><b>Event</b>
         <div className="ss-tabs" role="tablist">
           <button role="tab" className="ss-tab" aria-selected={mode === "listed"} onClick={() => setMode("listed")} data-testid="tab-promo-listed">Listed event</button>
           <button role="tab" className="ss-tab" aria-selected={mode === "custom"} onClick={() => setMode("custom")} data-testid="tab-promo-custom">Custom event</button>
         </div>
         {mode === "listed" ? (
-          <>
-            <select className="ss-in" value={eventId} onChange={(e) => setEventId(e.target.value)} data-testid="select-promo-event">
-              <option value="">{events.length ? "Choose an event" : "No upcoming listed events"}</option>
-              {events.map((e) => <option key={e.id} value={e.id}>{fmtDay(e.date)} · {e.title}</option>)}
-            </select>
-            {ev && (
-              <div className="ss-row">
-                <label className="ss-lbl" style={{ flex: 1, minWidth: 140 }}>Artist<input className="ss-in" value={artistName} maxLength={40} onChange={(e) => setArtistName(e.target.value)} data-testid="input-promo-artist" /></label>
-                <label className="ss-lbl" style={{ width: 120 }}>Time<input className="ss-in" value={time} maxLength={16} onChange={(e) => setTime(e.target.value)} data-testid="input-promo-time" /></label>
-              </div>
-            )}
-          </>
+          <select className="ss-in" value={eventId} onChange={(e) => setEventId(e.target.value)} data-testid="select-promo-event">
+            <option value="">{events.length ? "Choose, or name the event in your message" : "No upcoming listed events"}</option>
+            {events.map((e) => <option key={e.id} value={e.id}>{fmtDay(e.date)} · {e.title}</option>)}
+          </select>
         ) : (
           <>
             <div className="ss-row">
-              <label className="ss-lbl" style={{ flex: 1, minWidth: 160 }}>Title<input className="ss-in" value={custom.title} maxLength={40} onChange={(e) => setCustom({ ...custom, title: e.target.value })} data-testid="input-custom-title" /></label>
+              <label className="ss-lbl" style={{ flex: 1, minWidth: 160 }}>Name<input className="ss-in" value={custom.title} maxLength={40} onChange={(e) => setCustom({ ...custom, title: e.target.value })} data-testid="input-custom-title" /></label>
               <label className="ss-lbl" style={{ flex: 1, minWidth: 140 }}>Artist<input className="ss-in" value={custom.artist} maxLength={40} onChange={(e) => setCustom({ ...custom, artist: e.target.value })} data-testid="input-custom-artist" /></label>
             </div>
             <div className="ss-row">
@@ -170,63 +236,87 @@ export default function StoryPromoMaker({ onCreated }: { onCreated: (batchId: st
             <div className="ss-meta">Used for this video only. It is not added to hodclub.in.</div>
           </>
         )}
+        <div className="ss-meta">Date, time and booking details always come from the event, never from the bot.</div>
       </div>
 
-      <div className="ss-promo-step"><b>2 · Footage</b>
-        <label className="ss-file" data-testid="label-promo-files">
-          <input type="file" multiple accept="video/mp4,video/quicktime,.mov,image/jpeg,image/png" disabled={!!busy || files.length >= MAX_FILES} onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} data-testid="input-promo-files" />
-          <span>{files.length ? `Add more clips or photos (${files.length}/${MAX_FILES})` : `Raw clips and photos, up to ${MAX_FILES} (MP4 / MOV / JPG / PNG)`}</span>
-        </label>
-        {files.length > 0 && (
-          <ul className="ss-flist">{files.map((f, i) => (
-            <li key={i}><span className="ss-chip">{isVideo(f) ? `Video ${lens[i] ? fmtSecs(lens[i]) : ""}` : "Photo"}</span><span className="nm">{f.name}</span><small>{sizeLabel(f.size)}</small>
-              <button className="ss-btn sm" disabled={!!busy} onClick={() => { setFiles(files.filter((_, j) => j !== i)); setLens(lens.filter((_, j) => j !== i)); }} aria-label={`Remove ${f.name}`}>Remove</button></li>))}
+      {chat && chat.messages.length > 0 && (
+        <div className="ss-chat" ref={thread} aria-live="polite" data-testid="list-promo-chat">
+          {chat.messages.map((m, i) => (
+            <div key={i} className={`ss-msg ${m.role === "owner" ? "me" : "bot"}`} data-testid={`text-promo-msg-${i}`}>{m.text}</div>
+          ))}
+          {chat.versions.length > 0 && <div className="ss-meta">Versions made: {chat.versions.map((v) => `v${v.n}`).join(", ")} · each appears above and goes to review.</div>}
+        </div>
+      )}
+
+      <div className="ss-prompt">
+        <textarea className="ss-in" rows={4} maxLength={1500} disabled={!!busy}
+          placeholder={chat?.versions.length ? "Ask for changes, e.g. text bigger, drop clip 3, slower" : `Tell the bot what you want. E.g. “${EXAMPLES[0]}”`}
+          value={prompt} onChange={(e) => setPrompt(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); }} data-testid="input-promo-prompt" />
+        {(kept.length > 0 || files.length > 0 || artist || chat?.artist || track) && (
+          <ul className="ss-flist">
+            {kept.map((k, i) => (
+              <li key={k.id}><span className="ss-chip">{i + 1} · {k.video ? `Video ${k.duration ? fmtSecs(k.duration) : ""}` : "Photo"}</span><span className="nm">{k.desc || k.name}</span>
+                <button className="ss-btn sm" disabled={!!busy} onClick={() => removeKept(k.id)} aria-label={`Remove ${k.name}`}>Remove</button></li>))}
+            {files.map((f, i) => (
+              <li key={"n" + i}><span className="ss-chip">{kept.length + i + 1} · {isVideo(f) ? `Video ${lens[i] ? fmtSecs(lens[i]) : ""}` : "Photo"}</span><span className="nm">{f.name}</span><small>{sizeLabel(f.size)}</small>
+                <button className="ss-btn sm" disabled={!!busy} onClick={() => { setFiles(files.filter((_, j) => j !== i)); setLens(lens.filter((_, j) => j !== i)); }} aria-label={`Remove ${f.name}`}>Remove</button></li>))}
+            {(artist || chat?.artist) && <li><span className="ss-chip">Artist</span><span className="nm">{artist?.name || chat?.artist?.name}</span>
+              {artist && <button className="ss-btn sm" disabled={!!busy} onClick={() => setArtist(null)}>Remove</button>}</li>}
+            {track && <li><span className="ss-chip">Music</span><span className="nm">{track.name}</span><button className="ss-btn sm" disabled={!!busy} onClick={() => setTrackId("auto")}>Remove</button></li>}
           </ul>
         )}
-        <label className="ss-file ss-file-sm" data-testid="label-promo-artist">
-          <input type="file" accept="image/jpeg,image/png" disabled={!!busy} onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; try { setArtist(await shrinkPhoto(f)); } catch (x) { setErr((x as Error).message); } }} data-testid="input-promo-artist-photo" />
-          <span>{artist ? `Artist photo: ${artist.name}` : mode === "listed" && ev?.hasPoster ? "Artist photo (optional, else the event poster is used)" : "Artist photo (optional)"}</span>
-        </label>
-        {artist && <button className="ss-btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setArtist(null)}>Remove artist photo</button>}
-        {files.length > 0 && <div className="ss-meta">This footage makes about a {Math.round(length)}-second promo.</div>}
+        <div className="ss-row ss-attach">
+          <label className="ss-btn sm" data-testid="label-promo-files">
+            <input type="file" hidden multiple accept="video/mp4,video/quicktime,.mov,image/jpeg,image/png" disabled={!!busy || total >= MAX_FILES} onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} data-testid="input-promo-files" />
+            + Clips / photos ({total}/{MAX_FILES})</label>
+          <label className="ss-btn sm" data-testid="label-promo-artist">
+            <input type="file" hidden accept="image/jpeg,image/png" disabled={!!busy} onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; try { setArtist(await shrinkPhoto(f)); } catch (x) { setErr((x as Error).message); } }} data-testid="input-promo-artist-photo" />
+            + Artist photo</label>
+          <label className="ss-btn sm" data-testid="label-promo-music">
+            <input type="file" hidden accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,.mp3,.m4a,.wav" disabled={!!busy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; addMusic(f); }} data-testid="input-promo-music" />
+            + Music</label>
+          <span style={{ flex: 1 }} />
+          {planned && <button className="ss-btn sm dark" disabled={!!busy} onClick={() => send("make it")} data-testid="button-promo-make">Make it</button>}
+          <button className="ss-btn pink" disabled={!!busy || !prompt.trim()} onClick={() => send()} data-testid="button-promo-send">{busy || "Send"}</button>
+        </div>
+        {!chat?.messages.length && <div className="ss-meta">The bot replies with a plan first (length, clip order, every line and when it shows, music, style, logo). Nothing is made until you say “make it”. Styles: Fast (quick cuts, red neon) or Cinematic (slow, handwritten neon).</div>}
+        {ev?.hasPoster && !artist && !chat?.artist && <div className="ss-meta">No artist photo: the event poster is used for the artist card.</div>}
       </div>
 
-      <div className="ss-promo-step"><b>3 · Words</b>
-        {mode === "listed" && <input className="ss-in" placeholder="Title (optional, auto-written from the event)" value={title} maxLength={40} onChange={(e) => setTitle(e.target.value)} data-testid="input-promo-title" />}
-        <textarea className="ss-in" rows={2} maxLength={200} placeholder="Your lines (optional, one per line, used exactly). Leave empty for bold auto lines." value={text} onChange={(e) => setText(e.target.value)} data-testid="input-promo-text" />
-        <textarea className="ss-in" rows={2} maxLength={400} placeholder="Direction (optional): e.g. use a techno track, keep it fast" value={direction} onChange={(e) => setDirection(e.target.value)} data-testid="input-promo-direction" />
-      </div>
-
-      <div className="ss-promo-step"><b>4 · Music</b>
-        <select className="ss-in" value={trackId} onChange={(e) => setTrackId(e.target.value)} data-testid="select-promo-track">
-          <option value="auto">Auto-pick ({ready.length ? "from your direction or a fresh track" : "library empty"})</option>
-          <option value="none">No music</option>
-          {ready.map((t) => <option key={t.id} value={t.id}>{t.name}{t.moods.length ? ` · ${t.moods.join(", ")}` : ""}{t.safeForAds ? " · ads-safe" : ""}</option>)}
-        </select>
-        {track && start != null && (
+      <div className="ss-promo-step">
+        <button className="ss-more" aria-expanded={more} onClick={() => setMore(!more)} data-testid="button-promo-more">{more ? "▾" : "▸"} More settings</button>
+        {more && (
           <>
-            <WaveCrop track={track} start={start} length={length} onChange={setStart} playPos={playing === track.id ? pos : undefined} />
-            <div className="ss-row">
-              <button className="ss-btn sm dark" onClick={() => play(track.id, start, start + length).catch((e) => setErr((e as Error).message))} data-testid="button-preview-crop">{playing === track.id ? "Stop" : "Play this part"}</button>
-              <span className="ss-meta">From {fmtSecs(start)} to {fmtSecs(start + Math.min(length, track.duration))} · starts 4 beats before the drop by default · drag to move · fades in and out</span>
-              <button className="ss-btn sm" onClick={() => setStart(track.suggestedStart)}>Reset to drop</button>
+            <label className="ss-lbl">Music
+              <select className="ss-in" value={trackId} onChange={(e) => setTrackId(e.target.value)} data-testid="select-promo-track">
+                <option value="auto">Auto-pick ({ready.length ? "from your message or a fresh track" : "library empty"})</option>
+                <option value="none">No music</option>
+                {ready.map((t) => <option key={t.id} value={t.id}>{t.name}{t.moods.length ? ` · ${t.moods.join(", ")}` : ""}{t.safeForAds ? " · ads-safe" : ""}</option>)}
+              </select></label>
+            {track && start != null && (
+              <>
+                <WaveCrop track={track} start={start} length={length} onChange={setStart} playPos={playing === track.id ? pos : undefined} />
+                <div className="ss-row">
+                  <button className="ss-btn sm dark" onClick={() => play(track.id, start, start + length).catch((e) => setErr((e as Error).message))} data-testid="button-preview-crop">{playing === track.id ? "Stop" : "Play this part"}</button>
+                  <span className="ss-meta">From {fmtSecs(start)} to {fmtSecs(start + Math.min(length, track.duration))} · drag to move</span>
+                  <button className="ss-btn sm" onClick={() => setStart(track.suggestedStart)}>Reset to drop</button>
+                </div>
+              </>
+            )}
+            <div className="ss-row" role="radiogroup" aria-label="Sound">
+              {soundOpts.map(([v, l]) => <button key={v} role="radio" aria-checked={sound === v} className="ss-tab" aria-selected={sound === v} disabled={v !== "clip" && trackId === "none"} onClick={() => setSound(v)} data-testid={`radio-sound-${v}`}>{l}</button>)}
             </div>
+            <button className="ss-btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setShowLib(!showLib)} data-testid="button-toggle-library">{showLib ? "Hide music library" : "Open music library"}</button>
+            {showLib && <StoryMusicLibrary onChanged={setTracks} />}
+            <div className="ss-meta">The bot can also change the music when you ask in the chat. Every promo downloads both with and without music once approved.</div>
           </>
         )}
-        <div className="ss-row" role="radiogroup" aria-label="Sound">
-          {soundOpts.map(([v, l]) => <button key={v} role="radio" aria-checked={sound === v} className="ss-tab" aria-selected={sound === v} disabled={v !== "clip" && trackId === "none"} onClick={() => setSound(v)} data-testid={`radio-sound-${v}`}>{l}</button>)}
-        </div>
-        <button className="ss-btn sm" style={{ alignSelf: "flex-start" }} onClick={() => setShowLib(!showLib)} data-testid="button-toggle-library">{showLib ? "Hide music library" : "Open music library"}</button>
-        {showLib && <StoryMusicLibrary onChanged={setTracks} />}
+        <label className="ss-check"><input type="checkbox" checked={rights} onChange={(e) => setRights(e.target.checked)} data-testid="check-promo-rights" />HOD has permission to use these clips, photos and music.</label>
       </div>
 
-      <label className="ss-check"><input type="checkbox" checked={rights} onChange={(e) => setRights(e.target.checked)} data-testid="check-promo-rights" />HOD has permission to use these clips and photos.</label>
-      <div className="ss-meta">Every promo downloads both with music and without music once approved.</div>
       {err && <div className="ss-err" data-testid="text-promo-error"><span>{err}</span></div>}
-      {msg && !files.length && <div className="ss-ok" data-testid="text-promo-status">{msg}</div>}
-      {busy && <div className="ss-ok" role="status" data-testid="text-promo-busy"><b>{busy}</b> Keep this page open until the promo appears above.</div>}
-      {!busy && blocker && <div className="ss-meta" data-testid="text-promo-blocker">To make the promo: {blocker}</div>}
-      <div className="ss-row"><button className="ss-btn pink" disabled={!!busy || !!blocker} onClick={create} data-testid="button-create-promo">{busy || "Make promo video"}</button></div>
+      {busy && <div className="ss-ok" role="status" data-testid="text-promo-busy"><b>{busy}</b> Keep this page open.</div>}
     </section>
   );
 }
