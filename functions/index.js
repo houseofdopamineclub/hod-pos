@@ -661,10 +661,20 @@ exports.backfillAggregatorDates = functions
 // Booking rescue webhook (additive) — recreates paid bookings that never
 // reached Firestore because the customer's phone dropped after payment.
 exports.razorpayBookingWebhook = require('./bookingRescueWebhook').razorpayBookingWebhook;
-const { staffLogin, setStaffPin, migrateStaffPins } = require("./staff-auth");
-exports.staffLogin = staffLogin;
-exports.setStaffPin = setStaffPin;
-exports.migrateStaffPins = migrateStaffPins;
+// Staff auth + VAPT server functions (restored 2026-12-01 from GitHub; the Mac copy of
+// staff-auth.js was the older pre-VAPT version). releaseUnusedAllocatedTable stays on
+// ./table-release (Mac version).
+const staffAuth = require("./staff-auth");
+exports.staffLogin = staffAuth.staffLogin;
+exports.setStaffPin = staffAuth.setStaffPin;
+exports.migrateStaffPins = staffAuth.migrateStaffPins;
+exports.enforceStaffAuthVersion = staffAuth.enforceStaffAuthVersion;
+exports.migrateStaffAuthVersions = staffAuth.migrateStaffAuthVersions;
+exports.manageStaffAccess = staffAuth.manageStaffAccess;
+exports.setManagerPin = staffAuth.setManagerPin;
+exports.redeemTableWallet = staffAuth.redeemTableWallet;
+exports.searchPrintedBills = staffAuth.searchPrintedBills;
+exports.mirrorPosKotToKds = require("./kdsMirror").mirrorPosKotToKds;
 Object.assign(exports, require('./myBookingsLookup'));
 // WhatsApp webhook = AI booking bot + QR lead capture (merged 2026-07-25).
 // The old whatsapp-leads.js standalone file is no longer used — safe to delete.
