@@ -6,7 +6,9 @@ const REGION = 'asia-south1';
 const ALLOWED_ORIGINS = new Set(['https://hodclub.in', 'https://www.hodclub.in']);
 const ACTIVE_STATUSES = new Set(['booked', 'confirmed', 'pending']);
 const FLOORS = {
-  dance: { label: 'GROUND FLOOR', tables: { C1: 4, C2: 4, C3: 4, C4: 4, VIP1: 6, VIP2: 6 } },
+  dance: { label: 'GROUND FLOOR', tables: {
+    C1: 4, C2: 4, C3: 4, C4: 4, C5: 4, C6: 4, CSQ1: 8, CVIP1: 8, CVIP2: 8,
+  } },
   dining: { label: 'FIRST FLOOR / DINING', tables: {
     FD1: 4, FD2: 4, FD3: 3, FD4: 6, FD5: 4, FD6: 6, FD7: 3, FD8: 2,
     FD9: 2, FD10: 2, FD11: 2, FD12: 4, FD14: 4, FD15: 4, FD16: 3,
@@ -22,6 +24,16 @@ const FLOORS = {
 const WINDOW_MS = 60 * 60 * 1000;
 const MAX_IP = 20;
 const MAX_PHONE = 6;
+const PUBLIC_EVENT_FIELDS = [
+  'title', 'dj', 'date', 'time', 'endTime', 'venue', 'genre', 'capacity', 'price',
+  'stagPrice', 'couplePrice', 'groupPrice', 'groupPerHeadPrice', 'entryOnlyPrice',
+  'table4Price', 'vipPrice', 'gf4Stock', 'vvipStock', 'groundRoundWeekdayPrice',
+  'groundRoundWeekendPrice', 'groundSquareWeekdayPrice', 'groundSquareWeekendPrice',
+  'groundVvipWeekdayPrice', 'groundVvipWeekendPrice', 'squareStock',
+  'groundTableRatesEnabled', 'groundTableRatesRedeemable', 'groundTablePayAtVenue',
+  'groundTableOnlinePayment', 'sold', 'description', 'color', 'image', 'images',
+  'published', 'artist', 'startTime', 'music', 'reels',
+];
 
 function hash(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -50,6 +62,92 @@ function phoneNorm(value) {
 function dateOnly(value) {
   const s = String(value || '');
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : '';
+}
+function isWeekendEventDate(iso) {
+  const date = dateOnly(iso);
+  if (!date) throw new Error('invalid_event_date');
+  const day = new Date(date + 'T00:00:00Z').getUTCDay();
+  return day === 0 || day === 5 || day === 6;
+}
+function tableTypeFor(floor, tableId, requestedType) {
+  if (floor !== 'dance' && floor !== 'ground') return '';
+  const id = String(tableId || '').toUpperCase();
+  const rawType = String(requestedType || '').toLowerCase();
+  const requested = rawType === 'table4' ? 'round' : rawType === 'vip' ? 'vvip' : rawType;
+  const physical = id === 'CSQ1' ? 'square'
+    : /^CVIP[12]$/.test(id) ? 'vvip' : /^C[1-6]$/.test(id) ? 'round' : '';
+  if (physical && requested && physical !== requested) throw new Error('invalid_table_type');
+  if (physical) return physical;
+  if (['round', 'square', 'vvip'].includes(requested)) return requested;
+  throw new Error('invalid_table_type');
+}
+function finiteRate(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+function trustedGroundTablePrice(event, tableType) {
+  if (!event || typeof event !== 'object') throw new Error('invalid_event');
+  if (event.groundTableRatesEnabled === false) return 0;
+  const weekend = isWeekendEventDate(event.date);
+  const suffix = weekend ? 'WeekendPrice' : 'WeekdayPrice';
+  let value;
+  if (tableType === 'round') {
+    value = finiteRate(event['groundRound' + suffix]);
+    if (value === null) value = weekend ? 10000 : 8000;
+  } else if (tableType === 'square') {
+    value = finiteRate(event['groundSquare' + suffix]);
+    if (value === null) value = weekend ? 15000 : 12000;
+  } else if (tableType === 'vvip') {
+    value = finiteRate(event['groundVvip' + suffix]);
+    if (value === null) value = weekend ? 20000 : 15000;
+  } else {
+    throw new Error('invalid_table_type');
+  }
+  if (!Number.isFinite(value) || value < 0) throw new Error('invalid_event_rate');
+  return value;
+}
+async function trustedReservationPrice(db, reservation) {
+  if (reservation.floor !== 'dance' && reservation.floor !== 'ground') {
+    return { amount: 0, tableType: '', event: null };
+  }
+  if (!reservation.eventId) throw new Error('invalid_event');
+  const snap = await db.collection('events').doc(reservation.eventId).get();
+  if (!snap.exists) throw new Error('invalid_event');
+  const event = snap.data() || {};
+  const eventDate = dateOnly(event.date);
+  if (!eventDate || eventDate !== reservation.date) throw new Error('invalid_event');
+  const type = tableTypeFor(reservation.floor, reservation.tableId, reservation.tableType);
+  return { amount: trustedGroundTablePrice(event, type), tableType: type, event };
+}
+function groundRateSnapshot(event, tableType, paymentId) {
+  const rate = trustedGroundTablePrice(event, tableType);
+  const online = event.groundTableOnlinePayment !== false;
+  const venue = event.groundTablePayAtVenue !== false;
+  if (rate > 0 && paymentId.startsWith('pay_') && !online) throw new Error('online_payment_disabled');
+  if (rate > 0 && paymentId.startsWith('cash_pending_') && !venue) throw new Error('venue_payment_disabled');
+  return { eventId: String(event.id || ''), eventDate: dateOnly(event.date), tableType, rate,
+    stockKey: tableType === 'square' ? 'squareStock' : tableType === 'vvip' ? 'vvipStock' : 'gf4Stock',
+    onlinePayment: online, payAtVenue: venue, redeemable: event.groundTableRatesRedeemable !== false };
+}
+function immutableReservationPayload(v) {
+  return hash(JSON.stringify({ floor: v.floor, tableId: v.tableId, date: v.date, arrivalTime: v.arrivalTime,
+    phone: v.phone, name: v.name, email: v.email, partySize: v.partySize, eventId: v.eventId,
+    tableType: v.tableType, paymentId: v.paymentId, expectedTotal: v.expectedTotal }));
+}
+function publicPaymentClaim(paymentId, bookingRef, amount, eventId, purpose, state) {
+  return {
+    paymentId, bookingRef, coverRef: bookingRef, amount: Number(amount), eventId,
+    purpose, state,
+  };
+}
+function publicPaymentClaimMatches(claim, expected) {
+  return !!claim
+    && String(claim.paymentId || '') === String(expected.paymentId || '')
+    && String(claim.bookingRef || '') === String(expected.bookingRef || '')
+    && String(claim.coverRef || '') === String(expected.coverRef || '')
+    && Number(claim.amount) === Number(expected.amount)
+    && String(claim.eventId || '') === String(expected.eventId || '')
+    && String(claim.purpose || '') === String(expected.purpose || '');
 }
 function istToday(now) {
   return new Date(now + 330 * 60000).toISOString().slice(0, 10);
@@ -84,6 +182,71 @@ function hasSlotCollision(docs, arrivalMinutes) {
 function cleanText(value, max) {
   return String(value || '').trim().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max);
 }
+
+const PUBLIC_MEDIA_URL_RE = /^https:\/\/firebasestorage\.googleapis\.com\/v0\/b\/hod-tickets\.firebasestorage\.app\/o\//;
+const EVENT_REEL_PATH_RE = /^event-reels\/[A-Za-z0-9_-]+\.mp4$/;
+function publicMediaUrl(value) {
+  return typeof value === 'string' && value.length <= 2048 && PUBLIC_MEDIA_URL_RE.test(value);
+}
+function projectPublicEventMusic(value) {
+  if (value === null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (typeof value.trackId !== 'string' || typeof value.title !== 'string') return null;
+  const trackId = cleanText(value.trackId, 200);
+  const title = cleanText(value.title, 200);
+  const url = value.url;
+  const durationSec = value.durationSec;
+  const startSec = value.startSec;
+  const clipSeconds = value.clipSeconds;
+  if (!trackId || !title || !publicMediaUrl(url)
+      || !Number.isFinite(durationSec) || durationSec < 10 || durationSec > 1200
+      || !Number.isFinite(startSec) || startSec < 0
+      || (clipSeconds !== 10 && clipSeconds !== 15)
+      || startSec + clipSeconds > durationSec) return null;
+  return { trackId, title, url, durationSec, startSec, clipSeconds };
+}
+function projectPublicEventReels(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    if (typeof item.id !== 'string' || typeof item.title !== 'string') return false;
+    const id = cleanText(item.id, 200);
+    const title = cleanText(item.title, 200);
+    const durationSec = item.durationSec;
+    return !!id && !!title && publicMediaUrl(item.url)
+      && Number.isFinite(durationSec) && durationSec > 0 && durationSec <= 120
+      && typeof item.storagePath === 'string' && EVENT_REEL_PATH_RE.test(item.storagePath);
+  }).slice(0, 5).map((item) => ({
+    id: cleanText(item.id, 200),
+    url: item.url,
+    title: cleanText(item.title, 200),
+    durationSec: item.durationSec,
+    storagePath: item.storagePath,
+  }));
+}
+function projectPublicEvent(id, data) {
+  const source = data && typeof data === 'object' ? data : {};
+  const projected = { id: cleanText(id, 100) };
+  for (const key of PUBLIC_EVENT_FIELDS) {
+    const value = source[key];
+    if (typeof value === 'string' || typeof value === 'boolean'
+        || (typeof value === 'number' && Number.isFinite(value))) {
+      projected[key] = value;
+    } else if (key === 'images' && Array.isArray(value)) {
+      projected.images = value.filter((item) => typeof item === 'string').slice(0, 5);
+    }
+  }
+  // Media is intentionally an additive public projection. Never spread an
+  // event document: the source also contains manager/payment fields.
+  if (Object.prototype.hasOwnProperty.call(source, 'music')) {
+    const music = projectPublicEventMusic(source.music);
+    if (source.music === null || music) projected.music = music;
+  }
+  if (Object.prototype.hasOwnProperty.call(source, 'reels')) {
+    projected.reels = projectPublicEventReels(source.reels);
+  }
+  return projected;
+}
 function htmlEscape(value) {
   return String(value || '').replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -100,6 +263,10 @@ function validateReservation(body, now = Date.now()) {
   const email = cleanText(body.email, 120).toLowerCase();
   const partySize = Number(body.partySize);
   const idempotencyKey = String(body.idempotencyKey || '');
+  const eventId = cleanText(body.eventId, 100);
+  const tableType = cleanText(body.tableType, 20).toLowerCase();
+  const paymentId = cleanText(body.paymentId, 100);
+  const expectedTotal = Number(body.expectedTotal || 0);
   const cfg = FLOORS[floor];
   const today = istToday(now);
   const explicitTable = !!tableId;
@@ -113,13 +280,22 @@ function validateReservation(body, now = Date.now()) {
   if (!Number.isInteger(partySize) || partySize < 1
       || partySize > (explicitTable ? cfg.tables[tableId] : maxFloorCapacity)) throw new Error('invalid_request');
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(idempotencyKey)) throw new Error('invalid_request');
+  if (eventId && !/^[A-Za-z0-9_-]{1,100}$/.test(eventId)) throw new Error('invalid_request');
+  if (tableType && !['round', 'square', 'vvip', 'table4', 'vip'].includes(tableType)) throw new Error('invalid_request');
+  if (paymentId && !/^(pay_|cash_pending_)/.test(paymentId)) throw new Error('invalid_request');
+  if (!Number.isFinite(expectedTotal) || expectedTotal < 0 || expectedTotal > 1000000) throw new Error('invalid_request');
   return { floor, floorLabel: cfg.label, tableId, seats: explicitTable ? cfg.tables[tableId] : 0, date,
-    arrivalTime, arrivalMinutes: mins, phone, name, email, partySize, idempotencyKey };
+    arrivalTime, arrivalMinutes: mins, phone, name, email, partySize, idempotencyKey,
+    eventId, tableType, paymentId, expectedTotal };
 }
-function fittingTables(floor, partySize, tableId) {
+function fittingTables(floor, partySize, tableId, tableType) {
   const tables = FLOORS[floor].tables;
   if (tableId) return [{ tableId, seats: tables[tableId] }];
   return Object.keys(tables)
+    .filter((id) => {
+      if (!tableType) return true;
+      try { return tableTypeFor(floor, id, tableType) === tableType; } catch (_) { return false; }
+    })
     .filter((id) => tables[id] >= partySize)
     .map((id) => ({ tableId: id, seats: tables[id] }))
     .sort((a, b) => a.seats - b.seats || a.tableId.localeCompare(b.tableId));
@@ -234,6 +410,7 @@ async function applyTrustedBookingPrice(db, b) {
   const eventSnap = await db.collection('events').doc(b.eventId).get();
   if (!eventSnap.exists) throw new Error('invalid_event');
   const event = eventSnap.data() || {};
+  if (event.published !== true || !dateOnly(event.date)) throw new Error('invalid_event');
   const prices = {
     stag: Number(event.stagPrice || 999), couple: Number(event.couplePrice || 1499),
     female: 0, ladies: 0, group: Number(event.groupPerHeadPrice || 500),
@@ -241,8 +418,9 @@ async function applyTrustedBookingPrice(db, b) {
   };
   if (!(b.entryType in prices) && b.entryType) throw new Error('invalid_request');
   let raw = b.entryType ? prices[b.entryType] * b.qty : 0;
-  if (b.tableType === 'table4') raw += Number(event.table4Price || 5000);
-  if (b.tableType === 'vip') raw += Number(event.vipPrice || 15000);
+  const bookingTableType = b.tableType ? tableTypeFor('ground', '', b.tableType) : '';
+  if (bookingTableType) raw += trustedGroundTablePrice(event, bookingTableType);
+  const rateSnapshot = bookingTableType ? groundRateSnapshot(Object.assign({ id: b.eventId }, event), bookingTableType, b.paymentId) : null;
   const addonPrices = { 'Valet Service': 100, 'Birthday Setup': 599, 'Anniversary Setup': 599 };
   const trustedAddons = b.addons.map((label) => cleanText(label, 40));
   if (trustedAddons.some((label) => !(label in addonPrices))) throw new Error('invalid_request');
@@ -274,15 +452,14 @@ async function applyTrustedBookingPrice(db, b) {
   b.djName = cleanText(event.dj, 100);
   b.venue = cleanText(event.venue, 160);
   b.pricePerTicket = b.entryType ? prices[b.entryType] : 0;
-  b.tablePrice = b.tableType === 'table4' ? Number(event.table4Price || 5000)
-    : b.tableType === 'vip' ? Number(event.vipPrice || 15000) : 0;
+  b.tablePrice = bookingTableType ? trustedGroundTablePrice(event, bookingTableType) : 0;
   b.addons = trustedAddons;
   b.addonsAmount = trustedAddons.reduce((sum, label) => sum + addonPrices[label], 0);
   b.rawTotal = raw;
   b.promoDiscount = discount;
   b.total = expected;
   b.expectedTotal = expected;
-  return { promoRef };
+  return { promoRef, event, tableType: bookingTableType, rateSnapshot };
 }
 
 const tableAvailability = handler(async (req, res, db) => {
@@ -306,22 +483,94 @@ const tableAvailability = handler(async (req, res, db) => {
   return res.json({ ok: true, occupied });
 });
 
+const publicEvents = handler(async (_req, res, db) => {
+  const cutoff = addDays(istToday(Date.now()), -7);
+  const snap = await db.collection('events').where('date', '>=', cutoff).orderBy('date').limit(100).get();
+  const events = [];
+  snap.forEach((doc) => {
+    const data = doc.data() || {};
+    if (data.published === true) events.push(projectPublicEvent(doc.id, data));
+  });
+  res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
+  return res.json({ ok: true, events });
+});
+
 const createTableReservation = handler(async (req, res, db) => {
   const v = validateReservation(req.body);
-  if (!(await throttle(db, req, v.phone))) return res.status(429).json({ ok: false, error: 'request_failed' });
   const idemRef = db.collection('publicReservationIdempotency').doc(hash(v.phone + '|' + v.idempotencyKey));
-  const payloadHash = hash(JSON.stringify({
-    floor: v.floor, tableId: v.tableId, date: v.date, arrivalTime: v.arrivalTime,
-    phone: v.phone, name: v.name, email: v.email, partySize: v.partySize,
-  }));
+  const immutableHash = immutableReservationPayload(v);
+  const existingIdem = await idemRef.get();
+  if (existingIdem.exists) {
+    if (existingIdem.data().payloadHash !== immutableHash) return res.status(409).json({ ok: false, error: 'request_failed' });
+    const replayClaimRef = v.paymentId.startsWith('pay_')
+      ? db.collection('publicPaymentClaims').doc(hash(v.paymentId)) : null;
+    const d = await db.runTransaction(async (tx) => {
+      const [idem, claim] = await Promise.all([
+        tx.get(idemRef), replayClaimRef ? tx.get(replayClaimRef) : null,
+      ]);
+      if (!idem.exists || idem.data().payloadHash !== immutableHash) return null;
+      const data = idem.data();
+      const expected = replayClaimRef
+        ? publicPaymentClaim(v.paymentId, data.bookingRef, v.expectedTotal, v.eventId, 'table_reservation', 'claimed')
+        : null;
+      if (claim && claim.exists && !publicPaymentClaimMatches(claim.data() || {}, expected)) return null;
+      return data;
+    });
+    if (!d) return res.status(409).json({ ok: false, error: 'request_failed' });
+    return res.json({ ok: true, ref: d.bookingRef, walletSecret: d.walletSecret, tableId: d.tableId, seats: d.seats, floorLabel: v.floorLabel, replay: true });
+  }
+  const trusted = await trustedReservationPrice(db, v);
+  const policy = trusted.tableType ? groundRateSnapshot(Object.assign({ id: v.eventId }, trusted.event), trusted.tableType, v.paymentId) : null;
+  if (Math.abs(v.expectedTotal - trusted.amount) > 0.01) throw new Error('amount_mismatch');
+  if (trusted.amount > 0 && !v.paymentId) throw new Error('payment_method_required');
+  if (v.paymentId.startsWith('pay_')) await verifyRazorpayCharge(v.paymentId, trusted.amount);
+  if (trusted.amount === 0 && v.paymentId) throw new Error('invalid_payment');
+  if (!(await throttle(db, req, v.phone))) return res.status(429).json({ ok: false, error: 'request_failed' });
+  const newBookingRef = 'TBL-' + crypto.randomBytes(6).toString('base64url').toUpperCase();
+  const paymentClaimRef = v.paymentId.startsWith('pay_')
+    ? db.collection('publicPaymentClaims').doc(hash(v.paymentId)) : null;
   const result = await db.runTransaction(async (tx) => {
-    const idem = await tx.get(idemRef);
+    const eventRef = policy ? db.collection('events').doc(v.eventId) : null;
+    const [idem, eventSnap, paymentClaimSnap] = await Promise.all([
+      tx.get(idemRef), eventRef ? tx.get(eventRef) : null,
+      paymentClaimRef ? tx.get(paymentClaimRef) : null,
+    ]);
     if (idem.exists) {
-      if (idem.data().payloadHash !== payloadHash) return { idempotencyConflict: true };
+      if (idem.data().payloadHash !== immutableHash) return { idempotencyConflict: true };
+      if (paymentClaimRef) {
+        const replayClaim = publicPaymentClaim(
+          v.paymentId, idem.data().bookingRef, trusted.amount, v.eventId, 'table_reservation', 'claimed',
+        );
+        if (paymentClaimSnap.exists
+            && !publicPaymentClaimMatches(paymentClaimSnap.data() || {}, replayClaim)) {
+          return { paymentConflict: true };
+        }
+        if (!paymentClaimSnap.exists) {
+          tx.create(paymentClaimRef, Object.assign(replayClaim, { createdAt: Date.now() }));
+        }
+      }
       return {
         ref: idem.data().bookingRef, walletSecret: idem.data().walletSecret,
         tableId: idem.data().tableId, seats: idem.data().seats, replay: true,
       };
+    }
+    const expectedPaymentClaim = paymentClaimRef
+      ? publicPaymentClaim(v.paymentId, newBookingRef, trusted.amount, v.eventId, 'table_reservation', 'claimed')
+      : null;
+    if (paymentClaimSnap && paymentClaimSnap.exists
+        && !publicPaymentClaimMatches(paymentClaimSnap.data() || {}, expectedPaymentClaim)) {
+      return { paymentConflict: true };
+    }
+    let eventStockUpdate = null;
+    if (policy) {
+      if (!eventSnap.exists) throw new Error('invalid_event');
+      const current = eventSnap.data() || {};
+      if (current.published !== true || dateOnly(current.date) !== v.date) throw new Error('invalid_event');
+      const currentPolicy = groundRateSnapshot(Object.assign({ id: v.eventId }, current), trusted.tableType, v.paymentId);
+      if (currentPolicy.rate !== policy.rate) throw new Error('event_rate_changed');
+      const remaining = Number(current[policy.stockKey]);
+      if (!Number.isFinite(remaining) || remaining < 1) return { soldOut: true };
+      eventStockUpdate = { [policy.stockKey]: remaining - 1 };
     }
     const query = db.collection('tableReservations').where('date', '==', v.date).limit(500);
     const existing = await tx.get(query);
@@ -329,7 +578,7 @@ const createTableReservation = handler(async (req, res, db) => {
     for (let minute = v.arrivalMinutes; minute <= v.arrivalMinutes + 90; minute += 30) {
       if (minute >= 720 && minute <= 1440) claimMinutes.push(minute);
     }
-    const candidates = fittingTables(v.floor, v.partySize, v.tableId);
+    const candidates = fittingTables(v.floor, v.partySize, v.tableId, trusted.tableType);
     if (!candidates.length) return { noAvailability: true };
     const candidateClaims = candidates.map((candidate) => claimMinutes.map((minute) => (
       db.collection('publicReservationSlotClaims')
@@ -362,16 +611,20 @@ const createTableReservation = handler(async (req, res, db) => {
     const allocatedTableId = chosen.tableId;
     const allocatedSeats = chosen.seats;
     const claimRefs = candidateClaims[candidates.indexOf(chosen)];
-    const bookingRef = 'TBL-' + crypto.randomBytes(6).toString('base64url').toUpperCase();
+    const bookingRef = newBookingRef;
     const walletSecret = crypto.randomBytes(24).toString('base64url');
     const reservationDocId = v.date + '_' + allocatedTableId + '_' + String(v.arrivalMinutes).padStart(4, '0');
     const ref = db.collection('tableReservations').doc(reservationDocId);
+    if (eventStockUpdate) tx.update(eventRef, eventStockUpdate);
     tx.set(ref, {
       tableId: allocatedTableId, floor: v.floor, floorLabel: v.floorLabel, seats: allocatedSeats,
       date: v.date, customerName: v.name, phone: v.phone, phoneNorm: v.phone.slice(-10),
       email: v.email, partySize: v.partySize, arrivalTime: v.arrivalTime, status: 'booked',
       bookedAt: new Date().toISOString(), bookingRef, isVip: /VIP/.test(allocatedTableId),
-      source: 'inhouse', paymentStatus: 'na', amountDue: 0, hasLinkedCover: false,
+      source: 'inhouse', eventId: v.eventId, tableType: trusted.tableType, rateSnapshot: policy,
+      paymentStatus: v.paymentId.startsWith('pay_') ? 'paid' : (trusted.amount > 0 ? 'cash_pending' : 'na'),
+      paymentId: v.paymentId, amountDue: trusted.amount, amountPaid: v.paymentId.startsWith('pay_') ? trusted.amount : 0,
+      hasLinkedCover: false,
       linkedCoverRef: '', walletSecret,
     });
     tx.set(db.collection('covers').doc(bookingRef), {
@@ -379,13 +632,19 @@ const createTableReservation = handler(async (req, res, db) => {
       email: v.email, coverBalance: 0, coverActivated: 0, coverUsed: 0,
       transactions: [], tableId: allocatedTableId, floor: v.floor, floorLabel: v.floorLabel,
       date: v.date, arrivalTime: v.arrivalTime, partySize: v.partySize,
-      paymentStatus: 'na', isTableBooking: true, tablePrePaid: false,
+      eventId: v.eventId, tableType: trusted.tableType, rateSnapshot: policy,
+      paymentStatus: v.paymentId.startsWith('pay_') ? 'paid' : (trusted.amount > 0 ? 'cash_pending' : 'na'),
+      paymentId: v.paymentId, coverCharge: trusted.amount,
+      isTableBooking: true, tablePrePaid: v.paymentId.startsWith('pay_'),
       createdAt: new Date().toISOString(), walletSecret,
     });
     tx.create(idemRef, {
       bookingRef, walletSecret, tableId: allocatedTableId, seats: allocatedSeats,
-      payloadHash, createdAt: Date.now(), expiresAt: Date.now() + 31 * 86400000,
+      payloadHash: immutableHash, rateSnapshot: policy, createdAt: Date.now(), expiresAt: Date.now() + 31 * 86400000,
     });
+    if (paymentClaimRef && !paymentClaimSnap.exists) {
+      tx.create(paymentClaimRef, Object.assign(expectedPaymentClaim, { createdAt: Date.now() }));
+    }
     claimRefs.forEach((claimRef, i) => tx.set(claimRef, {
       bookingRef, reservationDocId, date: v.date, floor: v.floor, tableId: allocatedTableId,
       minute: claimMinutes[i], createdAt: Date.now(), claimExpiresAt: slotExpiryMs(v.date, v.arrivalMinutes),
@@ -393,11 +652,13 @@ const createTableReservation = handler(async (req, res, db) => {
     return { ref: bookingRef, walletSecret, tableId: allocatedTableId, seats: allocatedSeats };
   });
   if (result.idempotencyConflict) return res.status(409).json({ ok: false, error: 'request_failed' });
+  if (result.paymentConflict) return res.status(409).json({ ok: false, error: 'request_failed' });
   if (result.collision) return res.status(409).json({ ok: false, error: 'slot_unavailable' });
   if (result.noAvailability) return res.status(409).json({ ok: false, error: 'no_availability' });
+  if (result.soldOut) return res.status(409).json({ ok: false, error: 'sold_out' });
   let whatsappDelivery = 'pending_retry';
   try {
-    whatsappDelivery = await deliverTableBookingWhatsApp(db, result.ref, result.walletSecret);
+    whatsappDelivery = await deliverBookingWhatsApp(db, result.ref, result.walletSecret);
   } catch (_) {
     console.error('table booking WhatsApp failed', {
       bookingRefHash: hash(result.ref).slice(0, 16), category: 'provider_failed',
@@ -616,6 +877,20 @@ function linkedTableCanRepairCover(ref, cover, table) {
     || String(coverData.linkedTableRef) === String(table.id);
   return coverMatchesRef && tableMatchesRef && tableBackRefMatches && coverBackRefMatches;
 }
+function linkedBookingCanRepairCover(ref, cover, booking) {
+  if (!cover || !booking) return false;
+  const coverData = cover.data() || {};
+  const bookingData = booking.data() || {};
+  const coverMatchesRef = String(coverData.ref || '') === ref
+    || String(coverData.bookingId || '') === ref
+    || String(cover.id || '') === ref;
+  const bookingMatchesRef = String(bookingData.ref || '') === ref
+    || String(bookingData.bookingId || '') === ref
+    || String(booking.id || '') === ref;
+  const eventMatches = !coverData.eventId || !bookingData.eventId
+    || String(coverData.eventId) === String(bookingData.eventId);
+  return coverMatchesRef && bookingMatchesRef && eventMatches;
+}
 const walletProjection = handler(async (req, res, db) => {
   const ref = String((req.body || {}).ref || '');
   const secret = String((req.body || {}).secret || '');
@@ -668,6 +943,18 @@ const walletProjection = handler(async (req, res, db) => {
   // preferred cover projection.
   if (verifiedDoc === table && cover && linkedTableCanRepairCover(ref, cover, table)) {
     await cover.ref.update({ walletSecret: secret });
+    cover = await cover.ref.get();
+    doc = cover;
+    kind = 'cover';
+  } else if (verifiedDoc === booking && cover && linkedBookingCanRepairCover(ref, cover, booking)) {
+    // Older/event activation paths could create the bar cover with a different
+    // wallet credential from the authenticated booking link. Repair only after
+    // the supplied secret proves the booking and both records prove the exact
+    // same reference (plus event when both carry one).
+    await cover.ref.update({ walletSecret: secret });
+    console.log('wallet credential repaired', {
+      source: 'booking_cover', bookingRefHash: hash(ref).slice(0, 16),
+    });
     cover = await cover.ref.get();
     doc = cover;
     kind = 'cover';
@@ -1084,7 +1371,7 @@ function validatePublicBooking(body) {
       || (entryType.indexOf('guestlist_') === 0 && qty > 10)
       || !/^(pay_|cash_pending_|free_|free_entry_|demo_)/.test(paymentId)
       || !date || numericFields.some((key) => !Number.isFinite(Number(b[key] || 0)))
-      || !['', 'table4', 'vip'].includes(tableType)) throw new Error('invalid_request');
+       || !['', 'table4', 'square', 'vip', 'round', 'vvip'].includes(tableType)) throw new Error('invalid_request');
   return {
     id, ref, eventId, eventTitle, name, email, phone, phoneNorm: phone.slice(-10),
     phoneCC: cleanText(b.phoneCC, 6), phoneDisplay: cleanText(b.phoneDisplay, 24),
@@ -1102,6 +1389,13 @@ function validatePublicBooking(body) {
 }
 const createPublicBooking = handler(async (req, res, db) => {
   const b = validatePublicBooking((req.body || {}).booking);
+  const idemRef = db.collection('publicBookingIdempotency').doc(hash(b.ref));
+  const requestHash = hash(JSON.stringify(b, (key, value) => key === 'bookedAt' ? undefined : value));
+  const replay = await idemRef.get();
+  if (replay.exists) {
+    if (replay.data().requestHash !== requestHash) return res.status(409).json({ ok: false, error: 'request_failed' });
+    return res.json({ ok: true, ref: b.ref, id: b.id, replay: true });
+  }
   const pricing = await applyTrustedBookingPrice(db, b);
   if (b.paymentId.startsWith('pay_')) {
     await verifyRazorpayCharge(b.paymentId, b.total);
@@ -1109,14 +1403,26 @@ const createPublicBooking = handler(async (req, res, db) => {
   }
   if (!(await throttle(db, req, b.phone))) return res.status(429).json({ ok: false, error: 'request_failed' });
   const payloadHash = hash(JSON.stringify(b, (key, value) => key === 'bookedAt' ? undefined : value));
-  const idemRef = db.collection('publicBookingIdempotency').doc(hash(b.ref));
   const paymentClaimRef = b.paymentVerified
     ? db.collection('publicPaymentClaims').doc(hash(b.paymentId)) : null;
   const outcome = await db.runTransaction(async (tx) => {
-    const idem = await tx.get(idemRef);
-    if (idem.exists) return idem.data().payloadHash === payloadHash ? 'replay' : 'conflict';
-    const paymentClaim = paymentClaimRef ? await tx.get(paymentClaimRef) : null;
+    const eventRef = pricing.rateSnapshot ? db.collection('events').doc(b.eventId) : null;
+    const [idem, eventSnap, paymentClaim] = await Promise.all([
+      tx.get(idemRef), eventRef ? tx.get(eventRef) : null,
+      paymentClaimRef ? tx.get(paymentClaimRef) : null,
+    ]);
+    if (idem.exists) return idem.data().requestHash === requestHash ? 'replay' : 'conflict';
     if (paymentClaim && paymentClaim.exists) return 'payment_conflict';
+    let eventStockUpdate = null;
+    if (pricing.rateSnapshot) {
+      if (!eventSnap.exists) throw new Error('invalid_event');
+      const current = eventSnap.data() || {};
+      const currentPolicy = groundRateSnapshot(Object.assign({ id: b.eventId }, current), pricing.tableType, b.paymentId);
+      if (current.published !== true || dateOnly(current.date) !== b.date || currentPolicy.rate !== pricing.rateSnapshot.rate) throw new Error('event_rate_changed');
+      const remaining = Number(current[pricing.rateSnapshot.stockKey]);
+      if (!Number.isFinite(remaining) || remaining < 1) return 'sold_out';
+      eventStockUpdate = { [pricing.rateSnapshot.stockKey]: remaining - 1 };
+    }
     if (pricing.promoRef) {
       const promoSnap = await tx.get(pricing.promoRef);
       if (!promoSnap.exists) return 'promo_conflict';
@@ -1126,31 +1432,52 @@ const createPublicBooking = handler(async (req, res, db) => {
       if (max > 0 && used >= max) return 'promo_conflict';
       tx.update(pricing.promoRef, { usedCount: used + 1 });
     }
+    if (eventStockUpdate) tx.update(eventRef, eventStockUpdate);
+    b.tableType = pricing.tableType || b.tableType;
+    if (pricing.rateSnapshot) b.rateSnapshot = pricing.rateSnapshot;
     tx.create(db.collection('bookings').doc(b.id), b);
     if (b.tableType) {
       tx.set(db.collection('tableReservations').doc(b.ref), {
         tableId: '', floor: 'ground', floorLabel: 'GROUND FLOOR', date: b.date,
         customerName: b.name, phone: b.phone, phoneNorm: b.phoneNorm, email: b.email,
-        partySize: b.tableType === 'vip' ? 6 : 4, arrivalTime: b.time, status: 'confirmed',
+        partySize: ['vip', 'vvip', 'square'].includes(b.tableType) ? 8 : 4, arrivalTime: b.time, status: 'confirmed',
         bookedAt: b.bookedAt, bookingRef: b.ref, isVip: b.tableType === 'vip',
-        eventId: b.eventId, eventTitle: b.eventTitle, source: 'inhouse', tableTier: b.tableType,
+        eventId: b.eventId, eventTitle: b.eventTitle, source: 'inhouse', tableTier: b.tableType, rateSnapshot: pricing.rateSnapshot,
         hasLinkedCover: b.paymentVerified, linkedCoverRef: b.paymentVerified ? b.ref : '',
         paymentStatus: b.paymentVerified ? 'paid' : 'pending',
         amountDue: b.paymentVerified ? 0 : b.tablePrice,
         tabRounds: [], tabTotal: 0, walletSecret: b.walletSecret,
       });
     }
-    tx.create(idemRef, { payloadHash, bookingRef: b.ref, createdAt: Date.now(), expiresAt: Date.now() + 31 * 86400000 });
+    tx.create(idemRef, { payloadHash, requestHash, bookingRef: b.ref, rateSnapshot: pricing.rateSnapshot, createdAt: Date.now(), expiresAt: Date.now() + 31 * 86400000 });
     if (paymentClaimRef) tx.create(paymentClaimRef, {
-      paymentId: b.paymentId, bookingRef: b.ref, createdAt: Date.now(),
+      ...publicPaymentClaim(b.paymentId, b.ref, b.total, b.eventId, 'event_booking', 'claimed'),
+      createdAt: Date.now(),
     });
     return 'created';
   });
   if (outcome === 'conflict') return res.status(409).json({ ok: false, error: 'request_failed' });
   if (outcome === 'promo_conflict') return res.status(409).json({ ok: false, error: 'request_failed' });
   if (outcome === 'payment_conflict') return res.status(409).json({ ok: false, error: 'request_failed' });
-  return res.status(outcome === 'created' ? 201 : 200).json({ ok: true, ref: b.ref, id: b.id, replay: outcome === 'replay' });
-}, { secrets: ['RAZORPAY_KEY_ID', 'RAZORPAY_SECRET'] });
+  if (outcome === 'sold_out') return res.status(409).json({ ok: false, error: 'sold_out' });
+  let whatsappDelivery = 'not_applicable';
+  if (b.entryType.toLowerCase().indexOf('guestlist') !== 0) {
+    whatsappDelivery = 'pending_retry';
+    try {
+      whatsappDelivery = await deliverBookingWhatsApp(db, b.ref, b.walletSecret);
+    } catch (_) {
+      console.error('event booking WhatsApp failed', {
+        bookingRefHash: hash(b.ref).slice(0, 16), category: 'provider_failed',
+      });
+    }
+  }
+  return res.status(outcome === 'created' ? 201 : 200).json({
+    ok: true, ref: b.ref, id: b.id, replay: outcome === 'replay', whatsappDelivery,
+  });
+}, { secrets: [
+  'RAZORPAY_KEY_ID', 'RAZORPAY_SECRET',
+  'META_WHATSAPP_ACCESS_TOKEN', 'META_WHATSAPP_PHONE_NUMBER_ID',
+] });
 
 const createGuestListEntry = handler(async (req, res, db) => {
   const body = req.body || {};
@@ -1347,34 +1674,176 @@ function notificationView(ctx) {
   const d = ctx.data;
   const name = cleanText(d.name || d.customerName || 'Guest', 60);
   const email = cleanText(d.email, 120).toLowerCase();
-  const phone = phoneNorm(d.phone || d.customerPhone);
+  // Event checkout stores the local number and country code separately.
+  // Prefer the already-combined display value so Meta always receives E.164 digits.
+  const phone = phoneNorm(d.phoneDisplay
+    || ((d.phoneCC && d.phone) ? String(d.phoneCC) + String(d.phone) : (d.phone || d.customerPhone)));
   const eventTitle = cleanText(d.eventTitle || d.title || 'Tonight at H.O.D', 160);
   const date = cleanText(d.date || d.eventDate, 30);
   const arrival = cleanText(d.arrivalTime || d.time || 'FROM 8 PM', 30);
-  const tableType = cleanText(d.tableType || d.tableTier, 20);
+  const rawTableId = cleanText(d.tableId, 30);
+  const tableType = cleanText(
+    d.tableType
+      || d.tableTier
+      || (/VIP/i.test(rawTableId) ? 'vvip' : (/SQ/i.test(rawTableId) ? 'square' : (/^C\d+/i.test(rawTableId) ? 'round' : ''))),
+    20,
+  ).toLowerCase();
   const tableId = cleanText(d.tableId, 30);
-  const floor = cleanText(d.floorLabel || 'GROUND FLOOR', 50);
-  const qty = Math.max(1, Math.min(20, Number(d.partySize || d.qty || (tableType === 'vip' ? 6 : 1))));
-  const total = Math.max(0, Number(d.total || d.coverActivated || 0));
+  const floor = cleanText(d.floorLabel || ({ ground: 'Ground Floor', first: 'First Floor', rooftop: 'Rooftop' })[d.floor] || 'GROUND FLOOR', 50);
+  const inferredQty = tableType === 'round' ? 4 : ((tableType === 'square' || tableType === 'vvip' || tableType === 'vip') ? 8 : 1);
+  const rawQty = Number(d.partySize ?? d.qty ?? inferredQty);
+  const qty = Number.isFinite(rawQty) && rawQty > 0 ? Math.min(20, Math.floor(rawQty)) : inferredQty;
+  const amountValue = [d.total, d.amountDue, d.coverCharge, d.tablePrice, d.rateSnapshot?.rate, d.coverActivated]
+    .find((value) => (typeof value === 'number' || (typeof value === 'string' && value.trim()))
+      && Number.isFinite(Number(value)) && Number(value) >= 0);
+  const total = Number(amountValue ?? 0);
   const isTable = !!(tableType || tableId || d.isTableBooking);
   const entryType = cleanText(d.entryType || 'stag', 30).toLowerCase();
-  const unpaid = /^cash_pending_/.test(String(d.paymentId || '')) || d.paymentStatus === 'pending';
-  return { name, email, phone, eventTitle, date, arrival, tableType, tableId, floor, qty, total, isTable, entryType, unpaid };
+  const paymentId = cleanText(d.paymentId, 100);
+  const paymentStatus = cleanText(d.paymentStatus || d.paymentState, 30).toLowerCase();
+  const unpaid = /^cash_pending_/.test(paymentId)
+    || /^(pending|cash_pending|venue_due|pay_at_venue)$/.test(paymentStatus);
+  const paidOnline = !unpaid && (/^pay_/.test(paymentId)
+    || /^(paid|verified|captured)$/.test(paymentStatus)
+    || d.paymentVerified === true);
+  const venue = cleanText(d.eventVenue || d.venue || 'HOD — House of Dopamine, Koramangala', 160);
+  return {
+    name, email, phone, eventTitle, date, arrival, tableType, tableId, floor,
+    qty, total, isTable, entryType, unpaid, paidOnline, venue,
+  };
+}
+
+function emailDateLabel(value) {
+  const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return String(value || '');
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return new Intl.DateTimeFormat('en-IN', {
+    weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
+  }).format(date);
+}
+
+function emailPhoneLabel(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  if (/^91\d{10}$/.test(digits)) {
+    return '+91 ' + digits.slice(2, 7) + ' ' + digits.slice(7);
+  }
+  return value || '—';
+}
+
+function emailTicketSummary(ctx, v) {
+  let ticketType = 'Entry ticket';
+  if (ctx.kind === 'guestlist' || v.entryType.indexOf('guestlist') === 0) ticketType = 'Guest list';
+  else if (v.isTable) {
+    if (v.tableType === 'round') ticketType = 'Ground 4 Pax · Round';
+    else if (v.tableType === 'square') ticketType = 'Ground 8 Pax · Square';
+    else if (v.tableType === 'vvip' || v.tableType === 'vip') ticketType = 'VVIP 8 Pax';
+    else ticketType = 'Table reservation';
+  } else if (v.entryType === 'couple') ticketType = 'Couple cover';
+  else if (v.entryType === 'group') ticketType = 'Group cover';
+  else if (v.entryType === 'female' || v.entryType === 'ladies') ticketType = 'Ladies entry';
+  else if (v.entryType === 'entryonly') ticketType = 'Entry only';
+  else if (v.entryType === 'stag') ticketType = 'Stag cover';
+
+  let paymentLabel = 'CONFIRMED';
+  let paymentTone = '#23A094';
+  if (v.unpaid && v.total > 0) {
+    paymentLabel = 'PAY AT VENUE';
+    paymentTone = '#F2C744';
+  } else if (v.paidOnline) {
+    paymentLabel = 'PAID ONLINE';
+  } else if (v.total <= 0) {
+    paymentLabel = 'NO PAYMENT REQUIRED';
+  }
+
+  let redeemability = 'No cover amount was charged for this booking.';
+  if (v.entryType === 'entryonly') {
+    redeemability = 'This is an entry-only ticket. The amount is not redeemable on food or drinks.';
+  } else if (v.total > 0 && v.unpaid) {
+    redeemability = 'Pay ₹' + Math.round(v.total).toLocaleString('en-IN')
+      + ' at HOD. Once activated, the full amount is 100% redeemable on food & drinks (F&B).';
+  } else if (v.total > 0) {
+    redeemability = 'The full ₹' + Math.round(v.total).toLocaleString('en-IN')
+      + ' is 100% redeemable on food & drinks (F&B).';
+  } else if (ctx.kind === 'guestlist' || v.entryType.indexOf('guestlist') === 0) {
+    redeemability = 'This guest-list confirmation has no redeemable cover balance.';
+    if (/couple/.test(v.entryType)) redeemability += ' Couples enter free before 9 PM; applicable cover charges apply after 9 PM.';
+    if (/ladies|female/.test(v.entryType)) redeemability += ' Ladies receive free entry throughout.';
+  }
+  return { ticketType, paymentLabel, paymentTone, redeemability };
 }
 
 function emailMessage(ctx) {
   const v = notificationView(ctx);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.email)) throw new Error('notification_unavailable');
-  const walletUrl = ctx.kind === 'guestlist' ? '' : 'https://hodclub.in/?wallet=' + encodeURIComponent(ctx.ref)
-    + '&s=' + encodeURIComponent(String(ctx.data.walletSecret || ''));
-  const subject = 'Your HOD booking confirmation · ' + ctx.ref;
+  const isGuestlist = ctx.kind === 'guestlist' || v.entryType.indexOf('guestlist') === 0;
+  const walletUrl = isGuestlist || !ctx.data.walletSecret ? '' : 'https://hodclub.in/?wallet=' + encodeURIComponent(ctx.ref)
+    + '&s=' + encodeURIComponent(String(ctx.data.walletSecret));
+  const scanUrl = isGuestlist ? '' : 'https://hodclub.in/?verify=' + encodeURIComponent(ctx.ref);
+  const qrUrl = scanUrl ? 'https://quickchart.io/qr?size=220&margin=1&ecLevel=H&text=' + encodeURIComponent(scanUrl) : '';
+  const summary = emailTicketSummary(ctx, v);
+  const subject = 'Booking confirmed — ' + v.eventTitle + ' · ' + ctx.ref;
+  const amount = v.total > 0 ? '₹' + Math.round(v.total).toLocaleString('en-IN') : '₹0';
   const rows = [
-    ['Guest', v.name], ['Reference', ctx.ref], ['Event', v.eventTitle],
-    ['Date', v.date], ['Arrival', v.arrival], ['Guests', String(v.qty)],
+    ['Guest name', v.name],
+    ['Booking reference', ctx.ref],
+    ['Ticket type', summary.ticketType],
+    ['Number of guests', String(v.qty)],
+    ['Event', v.eventTitle],
+    ['Date', emailDateLabel(v.date)],
+    ['Arrival', v.arrival],
+    ['Venue', v.venue],
+    ...(v.isTable ? [['Floor / table', [v.floor, v.tableId].filter(Boolean).join(' · ')]] : []),
+    ['Phone', emailPhoneLabel(v.phone)],
+    ['Booking amount', amount],
+    ['Payment status', summary.paymentLabel],
   ];
-  const htmlContent = '<h2>Booking confirmed</h2>'
-    + rows.map(([label, value]) => '<p><strong>' + htmlEscape(label) + ':</strong> ' + htmlEscape(value) + '</p>').join('')
-    + (walletUrl ? '<p><a href="' + htmlEscape(walletUrl) + '">Open your secure booking wallet</a></p>' : '');
+  const detailRows = rows.map(([label, value], index) => (
+    '<tr>'
+      + '<td style="padding:12px 14px;border-bottom:' + (index === rows.length - 1 ? '0' : '1px solid #D9D9D2')
+      + ';font:700 12px Arial,sans-serif;letter-spacing:.7px;text-transform:uppercase;color:#68685F;width:42%;vertical-align:top;">'
+      + htmlEscape(label) + '</td>'
+      + '<td style="padding:12px 14px;border-bottom:' + (index === rows.length - 1 ? '0' : '1px solid #D9D9D2')
+      + ';font:700 14px Arial,sans-serif;color:#000;vertical-align:top;">' + htmlEscape(value || '—') + '</td>'
+    + '</tr>'
+  )).join('');
+  const scanner = scanUrl ? (
+    '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:18px;border:2px solid #000;background:#fff;">'
+      + '<tr><td align="center" style="padding:24px 18px;">'
+      + '<div style="font:900 12px Arial,sans-serif;letter-spacing:1.4px;text-transform:uppercase;color:#000;margin-bottom:12px;">Your entry scanner</div>'
+      + '<img src="' + htmlEscape(qrUrl) + '" width="190" height="190" alt="Booking QR code" style="display:block;width:190px;height:190px;border:0;margin:0 auto 12px;">'
+      + '<div style="font:700 13px Arial,sans-serif;line-height:1.5;color:#000;">Show this QR to the HOD team at the entrance.</div>'
+      + '<div style="font:700 12px Arial,sans-serif;color:#68685F;margin-top:7px;">If scanning is unavailable, quote <strong style="color:#000;">' + htmlEscape(ctx.ref) + '</strong>.</div>'
+      + '</td></tr></table>'
+  ) : '';
+  const walletButton = walletUrl ? (
+    '<table role="presentation" cellspacing="0" cellpadding="0" style="margin:20px auto 0;"><tr><td bgcolor="#FF90E8" style="border:2px solid #000;">'
+      + '<a href="' + htmlEscape(walletUrl) + '" style="display:block;padding:14px 24px;font:900 13px Arial,sans-serif;letter-spacing:.7px;text-transform:uppercase;text-decoration:none;color:#000;">Open secure ticket &amp; wallet</a>'
+      + '</td></tr></table>'
+  ) : '';
+  const htmlContent = '<!doctype html><html><body style="margin:0;padding:0;background:#F4F4F0;color:#000;">'
+    + '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#F4F4F0;"><tr><td align="center" style="padding:28px 12px;">'
+    + '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;border:2px solid #000;background:#fff;">'
+    + '<tr><td style="padding:24px;background:#000;color:#fff;">'
+    + '<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr>'
+    + '<td style="font:900 24px Arial,sans-serif;letter-spacing:-.5px;">HOD <span style="color:#FF90E8;">/</span></td>'
+    + '<td align="right"><span style="display:inline-block;padding:7px 10px;border:1px solid #fff;font:900 10px Arial,sans-serif;letter-spacing:1px;text-transform:uppercase;color:#fff;">Booking confirmed</span></td>'
+    + '</tr></table></td></tr>'
+    + '<tr><td style="padding:28px 24px 12px;">'
+    + '<div style="font:900 28px Arial,sans-serif;line-height:1.12;color:#000;">You’re on the list, ' + htmlEscape(v.name) + '.</div>'
+    + '<div style="margin-top:10px;font:400 15px Arial,sans-serif;line-height:1.55;color:#4B4B45;">Your booking is confirmed. Keep this email ready when you arrive.</div>'
+    + '<div style="margin-top:18px;"><span style="display:inline-block;padding:9px 12px;border:2px solid #000;background:' + summary.paymentTone
+    + ';font:900 11px Arial,sans-serif;letter-spacing:1px;color:#000;">' + htmlEscape(summary.paymentLabel) + '</span></div>'
+    + '</td></tr>'
+    + '<tr><td style="padding:12px 24px 6px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:2px solid #000;background:#F4F4F0;">'
+    + detailRows + '</table></td></tr>'
+    + '<tr><td style="padding:12px 24px 0;"><div style="border:2px solid #000;background:#FFF6A6;padding:16px;">'
+    + '<div style="font:900 11px Arial,sans-serif;letter-spacing:1px;text-transform:uppercase;margin-bottom:6px;">What your ticket includes</div>'
+    + '<div style="font:700 14px Arial,sans-serif;line-height:1.55;">' + htmlEscape(summary.redeemability) + '</div>'
+    + '</div>' + scanner + walletButton + '</td></tr>'
+    + '<tr><td style="padding:24px;text-align:center;">'
+    + '<div style="font:700 13px Arial,sans-serif;line-height:1.55;color:#000;">Need help? Call or WhatsApp <a href="tel:+919686444906" style="color:#000;font-weight:900;">+91 96864 44906</a>.</div>'
+    + '<div style="margin-top:12px;font:700 10px Arial,sans-serif;letter-spacing:1px;text-transform:uppercase;color:#77776F;">House of Dopamine · Koramangala, Bengaluru</div>'
+    + '</td></tr></table></td></tr></table></body></html>';
   return { to: v.email, toName: v.name, subject, htmlContent };
 }
 
@@ -1394,16 +1863,25 @@ function whatsappMessage(ctx) {
     };
   }
   if (v.entryType.indexOf('guestlist') === 0) throw new Error('notification_unavailable');
-  const suffix = v.unpaid ? '_unpaid' : '_paid';
+  const payment = v.unpaid ? 'unpaid' : 'paid';
   const amount = String(Math.round(v.total));
   if (v.entryType === 'group') {
-    return { to: v.phone, template: 'group_confirmed' + suffix, params: [v.name, v.eventTitle, v.date, String(v.qty), amount, link] };
+    return {
+      to: v.phone, template: 'ticket_door_' + payment + '_v1',
+      params: [v.name, v.eventTitle, v.date, 'GROUP', String(v.qty), amount, ctx.ref, link],
+    };
   }
   if (v.entryType === 'entryonly') {
-    return { to: v.phone, template: 'entry_only' + suffix, params: [v.name, v.eventTitle, v.date, String(v.qty), amount, link] };
+    return {
+      to: v.phone, template: 'entry_only_' + payment,
+      params: [v.name, v.eventTitle, v.date, String(v.qty), amount, link],
+    };
   }
   const tier = v.entryType === 'couple' ? 'COUPLE' : (v.entryType === 'female' || v.entryType === 'ladies') ? 'LADIES' : 'STAG';
-  return { to: v.phone, template: 'ticket_confirmed' + suffix, params: [v.name, v.eventTitle, v.date, tier + ' × ' + v.qty, amount, link] };
+  return {
+    to: v.phone, template: 'ticket_door_' + payment + '_v1',
+    params: [v.name, v.eventTitle, v.date, tier, String(v.qty), amount, ctx.ref, link],
+  };
 }
 
 async function sendZeptoMail(message) {
@@ -1451,10 +1929,20 @@ async function sendMetaTemplate(message) {
       },
     }),
   });
-  if (!response.ok) throw new Error('provider_rejected');
+  if (!response.ok) {
+    let detail = {};
+    try { detail = await response.json(); } catch (_) { /* response was not JSON */ }
+    const providerError = detail && detail.error && typeof detail.error === 'object' ? detail.error : {};
+    console.error('Meta template rejected', {
+      template: message.template, status: response.status,
+      code: providerError.code || null, subcode: providerError.error_subcode || null,
+      type: providerError.type || null,
+    });
+    throw new Error('provider_rejected');
+  }
 }
 
-async function deliverTableBookingWhatsApp(db, bookingRef, walletSecret) {
+async function deliverBookingWhatsApp(db, bookingRef, walletSecret) {
   const ctx = await notificationBookingContext(db, bookingRef, walletSecret, false);
   const message = whatsappMessage(ctx);
   const claim = await claimNotification(db, ctx.ref, 'whatsapp');
@@ -1526,6 +2014,7 @@ const sendBookingWhatsApp = messagingHandler(
 );
 
 module.exports = {
+  publicEvents,
   tableAvailability,
   createTableReservation,
   walletProjection,
@@ -1545,8 +2034,11 @@ module.exports = {
     validateReservation, validatePublicBooking, fittingTables, timeMinutes, phoneNorm, applyCors,
     projectWallet, projectLegacyWallet, hasSlotCollision, actionKey, billAmount,
     billFingerprint, walletBillFingerprint, billOrderClaimDecision, billPaymentDecision,
-    walletCredentialValid, linkedTableCanRepairCover, throttleCredential,
-    creditedBalance, notificationClaimDecision, notificationRequest,
+    walletCredentialValid, linkedTableCanRepairCover, linkedBookingCanRepairCover, throttleCredential,
+    creditedBalance, notificationClaimDecision, notificationRequest, isWeekendEventDate,
+    tableTypeFor, trustedGroundTablePrice, trustedReservationPrice, projectPublicEvent,
+    projectPublicEventMusic, projectPublicEventReels,
+    publicPaymentClaim, publicPaymentClaimMatches,
     notificationBookingContext, activeStaff, emailMessage, whatsappMessage, FLOORS, MAX_IP, MAX_PHONE,
   },
 };

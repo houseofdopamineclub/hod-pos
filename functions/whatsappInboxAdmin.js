@@ -1,6 +1,7 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const crypto = require("crypto");
+const W = require("./academy-campaign/inbox-routing");
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
@@ -32,7 +33,7 @@ function validConversationId(value) {
 
 function withinFreeformWindow(lastInboundAtMs, nowMs = Date.now()) {
   const age = nowMs - Number(lastInboundAtMs || 0);
-  return age >= 0 && age < WINDOW_MS;
+  return Number(lastInboundAtMs)>0 && age >= 0 && age < WINDOW_MS;
 }
 
 function cursorFrom(value) {
@@ -244,6 +245,7 @@ async function metaUpload(config, attachment) {
 }
 
 async function listConversations(body) {
+  const scope=W.workspace(body.workspace);
   const pageSize = boundedPageSize(body.pageSize);
   const cursor = body.cursor == null ? null : cursorFrom(body.cursor);
   if (body.cursor != null && !cursor) throw Object.assign(new Error("invalid_input"), { status: 400 });
@@ -254,8 +256,9 @@ async function listConversations(body) {
   const snapshot = await query.limit(pageSize + 1).get();
   const docs = snapshot.docs.slice(0, pageSize);
   const last = docs[docs.length - 1];
+  const projected=await Promise.all(docs.map(d=>conversationDto(d,scope)));
   return {
-    data: docs.map(documentDto),
+    data: projected.filter(Boolean),
     nextCursor: snapshot.size > pageSize && last
       ? { atMs: Number(last.data().lastActivityAtMs || 0), id: last.id }
       : null,
@@ -263,6 +266,7 @@ async function listConversations(body) {
 }
 
 async function listMessages(body) {
+  const scope=W.workspace(body.workspace);
   const conversationId = String(body.conversationId || "");
   if (!validConversationId(conversationId)) throw Object.assign(new Error("invalid_input"), { status: 400 });
   const pageSize = boundedPageSize(body.pageSize, 50, 100);
@@ -274,17 +278,107 @@ async function listMessages(body) {
     .orderBy(admin.firestore.FieldPath.documentId(), "desc");
   if (body.cursor) query = query.startAfter(Number(body.cursor.atMs), String(body.cursor.id));
   const snapshot = await query.limit(pageSize + 1).get();
+  const summary=(await db.collection(CONVERSATIONS).doc(conversationId).get()).data()||{};
   const docs = snapshot.docs.slice(0, pageSize);
   const last = docs[docs.length - 1];
   return {
-    data: docs.map(documentDto),
+    data: docs.map(d=>({...documentDto(d),workspace:W.messageWorkspace(d.data(),summary)})).filter(m=>W.matchesScope(scope,m.workspace)),
     nextCursor: snapshot.size > pageSize && last
       ? { atMs: Number(last.data().createdAtMs || 0), id: last.id }
       : null,
   };
 }
 
+// One-time projection of legacy activity; message documents remain unchanged.
+// Older history is still cursor-paginated by listMessages, never deleted.
+async function conversationDto(snap,scope) {
+  let summary=snap.data()||{};
+  if(!summary.workspaceProjectionVersion) {
+    const recent=await snap.ref.collection("messages").orderBy("createdAtMs","desc").limit(100).get();
+    let activity={...(summary.workspaceActivity||{})};
+    for(const d of [...recent.docs].reverse())activity=W.activity({workspaceActivity:activity},{...d.data(),id:d.id},W.messageWorkspace(d.data(),summary));
+    if(!recent.docs.length)activity=W.activity({}, {text:summary.lastMessageText,direction:summary.lastMessageDirection,createdAtMs:summary.lastActivityAtMs},W.messageWorkspace({text:summary.lastMessageText},summary));
+    await db.runTransaction(async tx=>{
+      const current=await tx.get(snap.ref);
+      if(current.exists&&!current.data().workspaceProjectionVersion&&current.data().lastActivityAtMs===summary.lastActivityAtMs)
+        tx.set(snap.ref,{workspaceActivity:activity,workspaceProjectionVersion:1},{merge:true});
+    });
+    summary={...summary,workspaceActivity:activity};
+  }
+  const scoped=W.scopedSummary(summary,scope);
+  if(!scoped)return null;
+  const suppressed=scope==="academy"&&(await db.collection("privateAcademySuppression").doc(crypto.createHash("sha256").update(snap.id).digest("hex")).get()).exists;
+  let academyQualified=false;
+  const campaign=String(summary.academyCampaignId||"hod-dj-academy-waitlist");
+  if(scope==="academy"&&/^[a-z0-9_-]{1,100}$/.test(campaign)){
+    const lead=(await db.collection("privateAcademyCampaigns").doc(campaign).collection("leads").doc(crypto.createHash("sha256").update(snap.id).digest("hex")).get()).data();
+    academyQualified=!!lead?.submittedAtMs&&lead.advance==="yes"&&["immediately","week"].includes(lead.joining);
+  }
+  return {...documentDto(snap),...scoped,id:snap.id,academyBlocked:!!suppressed,academyQualified};
+}
+
+async function moveMessages(body,caller){
+  const id=String(body.conversationId||""),scope=W.workspace(body.targetWorkspace),ids=body.messageIds;
+  if(!validConversationId(id)||!Array.isArray(ids)||!ids.length||ids.length>25||ids.some(x=>!validMessageCursor({id:x,atMs:0})))throw Object.assign(Error("invalid_input"),{status:400});
+  const ref=db.collection(CONVERSATIONS).doc(id);
+  await db.runTransaction(async tx=>{
+    const [summary,...messages]=await Promise.all([tx.get(ref),...ids.map(mid=>tx.get(ref.collection("messages").doc(mid)))]);
+    if(!summary.exists||messages.some(d=>!d.exists))throw Object.assign(Error("not_found"),{status:404});
+    for(const m of messages)tx.update(m.ref,{workspace:scope,routedBy:caller.staffId,routedAtMs:Date.now(),previousWorkspace:W.messageWorkspace(m.data(),summary.data())});
+    // Clear only the cached projection. History is retained and rebuilt on read.
+    const latest=messages.find(m=>m.data().direction==="inbound"&&m.data().metaMessageId===summary.data().lastInboundMetaMessageId);
+    tx.update(ref,{workspaceActivity:admin.firestore.FieldValue.delete(),workspaceProjectionVersion:0,
+      ...(latest?{activeWorkspace:scope,activeWorkspaceAtMs:Number(latest.data().metaTimestampMs||0),lastInboundWorkspace:scope}:{})});
+  });
+  return {};
+}
+
+// The list/messages DTO already returns botFailure on the inbox summary.
+// Acknowledgement changes only the staff-visible alert, never replays a
+// customer message or touches booking state.
+async function acknowledgeBotFailure(body) {
+  const conversationId = String(body.conversationId || "");
+  const failureId = String(body.failureId || "");
+  if (!/^[a-f0-9]{64}$/.test(failureId) || (conversationId && !validConversationId(conversationId))) {
+    throw Object.assign(new Error("invalid_input"), { status: 400 });
+  }
+  const failureRef = db.collection("botInboundFailures").doc(failureId);
+  const ref = conversationId ? db.collection(CONVERSATIONS).doc(conversationId) : null;
+  await db.runTransaction(async (tx) => {
+    const [failure, snap] = await Promise.all([tx.get(failureRef), ref ? tx.get(ref) : Promise.resolve(null)]);
+    if (!failure.exists || (conversationId && (failure.data()?.conversationKey !== conversationId ||
+      !snap.exists || snap.data()?.botFailure?.id !== failureId)) ||
+      (!conversationId && failure.data()?.channel !== "instagram")) {
+      throw Object.assign(new Error("not_found"), { status: 404 });
+    }
+    const acknowledgedAtMs = Date.now();
+    tx.update(failureRef, { unresolved: false, acknowledgedAtMs });
+    if (ref) tx.update(ref, { "botFailure.unresolved": false, "botFailure.acknowledgedAtMs": acknowledgedAtMs });
+  });
+  return { acknowledged: true };
+}
+
+async function listBotFailures(body) {
+  const pageSize = boundedPageSize(body.pageSize, 30, 100);
+  const cursor = body.cursor;
+  if (cursor != null && (!Number.isSafeInteger(cursor.atMs) || cursor.atMs <= 0 ||
+    !/^[a-f0-9]{64}$/.test(String(cursor.id || "")))) {
+    throw Object.assign(new Error("invalid_input"), { status: 400 });
+  }
+  let query = db.collection("botInboundFailures")
+    .orderBy("atMs", "desc").orderBy(admin.firestore.FieldPath.documentId(), "desc");
+  if (cursor) query = query.startAfter(cursor.atMs, cursor.id);
+  const snapshot = await query.limit(pageSize + 1).get();
+  const docs = snapshot.docs.slice(0, pageSize);
+  const last = docs[docs.length - 1];
+  return {
+    data: docs.map(documentDto),
+    nextCursor: snapshot.size > pageSize && last ? { atMs: last.data().atMs, id: last.id } : null,
+  };
+}
+
 async function manualReply(body, caller) {
+  const scope=W.workspace(body.workspace);
   const conversationId = String(body.conversationId || "");
   const text = String(body.text || "").trim();
   const requestKey = String(body.requestKey || "");
@@ -299,7 +393,7 @@ async function manualReply(body, caller) {
     ...(text ? { caption: text } : {}),
   } : {};
   const payloadDigest = crypto.createHash("sha256")
-    .update(text).update("\0").update(messageType).update("\0")
+    .update(scope).update("\0").update(text).update("\0").update(messageType).update("\0")
     .update(attachment?.filename || "").update("\0").update(attachment?.mimeType || "").update("\0")
     .update(attachment?.bytes || Buffer.alloc(0)).digest("hex");
   const summaryRef = db.collection(CONVERSATIONS).doc(conversationId);
@@ -308,10 +402,12 @@ async function manualReply(body, caller) {
   const messageRef = summaryRef.collection("messages").doc(`manual_${requestId}`);
   const reservation = await db.runTransaction(async (transaction) => {
     const [summary, existing] = await Promise.all([transaction.get(summaryRef), transaction.get(outboxRef)]);
+    const blocked=scope==="academy"?await transaction.get(db.collection("privateAcademySuppression").doc(crypto.createHash("sha256").update(conversationId).digest("hex"))):null;
     const decision = manualReplyDecision(existing.exists ? existing.data() : null, payloadDigest);
     if (decision.invalid) throw Object.assign(new Error("invalid_input"), { status: 400 });
     if (!decision.reserve) return decision;
     if (!summary.exists) throw Object.assign(new Error("not_found"), { status: 404 });
+    if(blocked?.exists)throw Object.assign(Error("academy_opted_out"),{status:409});
     // This is Meta's original user-message timestamp, not webhook receipt time.
     if (!withinFreeformWindow(summary.data().lastInboundMetaTimestampMs)) {
       throw Object.assign(new Error("template_required"), { status: 409 });
@@ -325,6 +421,7 @@ async function manualReply(body, caller) {
       fenceGeneration: nextFenceGeneration, createdAt: at, createdAtMs: nowMs,
     };
     const messageData = {
+      workspace:scope,
       direction: "outbound", senderType: "staff", staffId: String(caller.staffId),
       staffName: String(caller.staffName || "").slice(0, 120), type: messageType, text,
       ...attachmentMetadata, status: attachment ? "uploading" : "dispatching", requestKey, createdAt: at, createdAtMs: nowMs,
@@ -337,6 +434,8 @@ async function manualReply(body, caller) {
       transaction.create(messageRef, messageData);
     }
     transaction.set(summaryRef, {
+      workspaceActivity:W.activity(summary.data(),{...messageData,id:messageRef.id},scope),
+      activeWorkspace:scope,activeWorkspaceAtMs:nowMs,
       botPaused: true, fenceGeneration: nextFenceGeneration,
       takeoverAt: at, takeoverBy: String(caller.staffId),
       takeoverByName: String(caller.staffName || "").slice(0, 120),
@@ -446,6 +545,7 @@ async function setTakeover(body, caller, paused) {
 }
 
 async function markRead(body) {
+  const scope=W.workspace(body.workspace);
   const conversationId = String(body.conversationId || "");
   if (!validConversationId(conversationId)) throw Object.assign(new Error("invalid_input"), { status: 400 });
   const ref = db.collection(CONVERSATIONS).doc(conversationId);
@@ -461,6 +561,7 @@ async function markRead(body) {
     });
   }
   await ref.set({
+    workspaceReadAt:{[scope]:Date.now()},
     unreadCount: 0,
     readAt: admin.firestore.FieldValue.serverTimestamp(),
   }, { merge: true });
@@ -480,8 +581,20 @@ const whatsappInboxAdmin = functions
     try {
       let result;
       if (body.action === "list") result = await listConversations(body);
+      else if (body.action === "conversation") {
+        if (!validConversationId(body.conversationId)) throw Object.assign(new Error("invalid_input"), {status:400});
+        const snapshot = await db.collection(CONVERSATIONS).doc(String(body.conversationId)).get();
+        if (!snapshot.exists) throw Object.assign(new Error("not_found"), {status:404});
+        result = { data: await conversationDto(snapshot,W.workspace(body.workspace)) || {
+          ...documentDto(snapshot),workspace:W.workspace(body.workspace),lastMessageText:"",
+          ...W.replyWindow(snapshot.data()),academyBlocked:W.workspace(body.workspace)==="academy"&&(await db.collection("privateAcademySuppression").doc(crypto.createHash("sha256").update(snapshot.id).digest("hex")).get()).exists
+        } };
+      }
       else if (body.action === "messages") result = await listMessages(body);
+      else if (body.action === "bot_failures") result = await listBotFailures(body);
+      else if (body.action === "ack_bot_failure") result = await acknowledgeBotFailure(body);
       else if (body.action === "reply") result = await manualReply(body, caller);
+      else if (body.action === "move_messages") result = await moveMessages(body,caller);
       else if (body.action === "takeover") result = await setTakeover(body, caller, true);
       else if (body.action === "resume") result = await setTakeover(body, caller, false);
       else if (body.action === "mark_read") result = await markRead(body);
@@ -490,7 +603,7 @@ const whatsappInboxAdmin = functions
     } catch (error) {
       const status = Number(error?.status || 500);
       const reason = ["invalid_input", "invalid_attachment", "not_found", "template_required", "service_unavailable",
-        "reply_status_unknown", "reply_in_progress", "reply_retryable"]
+        "reply_status_unknown", "reply_in_progress", "reply_retryable","academy_opted_out"]
         .includes(String(error?.message)) ? String(error.message) : "error";
       functions.logger.error("whatsappInboxAdmin failed", { reason, status });
       return res.status(status).json({ ok: false, reason });

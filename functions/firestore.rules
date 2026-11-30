@@ -1,0 +1,89 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Events: anyone can read (website + bot), admin writes ──
+    match /events/{eventId} {
+      allow read: if true;
+      allow write: if request.auth != null || request.resource.data.aggregator == "whatsapp_bot";
+    }
+
+    // ── Table Reservations: bot can write, POS users read ──
+    match /tableReservations/{resId} {
+      allow read: if true;
+      allow create: if request.resource.data.aggregator == "whatsapp_bot"
+                      || request.auth != null;
+      allow update: if request.auth != null
+                      || (resource.data.aggregator == "whatsapp_bot"
+                          && request.resource.data.diff(resource.data).affectedKeys()
+                             .hasOnly(["status", "updatedAt", "arrivedAt", "arrivedBy"]));
+      allow delete: if request.auth != null;
+    }
+
+    // ── Bookings: bot can write, POS users read/write ──
+    match /bookings/{bookingId} {
+      allow read: if true;
+      allow create: if request.resource.data.aggregator == "whatsapp_bot"
+                      || request.auth != null;
+      allow update: if request.auth != null;
+      allow delete: if request.auth != null;
+    }
+
+    // ── Guestlist: bot can write, POS users read/write ──
+    match /guestlist/{glId} {
+      allow read: if true;
+      allow create: if request.resource.data.aggregator == "whatsapp_bot"
+                      || request.auth != null;
+      allow update: if request.auth != null;
+      allow delete: if request.auth != null;
+    }
+
+    // ── Bot Conversations: bot writes, no external reads ──
+    match /botConversations/{phone} {
+      allow read: if request.auth != null; // Only POS admin
+      allow write: if true; // Bot service account
+    }
+
+    // ── Bot Knowledge Base: anyone can read (injected into prompts), admin writes ──
+    match /posBotKnowledge/{docId} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // ── Processed Messages (dedupe): bot writes ──
+    match /processedMessages/{msgId} {
+      allow read: if false; // Internal only
+      allow write: if true; // Bot service account
+    }
+
+    // ── Rate Limits: bot internal ──
+    match /botRateLimits/{docId} {
+      allow read: if false;
+      allow write: if true;
+    }
+
+    // ── Cooldowns: bot internal ──
+    match /botCooldowns/{docId} {
+      allow read: if false;
+      allow write: if true;
+    }
+
+    // ── Covers: POS users read/write ──
+    match /covers/{coverId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null;
+    }
+
+    // ── Menu Categories (MenuCRM): anyone can read, admin writes ──
+    match /menuCategories/{catId} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // ── Menu Overrides: anyone can read, admin writes ──
+    match /posMenuOverrides/{docId} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+  }
+}

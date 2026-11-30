@@ -1,0 +1,234 @@
+{
+  "version": "7.3",
+  "screens": [
+    {
+      "id": "TABLE_DETAILS",
+      "title": "Book a table",
+      "terminal": true,
+      "success": true,
+      "data": {
+        "name": {
+          "type": "string",
+          "__example__": "Khushi S G"
+        },
+        "date": {
+          "type": "string",
+          "__example__": "2026-09-12"
+        },
+        "guests": {
+          "type": "string",
+          "__example__": "4"
+        },
+        "arrival_time": {
+          "type": "string",
+          "__example__": "8:00 PM"
+        },
+        "preferred_floor": {
+          "type": "string",
+          "__example__": "ground"
+        },
+        "min_date": {
+          "type": "string",
+          "__example__": "2026-09-08"
+        },
+        "event_context": {
+          "type": "string",
+          "__example__": "MAIN CHARACTER WITH JAMES MITHAL & PERCUSSIVE"
+        },
+        "event_date_label": {
+          "type": "string",
+          "__example__": "Saturday, 12 September 2026"
+        },
+        "ground_4_label": {
+          "type": "string",
+          "__example__": "Ground 4 Pax · Round C1–C4 · ₹10,000"
+        },
+        "ground_8_label": {
+          "type": "string",
+          "__example__": "Ground 8 Pax · Square · ₹15,000"
+        },
+        "ground_vvip_label": {
+          "type": "string",
+          "__example__": "VVIP 8 Pax · VIP1/VIP2 · ₹20,000"
+        }
+      },
+      "layout": {
+        "type": "SingleColumnLayout",
+        "children": [
+          {
+            "type": "TextHeading",
+            "text": "${data.event_context}"
+          },
+          {
+            "type": "TextCaption",
+            "text": "Event date"
+          },
+          {
+            "type": "TextSubheading",
+            "text": "${data.event_date_label}"
+          },
+          {
+            "type": "TextCaption",
+            "text": "Ground / Dancefloor is near the DJ booth; rates depend on the Event. First Floor / Dining and Rooftop: reserve at no booking charge, subject to availability. Food, drinks and applicable event entry charges are separate."
+          },
+          {
+            "type": "Form",
+            "name": "table_form",
+            "init-values": {
+              "date": "${data.date}",
+              "preferred_floor": "${data.preferred_floor}"
+            },
+            "children": [
+              {
+                "type": "RadioButtonsGroup",
+                "name": "preferred_floor",
+                "label": "Choose your floor",
+                "required": true,
+                "data-source": [
+                  {
+                    "id": "ground",
+                    "title": "Ground / Dancefloor"
+                  },
+                  {
+                    "id": "first",
+                    "title": "First Floor / Dining"
+                  },
+                  {
+                    "id": "rooftop",
+                    "title": "Rooftop"
+                  }
+                ]
+              },
+              {
+                "type": "RadioButtonsGroup",
+                "name": "table_type",
+                "label": "Choose your Ground table category",
+                "required": true,
+                "visible": "`${form.preferred_floor} == 'ground'`",
+                "data-source": [
+                  {
+                    "id": "round",
+                    "title": "${data.ground_4_label}"
+                  },
+                  {
+                    "id": "square",
+                    "title": "${data.ground_8_label}"
+                  },
+                  {
+                    "id": "vvip",
+                    "title": "${data.ground_vvip_label}"
+                  }
+                ]
+              },
+              {
+                "type": "TextCaption",
+                "text": "Your exact physical table is allocated after confirmation, subject to live availability.",
+                "visible": "`${form.preferred_floor} == 'ground'`"
+              },
+              {
+                "type": "DatePicker",
+                "name": "date",
+                "label": "Arrival date",
+                "min-date": "${data.date}",
+                "max-date": "${data.date}",
+                "required": true
+              },
+              {
+                "type": "TextCaption",
+                "text": "This form is for the event shown above. For another date, close this form and message us the date; we will send the matching event form."
+              },
+              {
+                "type": "TextInput",
+                "name": "name",
+                "label": "Your name",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "Dropdown",
+                "name": "guests",
+                "label": "Number of Pax (First / Rooftop)",
+                "required": true,
+                "visible": "`${form.preferred_floor} != 'ground'`",
+                "data-source": [
+                  {
+                    "id": "4",
+                    "title": "4 PAX"
+                  },
+                  {
+                    "id": "8",
+                    "title": "8 PAX"
+                  }
+                ]
+              },
+              {
+                "type": "Dropdown",
+                "name": "arrival_time",
+                "label": "Expected arrival time",
+                "required": true,
+                "data-source": [
+                  {
+                    "id": "8:00 PM",
+                    "title": "8:00 PM"
+                  },
+                  {
+                    "id": "8:30 PM",
+                    "title": "8:30 PM"
+                  },
+                  {
+                    "id": "9:00 PM",
+                    "title": "9:00 PM"
+                  },
+                  {
+                    "id": "9:30 PM",
+                    "title": "9:30 PM"
+                  },
+                  {
+                    "id": "10:00 PM",
+                    "title": "10:00 PM"
+                  },
+                  {
+                    "id": "10:30 PM",
+                    "title": "10:30 PM"
+                  },
+                  {
+                    "id": "11:00 PM",
+                    "title": "11:00 PM"
+                  },
+                  {
+                    "id": "11:30 PM",
+                    "title": "11:30 PM"
+                  },
+                  {
+                    "id": "12:00 AM",
+                    "title": "12:00 AM"
+                  },
+                  {
+                    "id": "12:30 AM",
+                    "title": "12:30 AM"
+                  }
+                ]
+              },
+              {
+                "type": "Footer",
+                "label": "Submit table details",
+                "on-click-action": {
+                  "name": "complete",
+                  "payload": {
+                    "source": "hod_table_booking",
+                    "name": "${form.name}",
+                    "date": "${form.date}",
+                    "guests": "${form.guests}",
+                    "arrival_time": "${form.arrival_time}",
+                    "preferred_floor": "${form.preferred_floor}",
+                    "table_type": "${form.table_type}"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

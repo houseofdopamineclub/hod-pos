@@ -37,18 +37,7 @@ async function callerClaims(req) {
   const match = authorization.match(/^Bearer (.+)$/);
   if (!match) return null;
   try {
-    const claims = await admin.auth().verifyIdToken(match[1]);
-    if (typeof claims.staffId !== 'string' || claims.uid !== claims.staffId) return null;
-    const roster = await admin.firestore().collection('posStaff').doc(claims.staffId).get();
-    if (!roster.exists || roster.data().active === false) return null;
-    const rosterVersion = Number.isInteger(roster.data().authVersion)
-      ? Number(roster.data().authVersion)
-      : null;
-    const tokenVersion = Number.isInteger(claims.authVersion)
-      ? Number(claims.authVersion)
-      : null;
-    if (rosterVersion === null || tokenVersion === null) return null;
-    return rosterVersion === tokenVersion ? claims : null;
+    return await admin.auth().verifyIdToken(match[1]);
   } catch {
     return null;
   }

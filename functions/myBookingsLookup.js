@@ -33,9 +33,12 @@
 //      only fire on writes made AFTER deploy). Idempotent: skips any doc
 //      already carrying the correct value.
 //
-// FAIL-CLOSED PRIVACY:
-//   - any lookup/query/OTP failure returns one generic error and no records.
-//   - the customer site never falls back to direct raw collection reads.
+// FAIL-OPEN PHILOSOPHY (Khushi's rule):
+//   - lookup: any single-collection query error returns [] for THAT
+//     collection (mirrors the old per-query .catch) — never a hard fail.
+//   - the customer site additionally falls back to the OLD direct-query
+//     path if this endpoint is unreachable, so My Bookings can never go
+//     blank because of a function outage.
 //   - triggers swallow their own errors (a normalization miss must never
 //     block a real booking/table/guestlist write).
 //
@@ -54,7 +57,6 @@ const crypto = require('crypto');
 const { onRequest } = require('firebase-functions/v2/https');
 const { onDocumentWritten } = require('firebase-functions/v2/firestore');
 const { lookupThrottle } = require('./my-bookings-throttle'); // 🔒 VAPT #2
-const publicReservations = require('./public-reservations');
 
 if (!admin.apps.length) admin.initializeApp();
 
@@ -68,18 +70,6 @@ const REGION = 'asia-south1';
 function normPhone(v) {
   const d = String(v == null ? '' : v).replace(/\D/g, '');
   return d.length >= 10 ? d.slice(-10) : '';
-}
-// Staged App Check: current production tokens are verified, while a missing
-// token remains accepted until telemetry confirms all supported WebViews.
-async function stagedAppCheck(req) {
-  const token = String(req.get('X-Firebase-AppCheck') || '');
-  if (!token) return true;
-  try {
-    await admin.appCheck().verifyToken(token);
-    return true;
-  } catch (_) {
-    return false;
-  }
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -150,7 +140,7 @@ async function otpSendTemplate(token, phoneNumberId, phone10, code) {
 exports.myBookingsRequestOtp = onRequest(
   {
     region: REGION,
-    cors: ['https://hodclub.in', 'https://www.hodclub.in'],
+    cors: true,
     timeoutSeconds: 30,
     memory: '256MiB',
     maxInstances: 10,
@@ -160,17 +150,16 @@ exports.myBookingsRequestOtp = onRequest(
     try {
       if (req.method === 'OPTIONS') return res.status(204).send('');
       if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'POST only' });
-      if (!(await stagedAppCheck(req))) return res.status(403).json({ ok: false, error: 'request_failed' });
 
       const phone10 = normPhone((req.body || {}).phone);
-      if (!phone10) return res.status(400).json({ ok: false, error: 'request_failed' });
+      if (!phone10) return res.status(400).json({ ok: false, error: 'valid 10-digit phone required' });
 
       const db = admin.firestore();
 
       // 🔒 shares the same anti-enumeration budget as the lookup itself
       const throttle = await lookupThrottle(db, req, phone10);
       if (throttle.blocked) {
-        return res.status(429).json({ ok: false, error: 'request_failed', retryAfterSec: throttle.retryAfterSec });
+        return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterSec: throttle.retryAfterSec });
       }
 
       const now = Date.now();
@@ -203,15 +192,15 @@ exports.myBookingsRequestOtp = onRequest(
       const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
       if (!token || !phoneNumberId) {
         console.error('[myBookingsRequestOtp] WhatsApp secrets missing');
-        return res.status(500).json({ ok: false, error: 'request_failed' });
+        return res.status(500).json({ ok: false, error: 'send_unavailable' });
       }
       const sent = await otpSendTemplate(token, phoneNumberId, phone10, code);
-      if (!sent) return res.status(502).json({ ok: false, error: 'request_failed' });
+      if (!sent) return res.status(502).json({ ok: false, error: 'send_failed' });
 
       return res.json({ ok: true });
     } catch (e) {
-      console.error('[myBookingsRequestOtp] request failed');
-      return res.status(500).json({ ok: false, error: 'request_failed' });
+      console.error('[myBookingsRequestOtp] fatal:', e);
+      return res.status(500).json({ ok: false, error: 'otp_request_failed' });
     }
   }
 );
@@ -224,22 +213,21 @@ exports.myBookingsRequestOtp = onRequest(
 //    Resp: { ok:true, bookings:[…], tables:[…], guestlist:[…] }
 // ════════════════════════════════════════════════════════════════════
 exports.myBookingsLookup = onRequest(
-  { region: REGION, cors: ['https://hodclub.in', 'https://www.hodclub.in'], timeoutSeconds: 30, memory: '256MiB', maxInstances: 10 },
+  { region: REGION, cors: true, timeoutSeconds: 30, memory: '256MiB', maxInstances: 10 },
   async (req, res) => {
     try {
       if (req.method === 'OPTIONS') return res.status(204).send('');
       if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'POST only' });
-      if (!(await stagedAppCheck(req))) return res.status(403).json({ ok: false, error: 'lookup_failed' });
 
       const phone10 = normPhone((req.body || {}).phone);
-      if (!phone10) return res.status(400).json({ ok: false, error: 'lookup_failed' });
+      if (!phone10) return res.status(400).json({ ok: false, error: 'valid 10-digit phone required' });
 
       const db = admin.firestore();
 
       // 🔒 VAPT #2 — anti-enumeration rate limit (30/hr per IP, 12/hr per phone)
       const throttle = await lookupThrottle(db, req, phone10);
       if (throttle.blocked) {
-        return res.status(429).json({ ok: false, error: 'lookup_failed', retryAfterSec: throttle.retryAfterSec });
+        return res.status(429).json({ ok: false, error: 'rate_limited', retryAfterSec: throttle.retryAfterSec });
       }
 
       // 🔒 VAPT #2 (full close) — require a valid WhatsApp OTP for this phone.
@@ -247,7 +235,7 @@ exports.myBookingsLookup = onRequest(
       // guest whose 5-min client cache lapsed isn't re-challenged immediately.
       const otpCode = String((req.body || {}).code || '').replace(/\D/g, '');
       if (otpCode.length !== 6) {
-        return res.status(401).json({ ok: false, error: 'lookup_failed' });
+        return res.status(401).json({ ok: false, error: 'otp_required' });
       }
       const otpRef = db.collection(OTP_COLLECTION).doc(phone10);
       const otpCheck = await db.runTransaction(async (tx) => {
@@ -264,14 +252,20 @@ exports.myBookingsLookup = onRequest(
         return { ok: true };
       });
       if (!otpCheck.ok) {
-        return res.status(401).json({ ok: false, error: 'lookup_failed' });
+        return res.status(401).json({ ok: false, error: 'otp_invalid', reason: otpCheck.reason });
       }
 
       async function q(coll) {
-        const snap = await db.collection(coll).where('phoneNorm', '==', phone10).get();
-        const arr = [];
-        snap.forEach((d) => arr.push(Object.assign({ id: d.id }, d.data())));
-        return arr;
+        try {
+          const snap = await db.collection(coll).where('phoneNorm', '==', phone10).get();
+          const arr = [];
+          snap.forEach((d) => arr.push(Object.assign({ id: d.id }, d.data())));
+          return arr;
+        } catch (e) {
+          // Fail-open per collection (mirrors the old client's per-query .catch).
+          console.warn('[myBookingsLookup] ' + coll + ' query failed:', e && e.message);
+          return [];
+        }
       }
 
       const [bookings, tables, guestlist] = await Promise.all([
@@ -280,27 +274,11 @@ exports.myBookingsLookup = onRequest(
 
       return res.json({ ok: true, bookings, tables, guestlist });
     } catch (e) {
-      console.error('[myBookingsLookup] request failed');
-      return res.status(500).json({ ok: false, error: 'lookup_failed' });
+      console.error('[myBookingsLookup] fatal:', e);
+      return res.status(500).json({ ok: false, error: e.message || 'lookup_failed' });
     }
   }
 );
-
-exports.tableAvailability = publicReservations.tableAvailability;
-exports.createTableReservation = publicReservations.createTableReservation;
-exports.walletProjection = publicReservations.walletProjection;
-exports.walletOrder = publicReservations.walletOrder;
-exports.walletAction = publicReservations.walletAction;
-exports.walletCreateRechargeOrder = publicReservations.walletCreateRechargeOrder;
-exports.walletVerifyRecharge = publicReservations.walletVerifyRecharge;
-exports.walletCreateBillOrder = publicReservations.walletCreateBillOrder;
-exports.walletVerifyBillPayment = publicReservations.walletVerifyBillPayment;
-exports.createPublicBooking = publicReservations.createPublicBooking;
-exports.createGuestListEntry = publicReservations.createGuestListEntry;
-exports.createWaitlistEntry = publicReservations.createWaitlistEntry;
-exports.createWalletFeedback = publicReservations.createWalletFeedback;
-exports.sendBookingEmailSecure = publicReservations.sendBookingEmailSecure;
-exports.sendBookingWhatsApp = publicReservations.sendBookingWhatsApp;
 
 // ════════════════════════════════════════════════════════════════════
 // 2) phoneNorm triggers — keep the lookup key in sync on every write to

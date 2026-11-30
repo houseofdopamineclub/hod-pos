@@ -1,0 +1,24 @@
+HOD post-visit reviews and shared day pricing — source verification
+
+Targeted suite: guest review core/service safeguards, day-pricing migration
+and routing, District ticket/content/workflow regressions.
+48 targeted tests passed, including early-delivery webhook races, Boss access
+controls and preview-safe click tracking.
+POS TypeScript: tsc --noEmit.
+Guarded POS and Functions installer first application and repeat application.
+New export registration first/repeat, preserving unrelated exports.
+ZIP integrity check.
+
+The broader existing event-listing handler suite has five pre-existing
+completion/summary/BMS-poll failures. Running the same suite against a clean
+HEAD copy reproduces those exact five failures (28 pass / 5 fail).
+No new claim that this broader suite is fully green.
+
+Not verified live: Meta template submission/approval, paid provider listing
+mutations, sending to real guests/owners, production schedules, Google counts
+on the new handler, or the signed-in UI. Automation remains disabled by default.
+No credentials or provider mutations were used for these tests.
+
+Account restrictions remain explicit: Eventbrite paid INR and SkillBox paid
+event setup are not supported by their current paths; these fail visibly
+before event creation instead of silently publishing different prices.

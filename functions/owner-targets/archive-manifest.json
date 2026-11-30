@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "from": "2026-09-01",
+  "to": "2026-11-05",
+  "records": 14806,
+  "sha256": "8e60cc0cdaa7c21d8fe6f139b498c32f7b59803dcded0a108b3c3064d45ac42f",
+  "source": "HOD Archive / Wallets",
+  "coverage": "non-table-wallet-archive"
+}

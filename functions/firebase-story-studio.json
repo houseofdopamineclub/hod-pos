@@ -1,0 +1,18 @@
+{
+  "functions": [
+    {
+      "source": "story-studio",
+      "codebase": "story-studio",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "*.log",
+        ".env*",
+        "*test.js"
+      ],
+      "predeploy": [
+        "npm --prefix \"$RESOURCE_DIR\" test"
+      ]
+    }
+  ]
+}

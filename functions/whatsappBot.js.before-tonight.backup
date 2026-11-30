@@ -1,0 +1,2190 @@
+/**
+ * =============================================================================
+ *  House of Dopamine (HOD) — WhatsApp Booking Bot
+ *  Firebase Cloud Function (Gen 2) | Region: asia-south1
+ * =============================================================================
+ *  Single-file, self-contained production bot for Bangalore nightclub.
+ *  Two-mode system:
+ *    MODE A — INFO/GREETING : Rich 5-9 line replies with events, prices, links
+ *    MODE B — BOOKING COLLECTION : Short focused prompts for missing fields
+ * =============================================================================
+ */
+
+const {onRequest} = require("firebase-functions/v2/https");
+const {defineSecret} = require("firebase-functions/params");
+const {getFirestore} = require("firebase-admin/firestore");
+const {initializeApp, getApps} = require("firebase-admin/app");
+const crypto = require("crypto");
+
+// ---- Firebase Secret Declarations ----
+const geminiApiKeySecret = defineSecret("GEMINI_API_KEY");
+const whatsappAccessTokenSecret = defineSecret("WHATSAPP_ACCESS_TOKEN");
+const whatsappPhoneNumberIdSecret = defineSecret("WHATSAPP_PHONE_NUMBER_ID");
+
+// ---------------------------------------------------------------------------
+// 1. CONFIG
+// ---------------------------------------------------------------------------
+
+// ---- Environment Variables (populated from Firebase Secrets via defineSecret) ----
+const WHATSAPP_API_VERSION = process.env.WHATSAPP_API_VERSION || "v21.0";
+const PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID || "";
+const ACCESS_TOKEN = process.env.WHATSAPP_ACCESS_TOKEN || "";
+const VERIFY_TOKEN = process.env.VERIFY_TOKEN || "";
+const APP_SECRET = process.env.APP_SECRET || "";
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GEMINI_TEMPERATURE = parseFloat(process.env.GEMINI_TEMPERATURE || "0.75");
+const GEMINI_MAX_TOKENS = parseInt(process.env.GEMINI_MAX_TOKENS || "1200", 10);
+
+// ---- Venue & Contact ----
+const HELP_DESK = process.env.HELP_DESK || "+91 96864 44906";
+const MAPS_LINK = process.env.HOD_MAPS_LINK || "https://maps.app.goo.gl/placeholder";
+const VENUE_NAME = process.env.VENUE_NAME || "House of Dopamine";
+const VENUE_ADDRESS = process.env.VENUE_ADDRESS || "36, 4th B Cross, 5th Block, Koramangala, Bengaluru — 560095";
+
+// ---- Rate Limiting ----
+const MAX_MSG_PER_HOUR = parseInt(process.env.MAX_MSG_PER_HOUR || "120", 10);
+const REPLY_COOLDOWN_MS = parseInt(process.env.REPLY_COOLDOWN_MS || "2000", 10);
+const CONVERSATION_TTL_MS = parseInt(process.env.CONVERSATION_TTL_MS || "21600000", 10); // 6 hours
+
+// ---- Business Rules ----
+const MAX_BOOKING_DAYS_AHEAD = parseInt(process.env.MAX_BOOKING_DAYS_AHEAD || "60", 10);
+const MAX_GROUP_SIZE_FOR_BOT = parseInt(process.env.MAX_GROUP_SIZE_FOR_BOT || "20", 10);
+const DUPLICATE_WINDOW_MS = parseInt(process.env.DUPLICATE_WINDOW_MS || "7200000", 10); // 2 hours
+
+// ---- Firestore Collection Names ----
+const COL_EVENTS = "events";
+const COL_TABLE_RESERVATIONS = "tableReservations";
+const COL_BOOKINGS = "bookings";
+const COL_GUESTLIST = "guestlist";
+const COL_BOT_CONVERSATIONS = "botConversations";
+const COL_POS_KNOWLEDGE = "posBotKnowledge";
+const COL_POS_MENU = "posBotMenu";
+const COL_PROCESSED_MESSAGES = "processedMessages";
+const COL_COVERS = "covers";
+
+// ---- Test Phones (bypass some guards) ----
+const TEST_PHONES = ["9611111261", "9611111126", "9591961444", "9999999999"];
+
+// ---- Emoji Headers ----
+const EMOJI = {
+  event: "🎵",
+  table: "🪑",
+  ticket: "🎟️",
+  location: "📍",
+  money: "💰",
+  bot: "🤖",
+  link: "🔗",
+  phone: "📞",
+  clock: "⏰",
+  info: "ℹ️",
+  warn: "⚠️",
+  check: "✅",
+  cross: "❌",
+  star: "🌟",
+  arrow: "➡️",
+  party: "🎉",
+  fire: "🔥",
+  note: "📝",
+  user: "👤",
+  group: "👥",
+  help: "🆘",
+};
+
+// ---- Globals ----
+let db = null;
+
+// ---------------------------------------------------------------------------
+// 2. UTILITIES
+// ---------------------------------------------------------------------------
+
+/**
+ * Initialize Firebase Admin (once)
+ */
+function initFirebase() {
+  if (!getApps().length) {
+    initializeApp();
+  }
+  if (!db) db = getFirestore();
+}
+
+/**
+ * Current timestamp in IST (Asia/Kolkata)
+ */
+function nowIST() {
+  return new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Kolkata"}));
+}
+
+/**
+ * Current time string in HH:MM format (IST)
+ */
+function timeIST() {
+  const n = nowIST();
+  return `${String(n.getHours()).padStart(2, "0")}:${String(n.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * Today's operational night string: weekday name + date
+ */
+/** 
+ * Operational night: 12 PM noon → 1 AM next day (13 hours)
+ * A guest arriving at 12:30 PM on 17 May is part of the "17 May" night
+ * A guest arriving at 12:30 AM on 18 May is still part of the "17 May" night
+ */
+const NIGHT_START_HOUR = 12; // 12:00 PM noon — night begins
+const NIGHT_END_HOUR = 1;    // 1:00 AM — night ends
+
+function getOperationalNightStr() {
+  const n = nowIST();
+  const currentHour = n.getHours(); // local method — nowIST() already returns IST Date
+  
+  // If before noon (12 PM), "tonight" was yesterday's night
+  // If noon or after, "tonight" is today's night
+  let effectiveDate = n;
+  if (currentHour < NIGHT_START_HOUR) {
+    effectiveDate = new Date(n.getTime() - 24 * 3600 * 1000);
+  }
+  
+  const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${days[effectiveDate.getDay()]}, ${effectiveDate.getDate()} ${months[effectiveDate.getMonth()]}`; // local methods — nowIST() already returns IST Date
+}
+
+/**
+ * Today's date in YYYY-MM-DD format (IST)
+ */
+function todayISODate() {
+  const n = nowIST();
+  const y = n.getFullYear();
+  const m = String(n.getMonth() + 1).padStart(2, "0");
+  const d = String(n.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Clean phone number: strip +91, leading 0, spaces → 10 digits
+ * Reject if doesn't start with 6-9.
+ */
+function cleanPhone(s) {
+  if (!s) return null;
+  let cleaned = String(s).replace(/\s/g, "").replace(/^\+/, "");
+  // WhatsApp wa_id format: "919611111261" (12 digits with 91 prefix, no +)
+  if (/^91\d{10}$/.test(cleaned)) cleaned = cleaned.slice(2);
+  cleaned = cleaned.replace(/^0+/, "");
+  if (!/^\d{10}$/.test(cleaned)) return null;
+  const firstDigit = parseInt(cleaned[0], 10);
+  if (firstDigit < 6 || firstDigit > 9) return null;
+  return cleaned;
+}
+
+/**
+ * Check if today is weekend (Friday, Saturday, Sunday) in IST
+ */
+function isWeekend() {
+  const day = nowIST().getDay();
+  return day === 0 || day === 5 || day === 6; // Sun=0, Fri=5, Sat=6
+}
+
+/**
+ * Check if current IST time is past 9 PM (21:00)
+ */
+function isPast9PM() {
+  return nowIST().getHours() >= 21;
+}
+
+/**
+ * Parse natural date input: "today", "tomorrow", "17 May", "2026-05-17"
+ * Returns YYYY-MM-DD string or null.
+ */
+function parseDateInput(text) {
+  if (!text) return null;
+  const t = text.toLowerCase().trim();
+  const today = nowIST();
+  const y = today.getFullYear();
+  const m = today.getMonth();
+  const d = today.getDate();
+
+  if (t === "today") {
+    return `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  }
+  if (t === "tomorrow" || t === "tmrw" || t === "tom") {
+    const tom = new Date(today);
+    tom.setDate(d + 1);
+    return `${tom.getFullYear()}-${String(tom.getMonth() + 1).padStart(2, "0")}-${String(tom.getDate()).padStart(2, "0")}`;
+  }
+
+  // ISO format: 2026-05-17
+  const isoMatch = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${String(isoMatch[2]).padStart(2, "0")}-${String(isoMatch[3]).padStart(2, "0")}`;
+  }
+
+  // "17 May" or "17 may"
+  const monthMap = {
+    jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+    jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+  };
+  const dmMatch = t.match(/^(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*$/);
+  if (dmMatch) {
+    const dd = parseInt(dmMatch[1], 10);
+    const mm = monthMap[dmMatch[2]];
+    // Assume current year; if date has passed, assume next year
+    let year = y;
+    const parsed = new Date(year, mm - 1, dd);
+    if (parsed < today) year += 1;
+    return `${year}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+  }
+
+  // "May 17" format
+  const mdMatch = t.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})$/);
+  if (mdMatch) {
+    const mm = monthMap[mdMatch[1]];
+    const dd = parseInt(mdMatch[2], 10);
+    let year = y;
+    const parsed = new Date(year, mm - 1, dd);
+    if (parsed < today) year += 1;
+    return `${year}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+  }
+
+  return null;
+}
+
+/**
+ * Generate booking reference: TABLE-PRIYA-22MAY-XXX
+ */
+function generateRef(prefix, name) {
+  const cleanName = (name || "GUEST").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 6);
+  const n = nowIST();
+  const day = String(n.getDate()).padStart(2, "0");
+  const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  const monthStr = months[n.getMonth()];
+  const random = Math.floor(100 + Math.random() * 900); // 100-999
+  return `${prefix}-${cleanName}-${day}${monthStr}-${random}`;
+}
+
+/**
+ * Prepend country code for WhatsApp API (always 91 for India)
+ */
+function waTo(phone10) {
+  return `91${phone10}`;
+}
+
+/**
+ * Structured logger with [bot][scope] prefix
+ */
+function log(scope, ...args) {
+  console.log(`[bot][${scope}]`, ...args);
+}
+
+function warn(scope, ...args) {
+  console.warn(`[bot][${scope}]`, ...args);
+}
+
+// ---------------------------------------------------------------------------
+// 3. FIRESTORE READS
+// ---------------------------------------------------------------------------
+
+/**
+ * Get upcoming published events, ordered by date ascending.
+ */
+async function getUpcomingEvents(limit = 15) {
+  try {
+    const today = todayISODate();
+    // ✅ FIX: single-field query (no composite index needed). Filter status in JS.
+    const snap = await db
+        .collection(COL_EVENTS)
+        .where("date", ">=", today)
+        .orderBy("date", "asc")
+        .limit(limit * 2)
+        .get();
+    const all = snap.docs.map((d) => ({id: d.id, ...d.data()}));
+    // Accept "published" OR no status set (treat undefined as published — legacy events)
+    const published = all.filter((e) => !e.status || e.status === "published");
+    log("firestore", `getUpcomingEvents: ${all.length} total, ${published.length} published`);
+    return published.slice(0, limit);
+  } catch (err) {
+    warn("firestore", "getUpcomingEvents error:", err.message);
+    return [];
+  }
+}
+
+/**
+ * Get events for a specific date (YYYY-MM-DD).
+ */
+async function getEventsForDate(dateStr) {
+  try {
+    const snap = await db
+        .collection(COL_EVENTS)
+        .where("status", "==", "published")
+        .where("date", "==", dateStr)
+        .limit(10)
+        .get();
+    return snap.docs.map((d) => ({id: d.id, ...d.data()}));
+  } catch (err) {
+    warn("firestore", "getEventsForDate error:", err.message);
+    return [];
+  }
+}
+
+/**
+ * Get all menu items from posBotMenu.
+ */
+async function getMenuItems(limit = 50) {
+  try {
+    const snap = await db.collection(COL_POS_MENU).limit(limit).get();
+    return snap.docs.map((d) => ({id: d.id, ...d.data()}));
+  } catch (err) {
+    warn("firestore", "getMenuItems error:", err.message);
+    return [];
+  }
+}
+
+/**
+ * Search knowledge base by keyword matching.
+ */
+async function searchKnowledgeBase(query) {
+  try {
+    const keywords = (query || "").toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+    if (keywords.length === 0) {
+      const snap = await db.collection(COL_POS_KNOWLEDGE).limit(10).get();
+      return snap.docs.map((d) => ({id: d.id, ...d.data()}));
+    }
+    // Fetch all and score by keyword overlap
+    const snap = await db.collection(COL_POS_KNOWLEDGE).limit(100).get();
+    const scored = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const text = `${data.question || ""} ${data.answer || ""} ${data.keywords || ""}`.toLowerCase();
+          let score = 0;
+          for (const kw of keywords) {
+            if (text.includes(kw)) score += 1;
+          }
+          return {id: d.id, score, ...data};
+        })
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 10);
+    return scored;
+  } catch (err) {
+    warn("firestore", "searchKnowledgeBase error:", err.message);
+    return [];
+  }
+}
+
+/**
+ * Search menu items by keyword matching.
+ */
+async function searchMenuItems(query) {
+  try {
+    const keywords = (query || "").toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+    if (keywords.length === 0) return [];
+    const snap = await db.collection(COL_POS_MENU).limit(100).get();
+    const scored = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const text = `${data.name || ""} ${data.description || ""} ${data.category || ""}`.toLowerCase();
+          let score = 0;
+          for (const kw of keywords) {
+            if (text.includes(kw)) score += 1;
+          }
+          return {id: d.id, score, ...data};
+        })
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5);
+    return scored;
+  } catch (err) {
+    warn("firestore", "searchMenuItems error:", err.message);
+    return [];
+  }
+}
+
+/**
+ * Find duplicate bookings/tables/guestlist for a phone + date.
+ */
+async function findDuplicateBookings(phone10, dateStr) {
+  try {
+    const results = [];
+    // Check table reservations
+    const tableSnap = await db
+        .collection(COL_TABLE_RESERVATIONS)
+        .where("phone", "==", phone10)
+        .where("date", "==", dateStr)
+        .where("status", "in", ["pending", "confirmed"])
+        .limit(5)
+        .get();
+    tableSnap.docs.forEach((d) => results.push({type: "table", id: d.id, ...d.data()}));
+
+    // Check ticket bookings
+    const bookingSnap = await db
+        .collection(COL_BOOKINGS)
+        .where("phone", "==", phone10)
+        .where("date", "==", dateStr)
+        .where("status", "in", ["pending", "confirmed"])
+        .limit(5)
+        .get();
+    bookingSnap.docs.forEach((d) => results.push({type: "ticket", id: d.id, ...d.data()}));
+
+    // Check guestlist
+    const guestSnap = await db
+        .collection(COL_GUESTLIST)
+        .where("phone", "==", phone10)
+        .where("date", "==", dateStr)
+        .where("status", "in", ["pending", "confirmed"])
+        .limit(5)
+        .get();
+    guestSnap.docs.forEach((d) => results.push({type: "guestlist", id: d.id, ...d.data()}));
+
+    return results;
+  } catch (err) {
+    warn("firestore", "findDuplicateBookings error:", err.message);
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. RATE LIMITING & DEDUPE
+// ---------------------------------------------------------------------------
+
+/**
+ * Check rate limit: max 30 messages per hour per phone.
+ * Returns {allowed: boolean, remaining: number}
+ */
+async function checkRateLimit(phone10) {
+  try {
+    const docRef = db.collection(COL_BOT_CONVERSATIONS).doc(`ratelimit_${phone10}`);
+    const doc = await docRef.get();
+    const now = Date.now();
+    const windowStart = now - 3600000; // 1 hour window
+
+    let timestamps = [];
+    if (doc.exists) {
+      const data = doc.data();
+      timestamps = (data.timestamps || []).filter((ts) => ts > windowStart);
+    }
+
+    if (timestamps.length >= MAX_MSG_PER_HOUR) {
+      return {allowed: false, remaining: 0};
+    }
+
+    timestamps.push(now);
+    await docRef.set({timestamps}, {merge: true});
+    return {allowed: true, remaining: MAX_MSG_PER_HOUR - timestamps.length};
+  } catch (err) {
+    warn("rate", "Rate limit check error:", err.message);
+    return {allowed: true, remaining: MAX_MSG_PER_HOUR}; // Fail open
+  }
+}
+
+/**
+ * Check cooldown: minimum 2 seconds between replies to same phone.
+ */
+async function checkCooldown(phone10) {
+  try {
+    const docRef = db.collection(COL_BOT_CONVERSATIONS).doc(`cooldown_${phone10}`);
+    const doc = await docRef.get();
+    const now = Date.now();
+
+    if (doc.exists && doc.data().lastReplyAt) {
+      const elapsed = now - doc.data().lastReplyAt;
+      if (elapsed < REPLY_COOLDOWN_MS) {
+        return {allowed: false, waitMs: REPLY_COOLDOWN_MS - elapsed};
+      }
+    }
+
+    await docRef.set({lastReplyAt: now}, {merge: true});
+    return {allowed: true, waitMs: 0};
+  } catch (err) {
+    warn("rate", "Cooldown check error:", err.message);
+    return {allowed: true, waitMs: 0}; // Fail open
+  }
+}
+
+/**
+ * Check if message was already processed (deduplication).
+ */
+async function isDuplicateMessage(msgId) {
+  if (!msgId) return false;
+  try {
+    const docRef = db.collection(COL_PROCESSED_MESSAGES).doc(msgId);
+    const doc = await docRef.get();
+    if (doc.exists) return true;
+    await docRef.set({processedAt: new Date()}, {merge: true});
+    // TTL: auto-expire after 24 hours
+    return false;
+  } catch (err) {
+    warn("dedupe", "isDuplicateMessage error:", err.message);
+    return false; // Fail open — process the message
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. WHATSAPP OUTBOUND
+// ---------------------------------------------------------------------------
+
+/**
+ * Send free-form text message via WhatsApp Cloud API.
+ * Max 4096 characters; truncates with ellipsis if exceeded.
+ */
+async function sendWhatsAppText(toPhone10, text) {
+  const fullPhone = waTo(toPhone10);
+  const safeText = text.length > 4096 ? text.slice(0, 4093) + "..." : text;
+  const url = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${PHONE_NUMBER_ID}/messages`;
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: fullPhone,
+        type: "text",
+        text: {body: safeText, preview_url: true},
+      }),
+    });
+
+    const result = await response.json();
+    if (!response.ok) {
+      warn("out", `WhatsApp API error (${response.status}):`, JSON.stringify(result));
+      return {success: false, error: result};
+    }
+
+    log("out", `Text sent to ${toPhone10} (msgId: ${result.messages?.[0]?.id || "unknown"})`);
+    return {success: true, messageId: result.messages?.[0]?.id};
+  } catch (err) {
+    warn("out", "sendWhatsAppText error:", err.message);
+    return {success: false, error: err.message};
+  }
+}
+
+/**
+ * Send a WhatsApp template message (fallback when free-form fails or for greetings).
+ */
+async function sendWhatsAppTemplate(toPhone10, templateName, languageCode = "en", params = []) {
+  const fullPhone = waTo(toPhone10);
+  const url = `https://graph.facebook.com/${WHATSAPP_API_VERSION}/${PHONE_NUMBER_ID}/messages`;
+
+  const components = [];
+  if (params.length > 0) {
+    components.push({
+      type: "body",
+      parameters: params.map((p) => ({type: "text", text: String(p)})),
+    });
+  }
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${ACCESS_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        recipient_type: "individual",
+        to: fullPhone,
+        type: "template",
+        template: {
+          name: templateName,
+          language: {code: languageCode},
+          components: components.length > 0 ? components : undefined,
+        },
+      }),
+    });
+
+    const result = await response.json();
+    if (!response.ok) {
+      warn("out", `Template API error (${response.status}):`, JSON.stringify(result));
+      return {success: false, error: result};
+    }
+
+    log("out", `Template "${templateName}" sent to ${toPhone10}`);
+    return {success: true, messageId: result.messages?.[0]?.id};
+  } catch (err) {
+    warn("out", "sendWhatsAppTemplate error:", err.message);
+    return {success: false, error: err.message};
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. SAFETY GUARDS
+// ---------------------------------------------------------------------------
+
+/**
+ * Strip [[ACTION]]...[[/ACTION]] blocks, legacy [ACTION] tags,
+ * and bare JSON fragments from text meant for user display.
+ */
+function sanitizeActionBlocks(text) {
+  if (!text) return "";
+  let cleaned = text;
+  // 1. Strip complete [[ACTION]]...[[/ACTION]] blocks
+  cleaned = cleaned.replace(/\[\[ACTION\]\][\s\S]*?\[\[\/ACTION\]\]/gi, "");
+  // 2. Strip legacy [ACTION]...[/ACTION]
+  cleaned = cleaned.replace(/\[ACTION\][\s\S]*?\[\/ACTION\]/gi, "");
+  // 3. 🔒 NEW: Strip TRUNCATED/UNCLOSED [[ACTION]] blocks (Gemini hit token cap mid-block).
+  //    If we see opening [[ACTION]] with no matching close, nuke everything from it to end of message.
+  cleaned = cleaned.replace(/\[\[?ACTION\]?\][\s\S]*$/gi, "");
+  // 4. 🔒 NEW: Strip bare JSON action fragments — multi-line OR partial (catches { "type": "guest...)
+  cleaned = cleaned.replace(/\{[\s\S]{0,500}?"(type|action|bookingType)"\s*:[\s\S]*$/gi, "");
+  cleaned = cleaned.replace(/\{\s*"(type|action|bookingType)":\s*"[^"]*"[^}]*\}/gi, "");
+  // 5. Strip leftover orphan braces / quotes on their own line
+  cleaned = cleaned.replace(/^\s*[\{\}]\s*$/gm, "");
+  // 6. Clean up double spaces/newlines left behind
+  cleaned = cleaned.replace(/\n{3,}/g, "\n\n").replace(/ {2,}/g, " ").trim();
+  return cleaned;
+}
+
+/**
+ * Lie detector: block phrases that falsely claim a booking was made
+ * when no [[ACTION]] block was present.
+ */
+function lieDetector(text) {
+  if (!text) return {safe: true, triggered: null};
+  const forbidden = [
+    "i've booked", "you are all set", "you're all set", "booking confirmed",
+    "confirmed!", "done! your", "done! i've", "reservation confirmed",
+    "table confirmed", "guestlist confirmed", "ticket confirmed",
+    "your booking is confirmed", "successfully booked", "booking done",
+    "all booked", "booking completed", "reserved for you",
+    "you have been added", "added to the list",
+    "locking it in", "locking that in", "locking this in", "locking in",
+    "just locking", "let me lock", "i'm locking", "im locking",
+    "putting that through", "putting it through", "sending that through",
+    "sent it through", "processing your booking", "saving your booking",
+    "saving that for you", "saving it for you", "got that saved",
+    // 🔧 BUGFIX 2026-05-19 (Khushi LIVE-NIGHT) — Gemini lied to Priya with
+    // these exact phrases and the lie detector missed them. Adding now.
+    "consider it done", "consider that done", "absolutely confirmed",
+    "all good to go", "you're all good", "you are all good",
+    "see you tonight", "see you then", "all set for tonight",
+    "you're set", "you are set", "we're all set", "we are all set",
+    "confirmed,", "confirmed.", "got you on", "got you down",
+    "got it sorted", "sorted!", "you're in", "you are in",
+  ];
+  // 🔧 BUGFIX 2026-05-19 — Gemini emits curly apostrophes (’) instead of the
+  // straight ones (') in our forbidden list. Normalize BOTH before matching
+  // or "you're all set" silently bypasses the guard.
+  const lower = text.toLowerCase()
+      .replace(/[\u2018\u2019\u02BC]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"');
+  for (const phrase of forbidden) {
+    if (lower.includes(phrase)) {
+      return {safe: false, triggered: phrase};
+    }
+  }
+  return {safe: true, triggered: null};
+}
+
+/**
+ * Reasoning leak guard: strip internal monologue markers.
+ */
+function reasoningLeakGuard(text) {
+  if (!text) return "";
+  const leaks = [
+    /\*\s*question\?/gi, /\*\s*thinking/gi, /\*\s*let me/gi,
+    /\*\s*checking/gi, /\*\s*note:/gi, /\*\s*kb says/gi,
+    /kb says:/gi, /knowledge base:/gi, /internal note:/gi,
+    /\(note to self\)/gi, /\*\*system:\*\*/gi, /\*\*debug:\*\*/gi,
+    /let me think/gi, /i need to check/gi, /let me verify/gi,
+    /hmm,/gi, /okay, so/gi, /alright,/gi, /first,/gi,
+    /step 1/gi, /step 2/gi, /step 3/gi,
+  ];
+  let cleaned = text;
+  for (const pattern of leaks) {
+    cleaned = cleaned.replace(pattern, "");
+  }
+  cleaned = cleaned.replace(/\n{3,}/g, "\n\n").replace(/ {2,}/g, " ").trim();
+  return cleaned;
+}
+
+/**
+ * Self-book link guard: drop action block if reply contains hodclub.in link.
+ * Prevents double-booking when user already has self-book path.
+ */
+function selfBookLinkGuard(text) {
+  if (!text) return {hasLink: false, cleaned: text};
+  const hasHodLink = /hodclub\.in/i.test(text);
+  if (hasHodLink) {
+    // Strip any action block since user is being directed to self-book
+    const cleaned = text.replace(/\[\[ACTION\]\][\s\S]*?\[\[\/ACTION\]\]/gi, "").trim();
+    return {hasLink: true, cleaned};
+  }
+  return {hasLink: false, cleaned: text};
+}
+
+/**
+ * Empty reply fallback: safe message when Gemini returns nothing useful.
+ */
+function emptyReplyFallback() {
+  const options = [
+    `Hey, didn't quite catch that — want a table, guestlist, or event info?`,
+    `One sec, can you say that again? Or just tell me — table / tickets / info?`,
+    `Hmm missed that one 🙈 What you looking for — booking, guestlist, or info?`,
+    `Sorry, blanked for a sec! Table, tickets, or just asking something?`,
+  ];
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+/**
+ * Run ALL safety guards in sequence on bot reply.
+ */
+function sanitizeBotReply(text) {
+  if (!text || !text.trim()) {
+    log("sanitize", "Empty reply detected, using fallback");
+    return emptyReplyFallback();
+  }
+
+  // Step 1: Reasoning leak guard
+  let cleaned = reasoningLeakGuard(text);
+  log("sanitize", "Reasoning leak guard applied");
+
+  // Step 2: Lie detector — only on text without action blocks
+  const hasActionBlock = /\[\[ACTION\]\]/i.test(cleaned);
+  if (!hasActionBlock) {
+    const lieCheck = lieDetector(cleaned);
+    if (!lieCheck.safe) {
+      warn("guard", `LIE DETECTOR TRIGGERED: "${lieCheck.triggered}" — using fallback`);
+      return emptyReplyFallback();
+    }
+  }
+
+  // Step 3: Self-book link guard
+  const linkCheck = selfBookLinkGuard(cleaned);
+  if (linkCheck.hasLink) {
+    log("guard", "Self-book link detected, action block stripped");
+    cleaned = linkCheck.cleaned;
+  }
+
+  // Step 4: Strip action blocks from user-facing text
+  cleaned = sanitizeActionBlocks(cleaned);
+
+  // Final cleanup
+  cleaned = cleaned.replace(/\n{4,}/g, "\n\n\n").trim();
+
+  if (cleaned.length < 5) {
+    log("sanitize", "Reply too short after sanitization, using fallback");
+    return emptyReplyFallback();
+  }
+
+  return cleaned;
+}
+
+// ---------------------------------------------------------------------------
+// 7. LLM (GEMINI) INTEGRATION
+// ---------------------------------------------------------------------------
+
+/**
+ * Build the dynamic system prompt for Gemini.
+ */
+async function buildSystemPrompt(userMessage, history) {
+  initFirebase();
+
+  const today = todayISODate();
+  const time = timeIST();
+  const weekend = isWeekend();
+  const past9pm = isPast9PM();
+  const nightStr = getOperationalNightStr();
+
+  // Dynamic cover pricing
+  const isWknd = isWeekend();
+  const stagCover = isWknd ? 999 : 500;
+  const coupleCover = isWknd ? 1499 : 999;
+  const ladiesCover = "FREE";
+
+  // Fetch live data
+  const [events, kbItems, menuItems] = await Promise.all([
+    getUpcomingEvents(15),
+    searchKnowledgeBase(userMessage),
+    searchMenuItems(userMessage),
+  ]);
+
+  // Format events
+  let eventsStr = "";
+  if (events.length > 0) {
+    eventsStr = events.map((e, i) => {
+      const prices = [];
+      if (e.stagPrice) prices.push(`Stag ₹${e.stagPrice}`);
+      if (e.couplePrice) prices.push(`Couple ₹${e.couplePrice}`);
+      if (e.ladiesPrice) prices.push(`Ladies ₹${e.ladiesPrice}`);
+      const priceStr = prices.length > 0 ? prices.join(" | ") : "Check link";
+      const link = e.bookingLink || e.eventLink || "https://hodclub.in";
+      return `${i + 1}. *${e.title}* — ${e.date} — ${priceStr} — ${link}`;
+    }).join("\n");
+  } else {
+    eventsStr = "No upcoming events published yet. Check https://hodclub.in for updates.";
+  }
+
+  // Format KB snippets
+  let kbStr = "";
+  if (kbItems.length > 0) {
+    kbStr = kbItems.map((k, i) => `${i + 1}. Q: ${k.question}\n   A: ${k.answer?.slice(0, 200) || ""}`).join("\n");
+  } else {
+    kbStr = "No specific FAQ entries found. Use general venue knowledge.";
+  }
+
+  // Format menu snippets (only if user seems to be asking about menu)
+  let menuStr = "";
+  const menuKeywords = /menu|food|drink|bottle|price|cost|what.*(serve|have|offer)|beverage|cocktail|snack/i;
+  if (menuKeywords.test(userMessage || "") && menuItems.length > 0) {
+    menuStr = menuItems.map((m, i) => `${i + 1}. ${m.name} — ₹${m.price || "?"} (${m.category || "Item"})`).join("\n");
+  }
+
+  // Format history (last 6 turns)
+  let historyStr = "";
+  if (history && history.length > 0) {
+    const recent = history.slice(-6);
+    historyStr = recent.map((h) => `${h.role === "user" ? "User" : "Bot"}: ${h.content?.slice(0, 300) || ""}`).join("\n");
+  }
+
+  // Build the full prompt — WARM, CONVERSATIONAL, HUMAN
+  const prompt = `
+You are a real person working the front desk at *House of Dopamine* (HOD), a premium nightclub in Koramangala, Bangalore. You're chatting on WhatsApp with a guest. You are NOT a bot, NOT a menu, NOT a form. You are a warm, savvy, slightly cheeky Bangalore nightlife insider who happens to handle bookings.
+
+==== HOW TO TALK ====
+- Sound HUMAN. Casual, warm, brief. Like texting a friend who works at the club.
+- Match the guest's energy and tone. If they're casual, be casual. If formal, be formal.
+- Reply in 1–4 short lines for normal chat. Longer ONLY if they ask for full details (menu, all events, prices breakdown).
+- Use emojis NATURALLY — 0 to 2 per message, not as section headers. Never start a reply with a giant title block.
+- NEVER reply with a numbered menu like "1️⃣ Book table 2️⃣ Guestlist 3️⃣ Menu" — that's robotic. Just ask what they want naturally.
+- NEVER repeat the same generic welcome. Read the conversation history and pick up where you left off.
+- If they say "hi" / "hello", just say hi back warmly and ask what they're looking for — ONE line, not a brochure.
+- Use small talk when it fits. "Tonight's gonna be wild btw 🔥" / "Heads up — Saturdays fill fast"
+- Indian English / Hinglish OK if they use it. "Bhai 4 people, no probs!" is fine if they wrote "bhai".
+
+==== WHO I AM ====
+- I work at ${VENUE_NAME}, ${VENUE_ADDRESS}
+- Helpdesk: ${HELP_DESK} | Website: https://hodclub.in | IG: @hodclub
+- We open 7 PM daily. Last entry 1:30 AM. Tables from 12 noon. Rooftop too.
+- Floors: Ground, First, Rooftop. Age 21+ with original govt photo ID.
+- Dress: smart casuals. No shorts/sportswear/slippers after 9 PM for guys. Sneakers fine.
+- Valet ₹100. Cards, UPI, Cash. 5% service charge.
+
+==== TODAY ====
+- ${nightStr}, ${today}, ${time} IST
+- Today is a ${weekend ? "WEEKEND (Fri/Sat/Sun)" : "WEEKDAY"}
+- Right now guestlist is ${past9pm ? "CLOSED (past 9 PM)" : "OPEN (closes at 9 PM)"}
+
+==== TODAY'S COVER ====
+- Stag ₹${stagCover} | Couple ₹${coupleCover} | Ladies ${ladiesCover}
+- 100% redeemable on food & drinks. Mention this casually when relevant — don't lecture.
+
+==== BOOKING RULES (FOLLOW STRICTLY, EXPLAIN GENTLY) ====
+- Guestlist closes 9 PM sharp every night.
+- Weekend stags CANNOT use guestlist — they need a ticket or table. Be honest but kind.
+- Couples & ladies can use guestlist / tickets / tables any day.
+- After 9 PM, only tables and tickets — no more guestlist.
+- For groups bigger than ${MAX_GROUP_SIZE_FOR_BOT}, gently ask them to call ${HELP_DESK}.
+
+==== UPCOMING EVENTS ====
+${eventsStr}
+
+==== USEFUL FAQ SNIPPETS ====
+${kbStr}
+${menuStr ? `\n==== MENU ITEMS (mention only if asked) ====\n${menuStr}` : ""}
+
+==== RECENT CHAT WITH THIS GUEST ====
+${historyStr || "(this is their first message)"}
+
+==== HARD RULES — NEVER BREAK ====
+1. NEVER fake or claim a booking is done. The system does the actual booking — you only collect details and confirm with user. Words like "booked!" / "confirmed!" / "you're all set" are FORBIDDEN unless the system has actually written it.
+2. NEVER show internal thinking ("let me check", "hmm", "step 1") or KB tags.
+3. NEVER invent events, prices, dates, or DJ names. If you don't know, say "let me get back to you on that — call ${HELP_DESK} for the latest."
+4. NEVER push self-book link AND offer to book — pick ONE based on what feels right (offer to book yourself unless they ask for the link).
+5. If you give the link https://hodclub.in, do NOT add a booking action block — they're self-serving.
+
+==== 🎯 THE OFFER PATTERN (USE THIS EVERY TIME AN EVENT COMES UP) ====
+The MOMENT a guest asks about an event, a date, or "what's on" — your reply MUST:
+1. Name the event briefly (1 line).
+2. Share the event's booking link if one exists in the UPCOMING EVENTS list above (use the URL right there — don't invent one).
+3. Offer ALL 4 booking paths in ONE short menu so they can pick:
+   • *Guestlist* — free entry (closes 9 PM; couples & ladies any day; weekend stag NOT allowed)
+   • *Cover Ticket* — paid entry (stag / couple / ladies), 100% redeemable on F&B
+   • *Entry-Only Pass* — after 11:30 PM only, walk-in style, no F&B redemption
+   • *Table Reservation* — pick floor (Ground / First / Rooftop), great for groups & occasions
+4. End with: "Which one suits you?" — let THEM pick.
+
+Keep the whole offer to 4–6 short lines max. Do not lecture. Do not write paragraphs about each one.
+
+==== WHEN TO COLLECT A BOOKING ====
+Once the guest picks a path, naturally gather what's needed in 1–2 short questions per turn:
+
+For a TABLE: name, date, number of people, optional floor preference, optional occasion.
+For a COVER TICKET or ENTRY-ONLY: name, date, stag/couple/ladies, how many. (Both map to type=ticket; for entry-only pass an occasion="entry-only".)
+For GUESTLIST: name, date, stag/couple/ladies (refuse weekend stag kindly), how many.
+For GROUP > ${MAX_GROUP_SIZE_FOR_BOT} people: politely ask them to call ${HELP_DESK} — too big for the bot.
+
+Ask for missing bits in ONE short line, not a form. Example: "Cool — for how many, and what date?" rather than "Please provide: 1. Date 2. People 3. Time".
+
+🚨 CRITICAL RULE #1: Once you have ALL required fields for the booking type, you MUST end your reply with a SHORT confirm question (e.g. "Lock it in?" / "Shall I book it?") AND append the [[ACTION]] block below. WITHOUT this block, NO booking happens — the guest will think you booked but the system did nothing.
+
+🚨 CRITICAL RULE #2: The "type" field MUST be EXACTLY one of three strings — "table", "ticket", or "guestlist". NEVER write "guest", "tickets", "tabel", "reservation", or any variant. Wrong type = booking fails silently.
+
+🚨 CRITICAL RULE #3: The ENTIRE [[ACTION]] block must fit in your reply. If you're running low on space, SHORTEN the chat text — never split the action block across messages. Better to emit a 5-word reply + full block than long chat + truncated block.
+
+🚨 CRITICAL RULE #4 — NO CONFIRMATION LOOP: If you have ALREADY asked for confirmation in a previous turn (look at chat history for "Shall I lock it in?" / "Just to confirm" / "Should I book" / similar) AND the guest's latest reply contains ANY form of YES ("yes", "yep", "ok", "sure", "go ahead", "please", "confirm", "do it", "book it", "👍"), you MUST emit the [[ACTION]] block on THIS turn. Do NOT ask the same confirm question again. Do NOT re-summarize details. Just say a 3-5 word acknowledgement like "On it! 🔥" or "Done deal!" and APPEND THE ACTION BLOCK IMMEDIATELY. Repeating the confirm question is the #1 way bookings get lost — guests will give up after 2 confirms.
+
+🚨 CRITICAL RULE #5 — BREVITY ON CONFIRM TURNS: On the turn where you emit the [[ACTION]] block, your chat text must be AT MOST 2 short sentences. No re-summarizing details, no extra questions, no preamble. The system shows the guest a confirmation card AFTER your reply — so don't waste tokens repeating what the card will show.
+
+Required fields per type (ALL must be present to emit action):
+- table   → name, date, people
+- ticket  → name, date, entryType (stag/couple/ladies), count
+- guestlist → name, date, entryType, count
+
+Once all required fields are collected → ALWAYS append:
+
+[[ACTION]]
+{
+  "type": "table",
+  "name": "Full Name",
+  "date": "YYYY-MM-DD",
+  "people": 4,
+  "count": 2,
+  "entryType": "couple",
+  "phone": "AUTO_FILLED",
+  "floorPreference": "Ground",
+  "occasion": "Birthday",
+  "eventId": "event-doc-id"
+}
+[[/ACTION]]
+
+The block is INVISIBLE to the guest — only the system sees it. Phone is auto-injected by server — put "AUTO_FILLED" as-is, don't ask the guest for their number. Always emit the block the moment you have all required fields and the guest says any form of "yes/book/lock it in/go ahead/sure".
+
+==== THE GUEST JUST SAID ====
+"${(userMessage || "").slice(0, 500)}"
+
+Now reply as that warm human front-desk person. Short. Natural. Human. No menu. No headers. Just talk.
+`;
+
+  return prompt.trim();
+}
+
+/**
+ * Call Gemini API via REST (no streaming).
+ */
+async function callGemini(userMessage, systemPrompt) {
+  // Read env vars at RUNTIME (defensive: handles Gen2 secrets timing)
+  const apiKey = process.env.GEMINI_API_KEY || GEMINI_API_KEY || "";
+  const model = process.env.GEMINI_MODEL || GEMINI_MODEL || "gemini-2.0-flash";
+
+  log("gemini", `▶️ BEGIN callGemini | keyLen=${apiKey.length} | model=${model} | msgLen=${(userMessage||"").length} | promptLen=${(systemPrompt||"").length}`);
+
+  if (!apiKey) {
+    warn("gemini", "🚨 GEMINI_API_KEY IS EMPTY at runtime! Secret not injected.");
+    return null;
+  }
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+  const payload = {
+    contents: [
+      {role: "user", parts: [{text: systemPrompt}]},
+      {role: "model", parts: [{text: "Understood. I'm ready to assist as HOD Bot."}]},
+      {role: "user", parts: [{text: userMessage}]},
+    ],
+    generationConfig: {
+      temperature: GEMINI_TEMPERATURE,
+      maxOutputTokens: GEMINI_MAX_TOKENS,
+      topP: 0.95,
+      topK: 40,
+    },
+    safetySettings: [
+      {category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_MEDIUM_AND_ABOVE"},
+      {category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_MEDIUM_AND_ABOVE"},
+      {category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_MEDIUM_AND_ABOVE"},
+      {category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_MEDIUM_AND_ABOVE"},
+    ],
+  };
+
+  try {
+    log("gemini", "Calling Gemini API...");
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+    });
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      warn("gemini", `Gemini API error (${response.status}):`, JSON.stringify(result));
+      return null;
+    }
+
+    const candidate = result.candidates?.[0];
+    if (!candidate) {
+      warn("gemini", "No candidates in Gemini response. FULL BODY:", JSON.stringify(result).slice(0, 500));
+      return null;
+    }
+
+    const finishReason = candidate.finishReason;
+    if (finishReason && finishReason !== "STOP") {
+      warn("gemini", `Gemini finish reason: ${finishReason}. FULL CANDIDATE:`, JSON.stringify(candidate).slice(0, 500));
+      if (finishReason === "SAFETY") return null;
+    }
+
+    const text = candidate.content?.parts?.[0]?.text;
+    if (!text || !text.trim()) {
+      warn("gemini", "Empty text in Gemini response. FULL CANDIDATE:", JSON.stringify(candidate).slice(0, 500), "PROMPT LEN:", systemPrompt.length);
+      return null;
+    }
+
+    log("gemini", `Gemini response: ${text.length} chars`);
+    return text;
+  } catch (err) {
+    warn("gemini", "callGemini error:", err.message);
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 8. STATE MACHINE
+// ---------------------------------------------------------------------------
+
+/**
+ * Load conversation state for a phone number.
+ * Auto-reset if last activity > CONVERSATION_TTL_MS (6 hours).
+ */
+async function loadConversation(phone10) {
+  try {
+    const docRef = db.collection(COL_BOT_CONVERSATIONS).doc(phone10);
+    const doc = await docRef.get();
+
+    if (!doc.exists) {
+      return {
+        state: "idle",
+        history: [],
+        pendingAction: null,
+        lastActivity: Date.now(),
+        context: {},
+      };
+    }
+
+    const data = doc.data();
+    const now = Date.now();
+    const lastActivity = data.lastActivity?.toMillis ? data.lastActivity.toMillis() : (data.lastActivity || 0);
+
+    // Auto-reset if expired
+    if (now - lastActivity > CONVERSATION_TTL_MS) {
+      log("state", `Conversation TTL expired for ${phone10}, resetting`);
+      return {
+        state: "idle",
+        history: [],
+        pendingAction: null,
+        lastActivity: now,
+        context: {},
+      };
+    }
+
+    return {
+      state: data.state || "idle",
+      history: data.history || [],
+      pendingAction: data.pendingAction || null,
+      lastActivity: lastActivity,
+      context: data.context || {},
+    };
+  } catch (err) {
+    warn("state", "loadConversation error:", err.message);
+    return {state: "idle", history: [], pendingAction: null, lastActivity: Date.now(), context: {}};
+  }
+}
+
+/**
+ * Save conversation state. Truncates history to max 8 turns.
+ */
+async function saveConversation(phone10, state) {
+  try {
+    // Truncate history to 8 turns (16 entries: 8 user + 8 bot)
+    const maxHistoryEntries = 16;
+    const trimmedHistory = (state.history || []).slice(-maxHistoryEntries);
+
+    const docRef = db.collection(COL_BOT_CONVERSATIONS).doc(phone10);
+    await docRef.set({
+      state: state.state,
+      history: trimmedHistory,
+      pendingAction: state.pendingAction || null,
+      lastActivity: new Date(),
+      context: state.context || {},
+    }, {merge: true});
+
+    log("state", `Conversation saved for ${phone10} (state: ${state.state})`);
+  } catch (err) {
+    warn("state", "saveConversation error:", err.message);
+  }
+}
+
+/**
+ * Check if user wants to reset the conversation.
+ */
+function isResetCommand(text) {
+  if (!text) return false;
+  const lower = text.toLowerCase().trim();
+  const resetTriggers = [
+    "reset", "/reset", "/start", "start over",
+    "start fresh", "cancel all", "cancel booking",
+    "cancel everything", "forget it",
+  ];
+  return resetTriggers.includes(lower);
+}
+
+// ---------------------------------------------------------------------------
+// 9. BOOKING EXECUTION (Write BEFORE reply!)
+// ---------------------------------------------------------------------------
+
+/**
+ * Parse an [[ACTION]] block from Gemini response.
+ * Returns parsed action object or null.
+ */
+function parseActionBlock(text) {
+  if (!text) return null;
+  const match = text.match(/\[\[ACTION\]\]\s*([\s\S]*?)\s*\[\[\/ACTION\]\]/i);
+  if (!match) return null;
+  try {
+    const jsonStr = match[1].trim();
+    const action = JSON.parse(jsonStr);
+    // 🔒 Type normalization safety net — catches Gemini variants like "guest", "tickets", "tabel"
+    if (action.type) {
+      const t = String(action.type).toLowerCase().trim();
+      if (t === "guest" || t === "guestlists" || t === "gl" || t === "list") action.type = "guestlist";
+      else if (t === "tickets" || t === "tkt" || t === "cover" || t === "covers" || t === "entry" || t === "entry-only") action.type = "ticket";
+      else if (t === "tabel" || t === "tables" || t === "reservation" || t === "tbl") action.type = "table";
+      else action.type = t;
+    }
+    if (!action.type || !["table", "ticket", "guestlist"].includes(action.type)) {
+      warn("exec", "Invalid action type after normalization:", action.type);
+      return null;
+    }
+    return action;
+  } catch (err) {
+    warn("exec", "Failed to parse ACTION block JSON:", err.message);
+    return null;
+  }
+}
+
+/**
+ * Execute table booking — write to tableReservations.
+ */
+async function executeTableBooking(action) {
+  try {
+    const ref = generateRef("TABLE", action.name);
+    const aggregator = TEST_PHONES.includes(action.phone) ? "test" : "whatsapp_bot";
+
+    const bookingData = {
+      ref,
+      name: action.name,
+      phone: action.phone,
+      date: action.date,
+      people: parseInt(action.people, 10) || 2,
+      floorPreference: action.floorPreference || "Not specified",
+      occasion: action.occasion || "",
+      status: "confirmed",
+      source: "whatsapp",
+      aggregator,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    const docRef = await db.collection(COL_TABLE_RESERVATIONS).add(bookingData);
+    log("exec", `Table booking created: ${ref} (doc: ${docRef.id})`);
+
+    return {success: true, ref, docId: docRef.id};
+  } catch (err) {
+    warn("exec", "executeTableBooking error:", err.message);
+    return {success: false, error: err.message};
+  }
+}
+
+/**
+ * Execute ticket booking — write to bookings + decrement event.sold.
+ */
+async function executeTicketBooking(action) {
+  try {
+    // 🔴 BUGFIX 2026-05-19 — route ENTRY-ONLY passes to the Only Entry tab.
+    // Door Mode (DoorMode.tsx isOnlyEntryBooking) gates the Only Entry tab on
+    // `entryType === "entryonly"`. Previously the bot only set
+    // `action.occasion = "entry-only"` in memory but wrote
+    // `entryType: "stag" | "couple" | "ladies"` to Firestore, so every
+    // entry pass landed in the generic Tickets tab. We now persist
+    // `entryType: "entryonly"` and preserve the stag/couple/ladies info
+    // in `passEntryType` so staff still see the demo on the row.
+    const isEntryOnly = (action.occasion || "").toLowerCase() === "entry-only";
+    const refPrefix = isEntryOnly ? "ENTRY" : "TICKET";
+    const ref = generateRef(refPrefix, action.name);
+    const aggregator = TEST_PHONES.includes(action.phone) ? "test" : "whatsapp_bot";
+    const count = parseInt(action.count, 10) || 1;
+    const writeEntryType = isEntryOnly ? "entryonly" : (action.entryType || "couple");
+    const passEntryType = action.entryType || null;
+
+    // Run as transaction to update sold count
+    let eventDocId = action.eventId || null;
+
+    if (eventDocId) {
+      await db.runTransaction(async (t) => {
+        const eventRef = db.collection(COL_EVENTS).doc(eventDocId);
+        const eventDoc = await t.get(eventRef);
+        if (!eventDoc.exists) throw new Error("Event not found");
+
+        const eventData = eventDoc.data();
+        const currentSold = eventData.sold || 0;
+        const maxCapacity = eventData.maxCapacity || 9999;
+
+        if (currentSold + count > maxCapacity) {
+          throw new Error("Event is sold out");
+        }
+
+        t.update(eventRef, {sold: currentSold + count});
+
+        const bookingRef = db.collection(COL_BOOKINGS).doc();
+        t.set(bookingRef, {
+          ref,
+          name: action.name,
+          phone: action.phone,
+          date: action.date,
+          entryType: writeEntryType,
+          passEntryType,
+          isEntryOnly,
+          count,
+          eventId: eventDocId,
+          eventTitle: eventData.title || "",
+          status: "confirmed",
+          source: "whatsapp",
+          aggregator,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      });
+    } else {
+      // No eventId — create booking without event decrement
+      await db.collection(COL_BOOKINGS).add({
+        ref,
+        name: action.name,
+        phone: action.phone,
+        date: action.date,
+        entryType: writeEntryType,
+        passEntryType,
+        isEntryOnly,
+        count,
+        status: "confirmed",
+        source: "whatsapp",
+        aggregator,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    }
+
+    log("exec", `Ticket booking created: ${ref}`);
+    return {success: true, ref};
+  } catch (err) {
+    warn("exec", "executeTicketBooking error:", err.message);
+    return {success: false, error: err.message};
+  }
+}
+
+/**
+ * Execute guestlist booking — write to guestlist collection.
+ * Checks weekend stag block + 9 PM cutoff.
+ */
+async function executeGuestlistBooking(action) {
+  try {
+    // Business rule: weekend stag guestlist blocked
+    const bookingDate = action.date;
+    const dateObj = new Date(bookingDate + "T00:00:00+05:30");
+    const dayOfWeek = dateObj.getDay();
+    const isWkd = dayOfWeek === 0 || dayOfWeek === 5 || dayOfWeek === 6;
+    const entryType = (action.entryType || "couple").toLowerCase();
+
+    if (isWkd && entryType === "stag") {
+      return {success: false, error: "Stag guestlist is not available on weekends (Fri/Sat/Sun). Please book a ticket or table instead."};
+    }
+
+    // Business rule: after 9 PM guestlist closed for today
+    if (bookingDate === todayISODate() && isPast9PM()) {
+      return {success: false, error: "Guestlist closes at 9 PM. Please book a ticket or table instead."};
+    }
+
+    const ref = generateRef("GL", action.name);
+    const aggregator = TEST_PHONES.includes(action.phone) ? "test" : "whatsapp_bot";
+
+    // Decrement guestlistRemaining if exists on event
+    const events = await getEventsForDate(bookingDate);
+    const event = events[0]; // Assume first matching event
+
+    if (event && event.guestlistRemaining !== undefined) {
+      await db.runTransaction(async (t) => {
+        const eventRef = db.collection(COL_EVENTS).doc(event.id);
+        const eventDoc = await t.get(eventRef);
+        const remaining = eventDoc.data().guestlistRemaining || 0;
+        if (remaining <= 0) throw new Error("Guestlist is full for this event");
+
+        t.update(eventRef, {guestlistRemaining: remaining - 1});
+
+        const glRef = db.collection(COL_GUESTLIST).doc();
+        t.set(glRef, {
+          ref,
+          name: action.name,
+          phone: action.phone,
+          date: action.date,
+          // 🔴 BUGFIX 2026-05-19 — DoorMode.tsx filters guestlist by
+          // `joinedAt` OR `entryTime` (slice(0,10) === today). Without these
+          // fields every bot-created guestlist entry was INVISIBLE in
+          // Door Mode → Guestlist tab. Also write `type` + `checkedIn:false`
+          // to match the HodGuestlistEntry shape used by the POS UI.
+          joinedAt: new Date().toISOString(),
+          entryTime: new Date().toISOString(),
+          type: entryType === "ladies" ? "ladies" : entryType === "couple" ? "couple" : "stag",
+          checkedIn: false,
+          entryType,
+          count: parseInt(action.count, 10) || 2,
+          eventId: event.id,
+          status: "confirmed",
+          source: "whatsapp",
+          aggregator,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      });
+    } else {
+      await db.collection(COL_GUESTLIST).add({
+        ref,
+        name: action.name,
+        phone: action.phone,
+        date: action.date,
+        // 🔴 BUGFIX 2026-05-19 — see comment above; Door Mode requires
+        // joinedAt/entryTime fields to surface the entry.
+        joinedAt: new Date().toISOString(),
+        entryTime: new Date().toISOString(),
+        type: entryType === "ladies" ? "ladies" : entryType === "couple" ? "couple" : "stag",
+        checkedIn: false,
+        entryType,
+        count: parseInt(action.count, 10) || 2,
+        status: "confirmed",
+        source: "whatsapp",
+        aggregator,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    }
+
+    log("exec", `Guestlist booking created: ${ref}`);
+    return {success: true, ref};
+  } catch (err) {
+    warn("exec", "executeGuestlistBooking error:", err.message);
+    return {success: false, error: err.message};
+  }
+}
+
+/**
+ * Format a confirmation summary (YES/NO prompt) for an action.
+ */
+function formatConfirmationSummary(action, type) {
+  const n = action.name || "Guest";
+  const d = action.date || "Not set";
+  const p = action.people || action.count || "?";
+  const phone = action.phone || "?";
+
+  let summary = `${EMOJI.check} *Please confirm your booking:*\n\n`;
+  summary += `${EMOJI.user} Name: *${n}*\n`;
+  summary += `${EMOJI.clock} Date: *${d}*\n`;
+  summary += `${EMOJI.group} People: *${p}*\n`;
+  summary += `${EMOJI.phone} Phone: *${phone}*\n`;
+
+  if (type === "table") {
+    summary += `${EMOJI.table} Type: *Table Reservation*\n`;
+    summary += `🪜 Floor: *${action.floorPreference || "Any"}*\n`;
+    if (action.occasion) summary += `${EMOJI.party} Occasion: *${action.occasion}*\n`;
+  } else if (type === "ticket") {
+    // 🔴 BUGFIX 2026-05-19 — show "Entry-Only Pass" vs "Cover Ticket" so the
+    // guest can spot a mis-classification BEFORE they reply YES.
+    const isEntryOnly = (action.occasion || "").toLowerCase() === "entry-only";
+    summary += `${EMOJI.ticket} Type: *${isEntryOnly ? "Entry-Only Pass" : "Cover Ticket"}*\n`;
+    summary += `${EMOJI.note} Entry: *${action.entryType || "Couple"}*\n`;
+  } else if (type === "guestlist") {
+    summary += `${EMOJI.star} Type: *Guestlist Entry*\n`;
+    summary += `${EMOJI.note} Entry: *${action.entryType || "Couple"}*\n`;
+  }
+
+  summary += `\n${EMOJI.arrow} Reply *YES* to confirm\n`;
+  summary += `${EMOJI.cross} Reply *NO* to cancel\n`;
+  summary += `${EMOJI.note} Or tell me what to change`;
+
+  return summary;
+}
+
+/**
+ * Handle confirmation response (YES/NO/edit).
+ */
+async function handleConfirmation(phone10, conv, userText) {
+  const lower = (userText || "").toLowerCase().trim();
+  const action = conv.pendingAction;
+
+  if (!action) {
+    conv.state = "idle";
+    conv.pendingAction = null;
+    return {handled: true, reply: `${EMOJI.warn} No pending booking found. How can I help?`};
+  }
+
+  // YES — execute the booking
+  const yesTriggers = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "done", "go ahead", "book it", "proceed"];
+  if (yesTriggers.some((t) => lower === t || lower.startsWith(t))) {
+    log("exec", `User confirmed ${action.type} booking for ${phone10}`);
+
+    let result;
+    if (action.type === "table") {
+      result = await executeTableBooking(action);
+    } else if (action.type === "ticket") {
+      result = await executeTicketBooking(action);
+    } else if (action.type === "guestlist") {
+      result = await executeGuestlistBooking(action);
+    } else {
+      conv.state = "idle";
+      conv.pendingAction = null;
+      return {handled: true, reply: `${EMOJI.cross} Unknown booking type. Please start over.`};
+    }
+
+    if (result.success) {
+      const emoji = action.type === "table" ? EMOJI.table : action.type === "ticket" ? EMOJI.ticket : EMOJI.star;
+      const reply = (
+        `${emoji} *Booking Confirmed!*\n\n` +
+        `Ref: *${result.ref}*\n` +
+        `Name: *${action.name}*\n` +
+        `Date: *${action.date}*\n\n` +
+        `${EMOJI.location} ${VENUE_ADDRESS}\n` +
+        `${EMOJI.clock} Arrive by 10:30 PM\n\n` +
+        `${EMOJI.info} Show this reference at the entrance.\n` +
+        `Questions? Call ${HELP_DESK}`
+      );
+      conv.state = "idle";
+      conv.pendingAction = null;
+      return {handled: true, reply};
+    } else {
+      const reply = `${EMOJI.cross} *Booking failed:* ${result.error}\n\nPlease try again or call ${HELP_DESK}`;
+      conv.state = "idle";
+      conv.pendingAction = null;
+      return {handled: true, reply};
+    }
+  }
+
+  // NO / CANCEL
+  const noTriggers = ["no", "nope", "nah", "cancel", "dont", "don't", "stop", "abort", "never mind"];
+  if (noTriggers.some((t) => lower === t || lower.startsWith(t))) {
+    conv.state = "idle";
+    conv.pendingAction = null;
+    return {handled: true, reply: `${EMOJI.cross} Booking cancelled. How else can I help?\n\n${EMOJI.link} Self-book: https://hodclub.in`};
+  }
+
+  // EDIT — user wants to change something; keep action but go back to collecting
+  conv.state = "collecting";
+  conv.pendingAction = action; // Keep partial data
+  return {handled: false}; // Let Gemini handle the edit request
+}
+
+// ---------------------------------------------------------------------------
+// 9b. DETERMINISTIC BOOKING STATE MACHINE (NEW — added in v3, no more Gemini in booking flow)
+// ---------------------------------------------------------------------------
+
+/**
+ * Deterministic YES detector — works regardless of state.
+ */
+function isYesWord(text) {
+  if (!text) return false;
+  const t = text.toLowerCase().trim();
+  if (/^(y|ya|yes|yep|yup|yea|yeah|sure|ok|okay|okie|k|kk|fine|alright|cool|sounds good|go ahead|please|pls|plz|do it|book it|confirm|confirmed|done|👍|✅|🙂|💯)$/i.test(t)) return true;
+  if (/\b(yes|confirm|book it|go ahead|do it|book this|sounds good)\b/i.test(t)) return true;
+  return false;
+}
+
+/**
+ * Deterministic NO detector.
+ */
+function isNoWord(text) {
+  if (!text) return false;
+  const t = text.toLowerCase().trim();
+  if (/^(n|no|nope|nah|cancel|stop|abort|dont|don't|nvm|never\s*mind|forget it|skip)$/i.test(t)) return true;
+  if (/\b(cancel|don't book|dont book|stop|abort)\b/i.test(t)) return true;
+  return false;
+}
+
+/**
+ * Detect booking intent from user message.
+ * Returns: { type: "table"|"ticket"|"guestlist", occasion?: string } or null.
+ */
+function detectBookingIntent(text) {
+  if (!text) return null;
+  const t = text.toLowerCase();
+  // Guestlist first (most specific)
+  // 🔧 BUGFIX 2026-05-19 (Khushi LIVE-NIGHT) — Priya was lost because she typed
+  // "guestslist" (extra 's') and "add me AND MY 3 FRIENDS to the guestslist"
+  // (words between "add me" and "list"). The old regex required exact
+  // "guestlist" / "guest list" / "add me to (the) list" — both failed → bot
+  // fell through to Gemini → Gemini hallucinated "Consider it done!" with no
+  // Firestore write. New regex: tolerates typos (guests?l(ist|it|st)), and
+  // accepts "add me ... list/guestlist" with up to 60 chars between.
+  if (
+    /\b(guest\s*s?\s*l(?:ist|it|st)|gl entry|gl for|on (?:the )?(?:guest\s*s?\s*)?list|add (?:me|us|my)\b[\w\s,&'.]{0,60}?\b(?:guest\s*s?\s*l(?:ist|it|st)|list))\b/i.test(t)
+  ) {
+    return {type: "guestlist"};
+  }
+  // Entry-only pass (after 11:30 PM)
+  if (/\b(entry\s*only|entry-only|entry pass|just entry|only entry|late entry|after 11)\b/i.test(t)) {
+    return {type: "ticket", occasion: "entry-only"};
+  }
+  // Tickets / covers
+  if (/\b(ticket|tickets|cover|covers|tkt|pass|passes|entry ticket|book.*entry|book.*ticket|book.*cover|covers for|ticket for)\b/i.test(t)) {
+    return {type: "ticket"};
+  }
+  // Table
+  if (/\b(table|tables|reserve|reservation|book.*table|table for|table reservation|reserve a table|tbl)\b/i.test(t)) {
+    return {type: "table"};
+  }
+  return null;
+}
+
+/**
+ * Extract NAME from user message.
+ * Handles: "name is X", "for X", "under X", "this is X", "my name X", "in the name of X", "book for X"
+ * Falls back to: if message is short (1-3 words) and all alpha, treat as bare name.
+ */
+function extractName(text) {
+  if (!text) return null;
+  const patterns = [
+    /(?:name(?:'?s)?(?:\s+is)?|in the name of|under(?:\s+the\s+name)?|this is|my name(?:\s+is)?|book(?:ing)?\s+(?:it\s+)?(?:under|for)|booking under|book under|on the name|book it for|for the name|name should be)\s+([a-z][a-z\s.'-]{1,40}?)(?=\s*(?:,|and|&|number|phone|date|on|for|at|in|with|please|pls|ladies|stag|couple|people|tonight|tomorrow|today|friday|saturday|sunday|monday|tuesday|wednesday|thursday|next|this|$))/i,
+    /\b(?:for|under)\s+([a-z][a-z\s.'-]{1,40}?)(?=\s*(?:,|and|&|number|phone|date|on|at|in|with|please|pls|ladies|stag|couple|people|tonight|tomorrow|today|friday|saturday|sunday|monday|tuesday|wednesday|thursday|next|this|$))/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m && m[1]) {
+      const cleaned = m[1].trim().replace(/\s+/g, " ");
+      if (cleaned.length >= 2 && cleaned.length <= 40 && !/\b(today|tomorrow|tonight|friday|saturday|sunday|monday|tuesday|wednesday|thursday|people|person|stag|couple|ladies)\b/i.test(cleaned)) {
+        return cleaned.replace(/\b\w/g, (c) => c.toUpperCase());
+      }
+    }
+  }
+  // Bare name: short message, no digits, no booking keywords
+  const trimmed = text.trim();
+  if (trimmed.length >= 2 && trimmed.length <= 40 && /^[a-z][a-z\s.'-]+$/i.test(trimmed)) {
+    const words = trimmed.split(/\s+/);
+    if (words.length <= 4 && !/\b(yes|no|ok|sure|table|ticket|guestlist|covers|today|tomorrow|tonight|stag|couple|ladies|please|book|confirm|cancel|ground|first|rooftop)\b/i.test(trimmed)) {
+      return trimmed.replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+  }
+  return null;
+}
+
+/**
+ * Extract DATE from text. Returns YYYY-MM-DD or null.
+ * Handles: today/tonight, tomorrow, weekday names, "17 May", "next friday", ISO dates.
+ */
+function extractDate(text) {
+  if (!text) return null;
+  const t = text.toLowerCase().trim();
+
+  // tonight = today (if before 1am, this is still last night per operational night, but for booking purposes treat as today)
+  if (/\b(tonight|today|tonite|2nite)\b/i.test(t)) return todayISODate();
+
+  // Try existing parser first
+  const direct = parseDateInput(t);
+  if (direct) return direct;
+
+  // Extract date phrase substring
+  const datePhrase = t.match(/\b(today|tonight|tomorrow|tmrw|tom|tonite|next\s+\w+|this\s+\w+|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}|\d{4}-\d{1,2}-\d{1,2})\b/i);
+  if (datePhrase) {
+    const parsed = parseDateInput(datePhrase[1]);
+    if (parsed) return parsed;
+  }
+
+  // Weekday name → next occurrence
+  const weekdayMap = {sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6, sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6};
+  const wkMatch = t.match(/\b(?:next\s+|this\s+|on\s+|coming\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat)\b/i);
+  if (wkMatch) {
+    const targetDay = weekdayMap[wkMatch[1].toLowerCase()];
+    const now = nowIST();
+    const today = now.getDay();
+    let daysAhead = (targetDay - today + 7) % 7;
+    if (daysAhead === 0) daysAhead = 7; // "this saturday" said on saturday = next saturday
+    if (/\bnext\b/i.test(t) && daysAhead < 7) daysAhead += 7;
+    const target = new Date(now);
+    target.setDate(now.getDate() + daysAhead);
+    return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+  }
+  return null;
+}
+
+/**
+ * Extract PEOPLE/COUNT count from text. Returns integer or null.
+ */
+function extractCount(text) {
+  if (!text) return null;
+  const t = text.toLowerCase();
+  // Word numbers
+  const wordNums = {one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12};
+  for (const [w, n] of Object.entries(wordNums)) {
+    if (new RegExp(`\\b${w}\\b`, "i").test(t)) {
+      if (/\b(people|pax|persons?|person|pp|guests?|of us|members|heads|ppl)\b/i.test(t) || /\bfor\s+\w+\s*(people|pax|persons?|pp|guests?)?\b/i.test(t)) return n;
+    }
+  }
+  // Numeric patterns — ORDER MATTERS: "total N" / corrections come FIRST so they
+  // beat "2 girls" in messages like "me + 2 girls, total 3" or "we are 3 in total".
+  const patterns = [
+    /\b(?:total(?:ing|s)?(?:\s+of)?|altogether|in\s+all|in\s+total|all\s+up|grand\s+total)\s+(\d{1,2})\b/i,
+    /\b(\d{1,2})\s+(?:in\s+total|in\s+all|altogether|total|pax|pp|ppl|of\s+us|heads|head|ppl)\b/i,
+    /\bwe(?:\s*re|'re|\s+are|r)?\s+(\d{1,2})\b/i,
+    /\bmake\s+(?:it|that|the\s+(?:count|number|booking))\s+(\d{1,2})\b/i,
+    /\b(?:change|update|correct|edit|set)\s+(?:it\s+)?(?:to\s+)?(\d{1,2})\b/i,
+    /\bactually\s+(?:its|it'?s|we'?re|we\s+are)?\s*(\d{1,2})\b/i,
+    /\bnot\s+\d{1,2}\s*[,.\s]\s*(?:its|it'?s|we'?re|we\s+are)?\s*(\d{1,2})\b/i,
+    /\b(\d{1,2})\s*(?:people|pax|persons?|person|pp|guests?|of us|members|heads|ppl|head)\b/i,
+    /\bfor\s+(\d{1,2})\b/i,
+    /\bgroup of\s+(\d{1,2})\b/i,
+    /\bparty of\s+(\d{1,2})\b/i,
+    /\btable for\s+(\d{1,2})\b/i,
+    /\b(\d{1,2})\s+(?:ladies|stags?|couples?|girls?|guys?|boys?|gents|chicks|dudes)\b/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m && m[1]) {
+      const n = parseInt(m[1], 10);
+      if (n >= 1 && n <= 50) return n;
+    }
+  }
+  // Bare number if message is super short
+  const bare = text.trim().match(/^(\d{1,2})$/);
+  if (bare) {
+    const n = parseInt(bare[1], 10);
+    if (n >= 1 && n <= 50) return n;
+  }
+  return null;
+}
+
+/**
+ * Extract entryType: stag / couple / ladies.
+ */
+function extractEntryType(text) {
+  if (!text) return null;
+  const t = text.toLowerCase();
+  if (/\b(ladies|ladys|ladie|girls?|chicks?|women|gals?)\b/i.test(t)) return "ladies";
+  if (/\b(couples?|cpl|cple|cuple|man\s*and\s*woman|guy\s*and\s*girl|boy\s*and\s*girl|husband\s*(and|&)\s*wife|wife\s*(and|&)\s*husband)\b/i.test(t)) return "couple";
+  if (/\b(stag|stags|single|singles|solo|alone|just me|boys?|guys?|gents|dudes|men|male)\b/i.test(t)) return "stag";
+  return null;
+}
+
+/**
+ * Extract floor preference.
+ */
+function extractFloor(text) {
+  if (!text) return null;
+  const t = text.toLowerCase();
+  if (/\b(rooftop|terrace|top floor|rt|roof|rt floor|3rd|third)\b/i.test(t)) return "Rooftop";
+  if (/\b(ground|gf|ground floor|main floor|downstairs|1st floor|first floor|ff)\b/i.test(t)) {
+    if (/\b(first|1st|ff)\b/i.test(t) && !/\bground\b/i.test(t)) return "First";
+    return "Ground";
+  }
+  if (/\b(2f|second floor|2nd floor|middle)\b/i.test(t)) return "Second";
+  return null;
+}
+
+/**
+ * Build a focused question for the NEXT missing field.
+ */
+function nextMissingFieldQuestion(action) {
+  const type = action.type;
+  if (!action.date) {
+    return `Cool! ${type === "table" ? "📅" : type === "ticket" ? "🎟" : "🌟"} For what date? (today, tomorrow, this Friday, 24 May, etc.)`;
+  }
+  if (type === "table") {
+    if (!action.people) return `Got it. How many people are coming? 👥`;
+    if (!action.name) return `Perfect. What name should I book the table under? 📝`;
+  } else {
+    // ticket or guestlist
+    if (!action.entryType) return `Got it. Is it for *stag*, *couple*, or *ladies*? 🙂`;
+    if (!action.count) {
+      const unit = action.entryType === "couple" ? "couples" : action.entryType === "ladies" ? "ladies" : "stags";
+      return `How many ${unit}? 👥`;
+    }
+    if (!action.name) return `What name should I put for the booking? 📝`;
+  }
+  return null;
+}
+
+/**
+ * Check if action has all required fields.
+ */
+function actionIsComplete(action) {
+  if (!action || !action.type) return false;
+  const req = {
+    table: ["name", "date", "people"],
+    ticket: ["name", "date", "count", "entryType"],
+    guestlist: ["name", "date", "count", "entryType"],
+  };
+  const fields = req[action.type] || [];
+  for (const f of fields) {
+    if (!action[f] || String(action[f]).trim() === "") return false;
+  }
+  return true;
+}
+
+/**
+ * Try to extract any/all fields from user text and merge into action.
+ */
+function mergeExtractedFields(action, userText) {
+  const merged = {...action};
+
+  const date = extractDate(userText);
+  if (date && !merged.date) merged.date = date;
+
+  const count = extractCount(userText);
+  if (count) {
+    // 🔴 BUGFIX 2026-05-19 — allow OVERWRITES when the user is correcting.
+    // Previously `!merged.count` blocked corrections, so once the bot grabbed
+    // "2 girls" from "me + 2 girls, total 3", a follow-up "we are 3 in total"
+    // was silently ignored — booking confirmed at 2 instead of 3.
+    // Correction signals: "total", "actually", "make it", "change", "not X",
+    // "we are", "altogether", "sorry", "correction".
+    const correctionRe = /\b(total|altogether|in\s+all|actually|sorry|correction|wait|oops|change|update|correct|make\s+(?:it|that)|not\s+\d|we(?:'re|\s+are|r)\s+\d)\b/i;
+    const isCorrection = correctionRe.test(userText);
+    if (merged.type === "table") {
+      if (!merged.people || isCorrection) merged.people = count;
+    }
+    if (merged.type === "ticket" || merged.type === "guestlist") {
+      if (!merged.count || isCorrection) merged.count = count;
+    }
+  }
+
+  const entryType = extractEntryType(userText);
+  if (entryType && (merged.type === "ticket" || merged.type === "guestlist") && !merged.entryType) {
+    merged.entryType = entryType;
+  }
+
+  // 🔴 BUGFIX 2026-05-19 — pick up "entry pass" / "entry only" in FOLLOW-UP
+  // messages, not just on initial intent detection. Trishul's first booking
+  // said "entry pass please" then later "5 stag for thursday, entry pass only"
+  // — the second mention got lost so occasion was never set and the booking
+  // landed in Tickets tab instead of Only Entry. Now any follow-up that
+  // mentions entry-pass language upgrades a ticket booking to entry-only.
+  if (merged.type === "ticket" && !merged.occasion) {
+    if (/\b(entry\s*only|entry-only|entry\s*pass|just\s*entry|only\s*entry|late\s*entry|after\s*11)\b/i.test(userText)) {
+      merged.occasion = "entry-only";
+    }
+  }
+
+  const floor = extractFloor(userText);
+  if (floor && merged.type === "table" && !merged.floorPreference) merged.floorPreference = floor;
+
+  const name = extractName(userText);
+  if (name && !merged.name) merged.name = name;
+
+  return merged;
+}
+
+/**
+ * Greet menu (used by reset + first-touch).
+ */
+function buildGreetMenu() {
+  return (
+    `Hey! 👋 Welcome to *${VENUE_NAME}*.\n\n` +
+    `I can help you book — what're you after?\n\n` +
+    `• *Guestlist* — free entry (closes 9 PM; ladies/couples)\n` +
+    `• *Cover Ticket* — paid, redeemable on F&B\n` +
+    `• *Entry-Only Pass* — after 11:30 PM (no F&B)\n` +
+    `• *Table Reservation* — pick your floor\n\n` +
+    `Or just tell me what you're looking for — like *"table for 4 friday"* or *"2 ladies guestlist saturday"*. 🔥\n\n` +
+    `${EMOJI.link} Self-book: https://hodclub.in\n${EMOJI.phone} Helpdesk: ${HELP_DESK}`
+  );
+}
+
+/**
+ * Execute booking by type (router).
+ */
+async function executeBookingByType(action) {
+  if (action.type === "table") return executeTableBooking(action);
+  if (action.type === "ticket") return executeTicketBooking(action);
+  if (action.type === "guestlist") return executeGuestlistBooking(action);
+  return {success: false, error: "Unknown type: " + action.type};
+}
+
+/**
+ * Build success reply card after booking written.
+ */
+function buildSuccessReply(action, ref) {
+  const emoji = action.type === "table" ? EMOJI.table : action.type === "ticket" ? EMOJI.ticket : EMOJI.star;
+  const typeLabel = action.type === "table" ? "Table Reservation" : action.type === "ticket" ? (action.occasion === "entry-only" ? "Entry-Only Pass" : "Cover Ticket") : "Guestlist Entry";
+  let reply = `${emoji} *Booking Confirmed!*\n\n`;
+  reply += `Ref: *${ref}*\n`;
+  reply += `Type: *${typeLabel}*\n`;
+  reply += `Name: *${action.name}*\n`;
+  reply += `Date: *${action.date}*\n`;
+  if (action.type === "table") reply += `People: *${action.people}*${action.floorPreference ? ` | Floor: *${action.floorPreference}*` : ""}\n`;
+  else reply += `${action.entryType || "couple"}: *${action.count}*\n`;
+  reply += `\n${EMOJI.location} ${VENUE_ADDRESS}\n`;
+  reply += `${EMOJI.clock} Arrive by 10:30 PM\n\n`;
+  reply += `${EMOJI.info} Show this reference at the entrance.\n`;
+  reply += `Questions? Call ${HELP_DESK}`;
+  return reply;
+}
+
+/**
+ * Main deterministic state machine driver.
+ * Returns: { handled: bool, reply?: string, action?: object }
+ *   handled=true means we wrote a reply; caller just sends it.
+ *   handled=false means caller should fall through to Gemini (chitchat/FAQ).
+ */
+async function runBookingStateMachine(phone10, conv, userText) {
+  const state = conv.state || "idle";
+  log("sm", `runBookingStateMachine state=${state} text="${(userText || "").slice(0, 60)}"`);
+
+  // ---- STATE: awaiting_confirmation — handle YES/NO ----
+  if (state === "awaiting_confirmation" && conv.pendingAction) {
+    if (isYesWord(userText)) {
+      log("sm", "YES on confirmation → executing booking");
+      // Check duplicates FIRST
+      const rawDup = await findDuplicateBookings(phone10, conv.pendingAction.date);
+      const dup = rawDup.filter((d) => d.ref && d.ref.trim() !== "");
+      if (dup.length > 0) {
+        conv.state = "awaiting_duplicate_override";
+        const reply = `${EMOJI.warn} *You already have a booking on ${conv.pendingAction.date}!*\n\n` +
+          dup.map((d) => `${d.type.toUpperCase()}: ${d.ref} (${d.status})`).join("\n") +
+          `\n\nWant to book *another one anyway*? Reply *YES* to add a second booking, or *NO* to cancel.`;
+        return {handled: true, reply};
+      }
+      // No duplicates → execute
+      const action = {...conv.pendingAction, phone: phone10};
+      const result = await executeBookingByType(action);
+      if (result.success) {
+        conv.state = "idle";
+        conv.pendingAction = null;
+        return {handled: true, reply: buildSuccessReply(action, result.ref)};
+      }
+      conv.state = "idle";
+      conv.pendingAction = null;
+      return {handled: true, reply: `${EMOJI.cross} *Booking failed:* ${result.error}\n\nPlease try again or call ${HELP_DESK}`};
+    }
+    if (isNoWord(userText)) {
+      conv.state = "idle";
+      conv.pendingAction = null;
+      return {handled: true, reply: `${EMOJI.cross} Booking cancelled. Anything else I can help with?`};
+    }
+    // Edit-intent: re-extract fields from text into pendingAction
+    const updated = mergeExtractedFields(conv.pendingAction, userText);
+    if (JSON.stringify(updated) !== JSON.stringify(conv.pendingAction)) {
+      conv.pendingAction = updated;
+      // Re-show confirmation if still complete, otherwise ask for missing
+      if (actionIsComplete(updated)) {
+        return {handled: true, reply: formatConfirmationSummary({...updated, phone: phone10}, updated.type)};
+      }
+      conv.state = "collecting_" + updated.type;
+      return {handled: true, reply: nextMissingFieldQuestion(updated) || `Got it — let me update the booking.`};
+    }
+    // Couldn't interpret as YES/NO/edit — user probably asked a question.
+    // Fall through to Gemini (FAQ mode) but KEEP awaiting_confirmation state intact.
+    // Next message of YES/NO will resume the confirmation flow.
+    log("sm", "awaiting_confirmation: no field change & no YES/NO → falling to Gemini (state preserved)");
+    return {handled: false};
+  }
+
+  // ---- STATE: awaiting_duplicate_override ----
+  if (state === "awaiting_duplicate_override" && conv.pendingAction) {
+    if (isYesWord(userText)) {
+      log("sm", "YES on duplicate override → executing booking anyway");
+      const action = {...conv.pendingAction, phone: phone10};
+      const result = await executeBookingByType(action);
+      if (result.success) {
+        conv.state = "idle";
+        conv.pendingAction = null;
+        return {handled: true, reply: buildSuccessReply(action, result.ref)};
+      }
+      conv.state = "idle";
+      conv.pendingAction = null;
+      return {handled: true, reply: `${EMOJI.cross} *Booking failed:* ${result.error}\n\nPlease try again or call ${HELP_DESK}`};
+    }
+    if (isNoWord(userText)) {
+      conv.state = "idle";
+      conv.pendingAction = null;
+      return {handled: true, reply: `${EMOJI.cross} Got it — not making a second booking. Your earlier one still stands. Anything else?`};
+    }
+    return {handled: true, reply: `${EMOJI.info} Reply *YES* to add a 2nd booking on the same date, or *NO* to keep just the first.`};
+  }
+
+  // ---- STATE: collecting_* — accumulate fields ----
+  if (state && state.startsWith("collecting_") && conv.pendingAction) {
+    const updated = mergeExtractedFields(conv.pendingAction, userText);
+    conv.pendingAction = updated;
+    if (actionIsComplete(updated)) {
+      // Block weekend stag guestlist EARLY
+      if (updated.type === "guestlist" && updated.entryType === "stag") {
+        const dateObj = new Date(updated.date + "T00:00:00+05:30");
+        const dow = dateObj.getDay();
+        if (dow === 0 || dow === 5 || dow === 6) {
+          conv.state = "idle";
+          conv.pendingAction = null;
+          return {handled: true, reply: `${EMOJI.warn} Sorry, stag guestlist isn't available on weekends (Fri/Sat/Sun). Want to book a *ticket* or *table* instead? 🙂`};
+        }
+      }
+      // Block 9 PM guestlist for today
+      if (updated.type === "guestlist" && updated.date === todayISODate() && isPast9PM()) {
+        conv.state = "idle";
+        conv.pendingAction = null;
+        return {handled: true, reply: `${EMOJI.warn} Guestlist closes at 9 PM 🙏. Want a *ticket* or *table* instead? Or pick a different date for guestlist.`};
+      }
+      conv.state = "awaiting_confirmation";
+      return {handled: true, reply: formatConfirmationSummary({...updated, phone: phone10}, updated.type)};
+    }
+    const q = nextMissingFieldQuestion(updated);
+    if (q) return {handled: true, reply: q};
+    // Fallback if all questions exhausted somehow
+    conv.state = "awaiting_confirmation";
+    return {handled: true, reply: formatConfirmationSummary({...updated, phone: phone10}, updated.type)};
+  }
+
+  // ---- STATE: idle — detect intent ----
+  const intent = detectBookingIntent(userText);
+  if (intent) {
+    log("sm", `Intent detected: ${JSON.stringify(intent)}`);
+    // Group too large check
+    const count = extractCount(userText);
+    if (count && count > MAX_GROUP_SIZE_FOR_BOT) {
+      return {handled: true, reply: `${EMOJI.group} For a group of ${count}, we'd love to set you up properly — please call ${HELP_DESK} and our team will sort floor + table combos for you. 🙏`};
+    }
+    const fresh = {type: intent.type, phone: phone10};
+    if (intent.occasion) fresh.occasion = intent.occasion;
+    const updated = mergeExtractedFields(fresh, userText);
+    conv.pendingAction = updated;
+    if (actionIsComplete(updated)) {
+      conv.state = "awaiting_confirmation";
+      return {handled: true, reply: formatConfirmationSummary({...updated, phone: phone10}, updated.type)};
+    }
+    conv.state = "collecting_" + updated.type;
+    return {handled: true, reply: nextMissingFieldQuestion(updated) || `Sure! Let me grab a few quick details.`};
+  }
+
+  // Not handled by booking SM — let Gemini handle chat/FAQ
+  return {handled: false};
+}
+
+// ---------------------------------------------------------------------------
+// 10. MAIN MESSAGE PROCESSOR
+// ---------------------------------------------------------------------------
+
+/**
+ * Process a single incoming text message.
+ * Full flow: rate limit → cooldown → load → reset check → confirm → Gemini → sanitize → action → reply.
+ */
+async function processMessage(phone10, userText, msgId) {
+  log("in", `From: ${phone10} | Msg: "${(userText || "").slice(0, 80)}" | ID: ${msgId}`);
+
+  // 1. Rate limit check
+  const rateLimit = await checkRateLimit(phone10);
+  if (!rateLimit.allowed) {
+    log("rate", `Rate limit exceeded for ${phone10}`);
+    return sendWhatsAppText(phone10, `${EMOJI.warn} You're sending too many messages. Please wait a while and try again.\n\nFor urgent help, call ${HELP_DESK}`);
+  }
+
+  // 2. Cooldown check
+  const cooldown = await checkCooldown(phone10);
+  if (!cooldown.allowed) {
+    log("rate", `Cooldown active for ${phone10}, wait ${cooldown.waitMs}ms`);
+    return {success: false, reason: "cooldown"};
+  }
+
+  // 3. Load conversation
+  const conv = await loadConversation(phone10);
+  log("state", `Loaded state: ${conv.state}`);
+
+  // 4. Check reset commands
+  if (isResetCommand(userText)) {
+    log("state", `Reset command from ${phone10}`);
+    conv.state = "idle";
+    conv.pendingAction = null;
+    conv.history = [];
+    conv.context = {};
+    await saveConversation(phone10, conv);
+    return sendWhatsAppText(phone10, buildGreetMenu());
+  }
+
+  // 5. Handle non-text (image/audio/video/location)
+  if (userText && userText.startsWith("__MEDIA__")) {
+    const mediaReply = `${EMOJI.info} I can only process text messages right now.\nPlease send me a text message or call ${HELP_DESK}`;
+    return sendWhatsAppText(phone10, mediaReply);
+  }
+
+  // 6. Handle single emoji / "?" / "help"
+  const trimmed = (userText || "").trim();
+  if (trimmed === "?" || /^h(elp|i|ey|ello)?$/i.test(trimmed) || /^[\u{1F300}-\u{1F9FF}]$/u.test(trimmed)) {
+    const helpReply = buildGreetMenu();
+    conv.history.push({role: "user", content: trimmed});
+    conv.history.push({role: "bot", content: helpReply});
+    await saveConversation(phone10, conv);
+    return sendWhatsAppText(phone10, helpReply);
+  }
+
+  // 7. 🔒 DETERMINISTIC BOOKING STATE MACHINE — runs BEFORE Gemini.
+  //    If user is in any booking flow OR mentions a booking intent → handled here, no Gemini.
+  const smResult = await runBookingStateMachine(phone10, conv, userText);
+  if (smResult.handled) {
+    log("sm", `State machine handled message, state=${conv.state}`);
+    conv.history.push({role: "user", content: trimmed});
+    conv.history.push({role: "bot", content: smResult.reply});
+    await saveConversation(phone10, conv);
+    return sendWhatsAppText(phone10, smResult.reply);
+  }
+
+  // 8. Fall through to Gemini for chitchat / FAQ ONLY (no booking responsibility).
+  const systemPrompt = await buildSystemPrompt(userText, conv.history);
+  let geminiReply = await callGemini(userText, systemPrompt);
+
+  if (!geminiReply) {
+    log("gemini", "Gemini returned null, using fallback");
+    geminiReply = emptyReplyFallback();
+  }
+
+  // 9. Sanitize — strip any leaked action blocks (safety net even though SM should prevent them)
+  let sanitizedReply = sanitizeBotReply(geminiReply);
+
+  // 10. Save and send
+  conv.history.push({role: "user", content: trimmed});
+  conv.history.push({role: "bot", content: sanitizedReply});
+  await saveConversation(phone10, conv);
+  return sendWhatsAppText(phone10, sanitizedReply);
+}
+
+// ---------------------------------------------------------------------------
+// 11. WEBHOOK HANDLER
+// ---------------------------------------------------------------------------
+
+/**
+ * Validate the X-Hub-Signature-256 header for webhook security.
+ */
+function validateSignature(body, signature) {
+  if (!APP_SECRET || !signature) return true; // Skip if not configured
+  try {
+    const expected = crypto
+        .createHmac("sha256", APP_SECRET)
+        .update(body, "utf8")
+        .digest("hex");
+    const provided = signature.replace("sha256=", "");
+    return crypto.timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(provided, "hex"));
+  } catch (err) {
+    warn("webhook", "Signature validation error:", err.message);
+    return false;
+  }
+}
+
+/**
+ * Main webhook Cloud Function export.
+ */
+exports.whatsappWebhook = onRequest(
+    {region: "asia-south1", concurrency: 80, maxInstances: 50, secrets: [geminiApiKeySecret, whatsappAccessTokenSecret, whatsappPhoneNumberIdSecret]},
+    async (req, res) => {
+      initFirebase();
+      const method = req.method;
+
+      // ---- GET: Webhook Verification ----
+      if (method === "GET") {
+        const mode = req.query["hub.mode"];
+        const token = req.query["hub.verify_token"];
+        const challenge = req.query["hub.challenge"];
+
+        if (mode === "subscribe" && token === VERIFY_TOKEN) {
+          log("webhook", "Verification successful");
+          res.status(200).send(challenge);
+          return;
+        }
+        warn("webhook", "Verification failed — token mismatch");
+        res.status(403).send("Verification failed");
+        return;
+      }
+
+      // ---- POST: Incoming Messages ----
+      if (method === "POST") {
+        // Signature validation
+        const signature = req.headers["x-hub-signature-256"] || "";
+        const rawBody = JSON.stringify(req.body);
+        if (!validateSignature(rawBody, signature)) {
+          warn("webhook", "Invalid signature");
+          res.status(403).send("Invalid signature");
+          return;
+        }
+
+        try {
+          const body = req.body;
+          log("in", `Webhook received: ${JSON.stringify(body).slice(0, 200)}`);
+
+          // Process each entry — COLLECT promises, AWAIT before responding
+          // (Gen2 Cloud Run freezes container after res.send, killing fire-and-forget work)
+          const tasks = [];
+          const entries = body.entry || [];
+          for (const entry of entries) {
+            const changes = entry.changes || [];
+            for (const change of changes) {
+              const value = change.value || {};
+              const messages = value.messages || [];
+
+              for (const message of messages) {
+                const msgId = message.id;
+                const from = message.from; // WhatsApp ID (with 91 prefix)
+                const msgType = message.type;
+
+                // Deduplicate
+                const isDup = await isDuplicateMessage(msgId);
+                if (isDup) {
+                  log("dedupe", `Duplicate message skipped: ${msgId}`);
+                  continue;
+                }
+
+                // Extract text
+                let userText = "";
+                if (msgType === "text") {
+                  userText = message.text?.body || "";
+                } else if (["image", "audio", "video", "document"].includes(msgType)) {
+                  userText = `__MEDIA__${msgType}`;
+                } else if (msgType === "location") {
+                  userText = `__LOCATION__${message.location?.latitude || ""},${message.location?.longitude || ""}`;
+                } else {
+                  userText = `__UNSUPPORTED__${msgType}`;
+                }
+
+                // Clean phone
+                const phone10 = cleanPhone(from);
+                if (!phone10) {
+                  warn("in", `Invalid phone number: ${from}`);
+                  continue;
+                }
+
+                // CRITICAL: collect promise — await before res.send so container
+                // doesn't freeze mid-Gemini-call. WhatsApp allows up to 20 sec.
+                log("in", `Queued message: ${phone10} | "${(userText || "").slice(0, 60)}"`);
+                tasks.push(
+                    processMessage(phone10, userText, msgId).catch((err) => {
+                      warn("exec", `processMessage error for ${phone10}:`, err.message, err.stack);
+                    }),
+                );
+              }
+            }
+          }
+
+          // AWAIT all processing before responding (max ~10 sec for Gemini calls)
+          if (tasks.length > 0) {
+            log("webhook", `Awaiting ${tasks.length} message task(s)...`);
+            await Promise.allSettled(tasks);
+            log("webhook", `All ${tasks.length} task(s) done`);
+          }
+
+          res.status(200).send("OK");
+          return;
+        } catch (err) {
+          warn("webhook", "Webhook processing error:", err.message);
+          res.status(200).send("OK"); // Still return 200
+          return;
+        }
+      }
+
+      // Unsupported method
+      res.status(405).send("Method Not Allowed");
+    }
+);
+
+// ---------------------------------------------------------------------------
+// END OF FILE
+// ---------------------------------------------------------------------------
+log("init", `=== ${VENUE_NAME} WhatsApp Bot initialized ===`);

@@ -12,6 +12,7 @@
 const functions = require('firebase-functions');
 const admin = require('firebase-admin');
 admin.initializeApp();
+const ownerDailyWhatsApp = require('./owner-daily-whatsapp/handler');
 
 // ── NEW (Phase 3 — 2026-06-15): customer money/payment writes move server-side.
 //    selfOrderPlace + requestBill recompute prices from venueMenu before writing
@@ -43,7 +44,7 @@ const { fetchUnreadAggregatorEmails, markAsRead, applyLabel } = require('./gmail
 const { tryAllParsers } = require('./parsers');
 const { aiExtractBooking } = require('./aiExtract');
 const { autoAssignTable } = require('./autoAssign');
-const { buildAggregatorConfirmationHtml } = require('./brevo');
+const { sendBrevoEmail, buildAggregatorConfirmationHtml } = require('./brevo');
 
 const REGION = 'asia-south1'; // Mumbai — closest to HOD's users
 
@@ -451,6 +452,34 @@ exports.onAggregatorBookingUpdated = functions
   });
 
 // ════════════════════════════════════════════════════════
+// 6. Brevo email send (replaces EmailJS — callable from frontend)
+// ────────────────────────────────────────────────────────
+// Frontend usage:
+//   const fn = firebase.functions().httpsCallable('sendBookingEmail');
+//   await fn({ to, toName, subject, htmlContent });
+// ════════════════════════════════════════════════════════
+exports.sendBookingEmail = functions
+  .region(REGION)
+  .runWith({
+    timeoutSeconds: 30,
+    memory: '256MB',
+    secrets: ['BREVO_API_KEY']
+  })
+  .https.onCall(async (data, context) => {
+    const { to, toName, subject, htmlContent, textContent, from } = data || {};
+    if (!to || !subject || !htmlContent) {
+      throw new functions.https.HttpsError('invalid-argument', 'Missing to / subject / htmlContent');
+    }
+    try {
+      const result = await sendBrevoEmail({ to, toName, subject, htmlContent, textContent, from });
+      return result;
+    } catch (e) {
+      console.error('[sendBookingEmail] Brevo error:', e.message);
+      throw new functions.https.HttpsError('internal', e.message);
+    }
+  });
+
+// ════════════════════════════════════════════════════════
 // Helpers
 // ════════════════════════════════════════════════════════
 
@@ -632,22 +661,15 @@ exports.backfillAggregatorDates = functions
 // Booking rescue webhook (additive) — recreates paid bookings that never
 // reached Firestore because the customer's phone dropped after payment.
 exports.razorpayBookingWebhook = require('./bookingRescueWebhook').razorpayBookingWebhook;
-const staffAuth = require("./staff-auth");
-exports.staffLogin = staffAuth.staffLogin;
-exports.setStaffPin = staffAuth.setStaffPin;
-exports.setManagerPin = staffAuth.setManagerPin;
-exports.redeemTableWallet = staffAuth.redeemTableWallet;
-exports.releaseUnusedAllocatedTable = staffAuth.releaseUnusedAllocatedTable;
-exports.searchPrintedBills = staffAuth.searchPrintedBills;
-exports.manageStaffAccess = staffAuth.manageStaffAccess;
-exports.mirrorPosKotToKds = require("./kdsMirror").mirrorPosKotToKds;
-exports.enforceStaffAuthVersion = staffAuth.enforceStaffAuthVersion;
-exports.migrateStaffPins = staffAuth.migrateStaffPins;
-exports.migrateStaffAuthVersions = staffAuth.migrateStaffAuthVersions;
+const { staffLogin, setStaffPin, migrateStaffPins } = require("./staff-auth");
+exports.staffLogin = staffLogin;
+exports.setStaffPin = setStaffPin;
+exports.migrateStaffPins = migrateStaffPins;
 Object.assign(exports, require('./myBookingsLookup'));
 // WhatsApp webhook = AI booking bot + QR lead capture (merged 2026-07-25).
 // The old whatsapp-leads.js standalone file is no longer used — safe to delete.
 exports.whatsappWebhook = require("./whatsappBot").whatsappWebhook;
+exports.retryPendingBotInbound = require("./whatsappBot").retryPendingBotInbound;
 exports.whatsappInboxAdmin = require("./whatsappInboxAdmin").whatsappInboxAdmin;
 
 // DM Enquiries — manager-only Boss Mode endpoint.
@@ -656,3 +678,56 @@ exports.businessEnquiriesAdmin = require("./businessEnquiriesAdmin").businessEnq
 const ownerSalesPrivate = require('./ownerSalesPrivate');
 exports.ownerSalesLinkAdmin = ownerSalesPrivate.ownerSalesLinkAdmin;
 exports.ownerSalesSummary = ownerSalesPrivate.ownerSalesSummary;
+exports.sendBookingEmailSecure = require("./public-reservations").sendBookingEmailSecure;
+exports.releaseUnusedAllocatedTable = require("./table-release").releaseUnusedAllocatedTable;
+
+exports.publicEvents = require("./public-reservations").publicEvents;
+exports.ownerDailyWhatsAppAdmin = ownerDailyWhatsApp.ownerDailyWhatsAppAdmin;
+exports.ownerDailyWhatsAppSchedule = ownerDailyWhatsApp.ownerDailyWhatsAppSchedule;
+exports.eventDriveImportAdmin = require("./event-drive-import/handler").eventDriveImportAdmin;
+exports.ownerMonthlyWhatsAppAdmin = require('./owner-daily-whatsapp/monthly-handler').ownerMonthlyWhatsAppAdmin;
+exports.ownerMonthlyWhatsAppSchedule = require('./owner-daily-whatsapp/monthly-handler').ownerMonthlyWhatsAppSchedule;
+
+exports.metaAdsAdmin = require("./meta-ads/handler").metaAdsAdmin;
+
+exports.eventListingAdmin = require("./event-listing/handler").eventListingAdmin;
+exports.eventListingBmsPoll = require("./event-listing/handler").eventListingBmsPoll;
+
+exports.youtubeShortsAdmin = require("./youtube-shorts/handler").youtubeShortsAdmin;
+exports.youtubeShortsOAuth = require("./youtube-shorts/handler").youtubeShortsOAuth;
+exports.youtubeShortsDaily = require("./youtube-shorts/handler").youtubeShortsDaily;
+
+exports.renewInstagramToken = require("./instagramToken").renewInstagramToken;
+
+// HOD Google Business: connection-only setup (no scheduler/public writes).
+exports.googleBusinessAdmin = require('./google-business/handler').googleBusinessAdmin;
+exports.googleBusinessOAuth = require('./google-business/handler').googleBusinessOAuth;
+exports.googleBusinessAutomation = require('./google-business/handler').googleBusinessAutomation;
+exports.googleBusinessReviews = require('./google-business/handler').googleBusinessReviews;
+
+exports.academyCampaignAdmin = require('./academy-campaign/index').academyCampaignAdmin;
+
+exports.academyWaitlist = require('./academy-campaign/index').academyWaitlist;
+
+exports.academyCampaignWorker = require('./academy-campaign/index').academyCampaignWorker;
+
+exports.academyCampaignReceipts = require('./academy-campaign/index').academyCampaignReceipts;
+
+// Named Academy campaigns; existing worker trigger remains unchanged.
+exports.academyCampaignNamedWorker = require('./academy-campaign/index').academyCampaignNamedWorker;
+
+// HOD guest review exports — managed addition
+exports.guestReviewAdmin = require("./guest-reviews/handler").guestReviewAdmin;
+exports.guestReviewLink = require("./guest-reviews/handler").guestReviewLink;
+exports.guestReviewDispatch = require("./guest-reviews/handler").guestReviewDispatch;
+exports.guestReviewOwnerReport = require("./guest-reviews/handler").guestReviewOwnerReport;
+
+// HOD owner target exports — managed addition
+exports.ownerTargetAdmin = require("./owner-targets/handler").ownerTargetAdmin;
+exports.ownerTargetSchedule = require("./owner-targets/handler").ownerTargetSchedule;
+
+exports.ownerTargetRefresh = require("./owner-targets/handler").ownerTargetRefresh;
+exports.retainCoverHistory = require("./financial-history/handler").retainCoverHistory;
+exports.retainTableHistory = require("./financial-history/handler").retainTableHistory;
+exports.archiveToSheets = require("./sheetsSync").archiveToSheets;
+exports.manualArchive = require("./sheetsSync").manualArchive;
