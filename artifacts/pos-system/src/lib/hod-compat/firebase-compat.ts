@@ -49,7 +49,9 @@ function setStoredToken(tok: string | null): void {
 function decodeJwtPayload(token: string): Record<string, unknown> {
   try {
     const [, body] = token.split(".");
-    const pad = body.replace(/-/g, "+").replace(/_/g, "/");
+    if (!body) return {};
+    const b64 = body.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64.padEnd(Math.ceil(b64.length / 4) * 4, "=");
     return JSON.parse(atob(pad));
   } catch {
     return {};
@@ -211,10 +213,25 @@ export interface QueryRef<T = Record<string, unknown>> {
   endAt?: unknown;
 }
 
+export interface SnapshotMetadata {
+  readonly fromCache: boolean;
+  readonly hasPendingWrites: boolean;
+  isEqual(other: SnapshotMetadata): boolean;
+}
+
+const SERVER_METADATA: SnapshotMetadata = {
+  fromCache: false,
+  hasPendingWrites: false,
+  isEqual(other: SnapshotMetadata): boolean {
+    return Boolean(other) && other.fromCache === false && other.hasPendingWrites === false;
+  },
+};
+
 export class QueryDocumentSnapshot<T = DocumentData, _DbT = DocumentData> {
   readonly ref: DocRef<T>;
   readonly id: string;
   readonly _version: number;
+  readonly metadata: SnapshotMetadata = SERVER_METADATA;
   private readonly _raw: Record<string, unknown> | null;
   constructor(ref: DocRef<T>, raw: Record<string, unknown> | null, version = 0) {
     this.ref = ref;
@@ -239,6 +256,7 @@ export class QuerySnapshot<T = DocumentData, _DbT = DocumentData> {
   readonly docs: Array<QueryDocumentSnapshot<T, _DbT>>;
   readonly empty: boolean;
   readonly size: number;
+  readonly metadata: SnapshotMetadata = SERVER_METADATA;
   constructor(docs: Array<QueryDocumentSnapshot<T, _DbT>>) {
     this.docs = docs;
     this.empty = docs.length === 0;
@@ -246,6 +264,14 @@ export class QuerySnapshot<T = DocumentData, _DbT = DocumentData> {
   }
   forEach(cb: (doc: QueryDocumentSnapshot<T, _DbT>) => void): void {
     this.docs.forEach(cb);
+  }
+  docChanges() {
+    return this.docs.map((doc, idx) => ({
+      type: "added" as const,
+      doc,
+      oldIndex: -1,
+      newIndex: idx,
+    }));
   }
 }
 
@@ -445,9 +471,23 @@ export async function runTransaction<T>(
 
 // ── Realtime WebSocket Client for onSnapshot() ────────────────────────────────
 
+type SnapshotObserver = {
+  next?: (snap: any) => void;
+  error?: (err: Error) => void;
+  complete?: () => void;
+};
+
+type SnapshotOptions = {
+  includeMetadataChanges?: boolean;
+  source?: string;
+};
+
 type SubRecord = {
   subId: string;
+  target: DocRef | ColRef | QueryRef;
   msg: Record<string, unknown>;
+  delivered: boolean;
+  fallbackTimer: number | null;
   onDoc?: (snap: QueryDocumentSnapshot) => void;
   onQuery?: (snap: QuerySnapshot) => void;
   onError?: (err: Error) => void;
@@ -457,6 +497,44 @@ let ws: WebSocket | null = null;
 let wsReconnectTimer: number | null = null;
 let subSeq = 0;
 const activeSubs = new Map<string, SubRecord>();
+
+function clearFallbackTimer(rec: SubRecord) {
+  if (rec.fallbackTimer !== null) {
+    clearTimeout(rec.fallbackTimer);
+    rec.fallbackTimer = null;
+  }
+}
+
+function triggerHttpFallback(rec: SubRecord) {
+  if (rec.delivered || !activeSubs.has(rec.subId)) return;
+  if (rec.target._kind === "doc") {
+    getDoc(rec.target).then(
+      (snap) => {
+        if (rec.delivered || !activeSubs.has(rec.subId)) return;
+        rec.delivered = true;
+        clearFallbackTimer(rec);
+        rec.onDoc?.(snap);
+      },
+      (err) => {
+        if (!activeSubs.has(rec.subId)) return;
+        rec.onError?.(err as Error);
+      },
+    );
+  } else {
+    getDocs(rec.target).then(
+      (snap) => {
+        if (rec.delivered || !activeSubs.has(rec.subId)) return;
+        rec.delivered = true;
+        clearFallbackTimer(rec);
+        rec.onQuery?.(snap);
+      },
+      (err) => {
+        if (!activeSubs.has(rec.subId)) return;
+        rec.onError?.(err as Error);
+      },
+    );
+  }
+}
 
 function ensureWs() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
@@ -473,52 +551,101 @@ function ensureWs() {
         const rec = msg.subId ? activeSubs.get(msg.subId) : undefined;
         if (!rec) return;
         if (msg.type === "doc" && rec.onDoc) {
+          rec.delivered = true;
+          clearFallbackTimer(rec);
           rec.onDoc(makeDocSnap(msg.doc));
         } else if (msg.type === "query" && rec.onQuery) {
+          rec.delivered = true;
+          clearFallbackTimer(rec);
           rec.onQuery(new QuerySnapshot((msg.docs || []).map(makeDocSnap)));
         } else if (msg.type === "error" && rec.onError) {
+          clearFallbackTimer(rec);
           rec.onError(new Error(msg.error || "realtime_error"));
         }
       } catch { /* ignore parse error */ }
     };
     ws.onclose = () => {
       ws = null;
+      for (const rec of activeSubs.values()) {
+        if (!rec.delivered) triggerHttpFallback(rec);
+      }
       if (activeSubs.size > 0 && wsReconnectTimer === null) {
-        wsReconnectTimer = window.setTimeout(() => {
+        wsReconnectTimer = setTimeout(() => {
           wsReconnectTimer = null;
           ensureWs();
-        }, 1500);
+        }, 1500) as unknown as number;
       }
     };
   } catch (err) {
     console.warn("[hod-compat] WebSocket connect failed:", err);
+    for (const rec of activeSubs.values()) {
+      if (!rec.delivered) triggerHttpFallback(rec);
+    }
   }
+}
+
+function resolveSnapshotArgs(
+  arg2: ((snap: any) => void) | SnapshotObserver | SnapshotOptions,
+  arg3?: ((err: Error) => void) | ((snap: any) => void) | SnapshotObserver,
+  arg4?: (err: Error) => void,
+): { onNext?: (snap: any) => void; onError?: (err: Error) => void } {
+  if (typeof arg2 === "function") {
+    return {
+      onNext: arg2,
+      onError: typeof arg3 === "function" ? (arg3 as (err: Error) => void) : undefined,
+    };
+  }
+  if (arg2 && typeof arg2 === "object" && ("next" in arg2 || "error" in arg2 || "complete" in arg2)) {
+    return {
+      onNext: arg2.next?.bind(arg2),
+      onError: arg2.error?.bind(arg2),
+    };
+  }
+  // 3/4-arg overload: onSnapshot(target, options, onNextOrObserver, onError?)
+  if (typeof arg3 === "function") {
+    return {
+      onNext: arg3 as (snap: any) => void,
+      onError: typeof arg4 === "function" ? arg4 : undefined,
+    };
+  }
+  if (arg3 && typeof arg3 === "object") {
+    return {
+      onNext: arg3.next?.bind(arg3),
+      onError: arg3.error?.bind(arg3),
+    };
+  }
+  return {};
 }
 
 export function onSnapshot(
   target: DocRef | ColRef | QueryRef,
-  onNextOrObserver: ((snap: any) => void) | { next: (snap: any) => void; error?: (err: Error) => void },
-  onErrorArg?: (err: Error) => void,
+  arg2: ((snap: any) => void) | SnapshotObserver | SnapshotOptions,
+  arg3?: ((err: Error) => void) | ((snap: any) => void) | SnapshotObserver,
+  arg4?: (err: Error) => void,
 ): Unsubscribe {
-  const onNext = typeof onNextOrObserver === "function" ? onNextOrObserver : onNextOrObserver.next;
-  const onError = typeof onNextOrObserver === "function" ? onErrorArg : onNextOrObserver.error;
+  const { onNext, onError } = resolveSnapshotArgs(arg2, arg3, arg4);
   const subId = `s_${++subSeq}`;
 
   const rec: SubRecord = target._kind === "doc"
-    ? { subId, msg: { kind: "doc", path: target.path }, onDoc: onNext, onError }
+    ? { subId, target, msg: { kind: "doc", path: target.path }, delivered: false, fallbackTimer: null, onDoc: onNext, onError }
     : {
         subId,
+        target,
         msg: { kind: "query", ...(target._kind === "query" ? target : query(target)) },
+        delivered: false,
+        fallbackTimer: null,
         onQuery: onNext,
         onError,
       };
 
   activeSubs.set(subId, rec);
+  rec.fallbackTimer = setTimeout(() => triggerHttpFallback(rec), 2500) as unknown as number;
   ensureWs();
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: "subscribe", subId, ...rec.msg }));
   }
   return () => {
+    clearFallbackTimer(rec);
     activeSubs.delete(subId);
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "unsubscribe", subId }));
