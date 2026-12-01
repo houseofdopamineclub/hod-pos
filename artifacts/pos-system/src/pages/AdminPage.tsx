@@ -692,12 +692,13 @@ export default function AdminPage() {
                 onClick={() => { if (demotable) onDemotePrimary?.(); else if (!isPrimary) onToggle(m.role); }}
                 className="text-[11px] px-2.5 py-1 font-semibold"
                 style={{
-                  background: on ? "#E8FFF5" : "#F4F4F0",
-                  color: on ? "#23A094" : "#555",
-                  border: `2px solid ${on ? "#23A094" : "#ccc"}`,
+                  background: on ? "#E8FFF5" : "#fff",
+                  color: on ? "#23A094" : "#000",
+                  border: `2px solid ${on ? "#23A094" : "#000"}`,
+                  boxShadow: locked ? undefined : SHADOW_SM,
                   cursor: locked ? "default" : "pointer",
                 }}>
-                {on ? "✓ " : ""}{m.label}{demotable ? " ✕ TAP TO REMOVE" : isPrimary ? " (role)" : ""}
+                {on ? "✓ " : "+ "}{m.label}{demotable ? " ✕ TAP TO REMOVE" : isPrimary ? " (role)" : ""}
               </button>
             );
           })}
@@ -1197,7 +1198,7 @@ export default function AdminPage() {
                     </div>
                     <div className="flex gap-2 shrink-0">
                       {(hasRole("admin") || !isEffectivelyElevated(s)) && (
-                        <button onClick={() => setEditStaff({ ...s, pin: "", roles: s.roles && s.roles.length > 0 ? s.roles : [s.role] })}
+                        <button onClick={() => { setStaffMsg(""); setEditStaff({ ...s, pin: "", roles: s.roles && s.roles.length > 0 ? s.roles : [s.role] }); }}
                           className="text-xs px-2 py-1 font-bold"
                           style={{ background: "#FFFBEB", color: "#000", border: "2px solid #F2C744", boxShadow: SHADOW_SM }}>Edit</button>
                       )}
