@@ -5,3 +5,6 @@ firebase-debug.*.log
 .env
 .env.*
 !.env.example
+
+# Local OAuth client file (secret) - keep on the Mac only
+oauth-creds.json
