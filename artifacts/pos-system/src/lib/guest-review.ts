@@ -1,6 +1,7 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
-export const GUEST_REVIEW_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/guestReviewAdmin";
+export const GUEST_REVIEW_ENDPOINT = `${HOD_API_BASE}/guestReviewAdmin`;
 export const GUEST_TEMPLATE = "hod_visit_review_v1";
 export const OWNER_TEMPLATE = "hod_review_report_v1";
 export const GUEST_MESSAGE =

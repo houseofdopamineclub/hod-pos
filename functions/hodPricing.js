@@ -46,6 +46,15 @@ const GST_RATE = 0.05, SC_RATE = 0.10;
 const TABS = ['food', 'liquor', 'nab', 'smoke'];
 const TAB_DEFAULT_T   = { food: 'food',  liquor: 'drink', nab: 'drink', smoke: 'drink' };
 const TAB_DEFAULT_ALC = { food: false,   liquor: true,    nab: false,   smoke: false };
+const HOD_TOBACCO_RE = /\b(?:cigs?|cigars?|cigarettes?|tobacco|paan|hookahs?|hooka|sheesha|shisha|vapes?|smokes?)\b/i;
+
+function isTobaccoItem(it, tab) {
+  if (tab === 'smoke' || (it && it.cat && /smoke/i.test(String(it.cat)))) return true;
+  if (it && it.tobacco === true) return true;
+  const t = String((it && it.t) || 'drink').toLowerCase();
+  if (t === 'food') return false;
+  return HOD_TOBACCO_RE.test(String((it && it.n) || ''));
+}
 
 // Slug used as the posMenuOverrides doc id — identical to _ovKey in index.html.
 function ovKey(name) {
@@ -60,23 +69,25 @@ function ovKey(name) {
 //    that matters for round/bill totals). Math is identical so the customer
 //    "VIEW BILL" total and the captain's printed bill stay rupee-exact.
 function computeBreakdown(items, discPct, scOn) {
-  let foodSub = 0, alcSub = 0, nonAlcSub = 0;
+  let foodSub = 0, alcSub = 0, nonAlcSub = 0, tobaccoSub = 0;
   (items || []).forEach(function (it) {
     const line = (it.p || 0) * (it.qty || 0);
     const t = it.t || 'drink';
-    if (t === 'food') foodSub += line;
+    if (isTobaccoItem(it)) tobaccoSub += line;
+    else if (t === 'food') foodSub += line;
     else if (it.alc === false) nonAlcSub += line;
     else alcSub += line;
   });
-  const subtotal = foodSub + alcSub + nonAlcSub;
+  const subtotal = foodSub + alcSub + nonAlcSub + tobaccoSub;
   const pct = Math.min(100, Math.max(0, discPct || 0));
   const factor = (100 - pct) / 100;
-  const dFood = foodSub * factor, dAlc = alcSub * factor, dNonAlc = nonAlcSub * factor;
-  const discountedSub = dFood + dAlc + dNonAlc;
+  const dFood = foodSub * factor, dAlc = alcSub * factor, dNonAlc = nonAlcSub * factor, dTobacco = tobaccoSub * factor;
+  const discountedSub = dFood + dAlc + dNonAlc + dTobacco;
   const discount = Math.round((subtotal - discountedSub) * 100) / 100;
   const scApplied = (scOn === false) ? false : true;
-  const sc = scApplied ? Math.round(discountedSub * SC_RATE * 100) / 100 : 0;
-  const gstBase = dFood + dNonAlc + sc; // alcohol is GST-exempt
+  const scBase = dFood + dAlc + dNonAlc; // tobacco excluded from SC & GST (matches POS computeHodBreakdownAdjusted)
+  const sc = scApplied ? Math.round(scBase * SC_RATE * 100) / 100 : 0;
+  const gstBase = dFood + dNonAlc + sc; // alcohol & tobacco exempt from GST
   const gst = Math.round(gstBase * GST_RATE * 100) / 100;
   const raw = discountedSub + sc + gst;
   const grandTotal = Math.round(raw);
@@ -115,6 +126,7 @@ async function loadMenu(db) {
           t: (it.t === undefined) ? dt : it.t,
           alc: (it.alc === undefined) ? da : it.alc,
           cat: c.cat || '',
+          tobacco: tab === 'smoke' || isTobaccoItem({ n: name, t: (it.t === undefined) ? dt : it.t, cat: c.cat || '' }, tab),
         };
       });
     });
@@ -255,6 +267,7 @@ function priceItem(ctx, req) {
       // t/alc ALWAYS from the server menu entry (defeats GST-exemption forgery)
       t: entry.t,
       alc: entry.alc,
+      ...(entry.tobacco ? { tobacco: true } : {}),
     };
     const claimed = Number((req && req.p));
     if (Number.isFinite(claimed) && Math.abs(claimed - p) > 0.01) out.priceCorrected = true;

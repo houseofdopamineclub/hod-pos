@@ -21,6 +21,7 @@ import {
   runTransaction, serverTimestamp, updateDoc, where,
 } from "firebase/firestore";
 import { db } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 import { getOperationalNightStr } from "./utils-pos";
 import { computeHodBreakdown, allocateNcInvoiceNumber, type HodOrderItem } from "./firestore-hod";
 
@@ -1004,7 +1005,7 @@ export async function clearBillDue(
   });
 }
 
-const WHATSAPP_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
+const WHATSAPP_CF_BASE = HOD_API_BASE;
 
 /** Fire-and-forget WhatsApp text to the guest with the bill-due ledger.
  *  Returns boolean ok — caller can show a toast but should NEVER block

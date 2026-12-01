@@ -1,6 +1,7 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
-export const YOUTUBE_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/youtubeShortsAdmin";
+export const YOUTUBE_ENDPOINT = `${HOD_API_BASE}/youtubeShortsAdmin`;
 
 export type ReelStatus = "uploaded" | "uploading" | "stuck" | "due" | "scheduled" | "waiting" | "missed" | "failed";
 export type Reel = {

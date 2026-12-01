@@ -1,6 +1,7 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
-export const META_ADS_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/metaAdsAdmin";
+export const META_ADS_ENDPOINT = `${HOD_API_BASE}/metaAdsAdmin`;
 
 export type WeekDay = "sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat";
 export type OverBudgetRule = "weekends_first" | "scale_equal" | "date_order";

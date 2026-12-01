@@ -11,6 +11,7 @@
 
 import { signInWithCustomToken } from "firebase/auth";
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 import type { StaffMember } from "./types";
 import type {
   HodBusinessEnquiry,
@@ -23,7 +24,7 @@ const env = (import.meta as { env?: Record<string, string | boolean | undefined>
 export const STAFF_AUTH_ENABLED: boolean =
   env?.DEV !== true || env?.VITE_STAFF_AUTH === "1";
 
-const CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
+const CF_BASE = HOD_API_BASE;
 const TIMEOUT_MS = 15000;
 
 export type StaffAuthFailure =

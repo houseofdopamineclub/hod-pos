@@ -35,11 +35,12 @@ export const EVENT_REEL_MAX_SECONDS = 120;
 export const EVENT_REELS_MAX = 5;
 
 export const EVENT_MEDIA_STORAGE_BUCKET = "hod-tickets.firebasestorage.app";
-const PUBLIC_DOWNLOAD_URL_RE = new RegExp(
+const FIREBASE_DOWNLOAD_URL_RE = new RegExp(
   "^https://firebasestorage\\.googleapis\\.com/v0/b/"
   + EVENT_MEDIA_STORAGE_BUCKET.replace(/\./g, "\\.")
   + "/o/",
 );
+const SELF_HOSTED_UPLOAD_URL_RE = /^https:\/\/[a-z0-9.-]+\/uploads\//i;
 const MUSIC_PATH_RE = /^event-music\/[A-Za-z0-9_-]+\.mp3$/;
 const REEL_PATH_RE = /^event-reels\/[A-Za-z0-9_-]+\.mp4$/;
 
@@ -60,7 +61,7 @@ function boundedString(value: unknown, max: number): value is string {
 function publicDownloadUrl(value: unknown): value is string {
   return typeof value === "string"
     && value.length <= 2048
-    && PUBLIC_DOWNLOAD_URL_RE.test(value);
+    && (FIREBASE_DOWNLOAD_URL_RE.test(value) || SELF_HOSTED_UPLOAD_URL_RE.test(value));
 }
 
 function finiteNumber(value: unknown): value is number {

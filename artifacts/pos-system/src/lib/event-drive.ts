@@ -1,6 +1,7 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
-export const EVENT_DRIVE_IMPORT_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/eventDriveImportAdmin";
+export const EVENT_DRIVE_IMPORT_ENDPOINT = `${HOD_API_BASE}/eventDriveImportAdmin`;
 
 export class EventDriveApiError extends Error {
   public code: string;

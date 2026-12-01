@@ -1,4 +1,5 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
 export const MONTHLY_TEMPLATE_NAME = "hod_owner_monthly_sales_v1";
 export type MonthlySettings = {
@@ -16,7 +17,7 @@ export type MonthlyPreview = {
   sourceUpdatedAt: string | null;
   text: string;
 };
-const endpoint = "https://asia-south1-hod-tickets.cloudfunctions.net/ownerMonthlyWhatsAppAdmin";
+const endpoint = `${HOD_API_BASE}/ownerMonthlyWhatsAppAdmin`;
 export async function monthlyRequest(body: Record<string, unknown>): Promise<{
   settings?: MonthlySettings; preview?: MonthlyPreview;
 }> {

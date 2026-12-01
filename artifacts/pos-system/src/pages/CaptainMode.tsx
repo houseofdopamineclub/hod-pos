@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactElement, type CSSProperties } from "react";
 import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
+import { HOD_API_BASE } from "@/lib/hod-api";
 import {
   upsertOpenBillDueRound, upsertOpenOwnerRound, addBillDuePayment, subscribeOpenNc,
   createBillDue, ensurePartialBillDueRow, checkCompCap, getNextToken, NC_COMP_CAP,
@@ -99,7 +100,7 @@ import { HOD_LOCATION_URL } from "@/pages/DoorMode";
 //   https://asia-south1-hod-tickets.cloudfunctions.net
 // During local dev with Firebase emulator:
 //   http://localhost:5001/hod-tickets/asia-south1
-const WHATSAPP_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
+const WHATSAPP_CF_BASE = HOD_API_BASE;
 // Manager PIN — guards: changing source after a bill is printed (L1/L7),
 // marking paid without ever printing a bill (L9). ROTATING Manager PIN —
 // owner-settable in Boss → Staff.

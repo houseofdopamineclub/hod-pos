@@ -1,4 +1,5 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
 export type GbpSettings = {
   folders: { food: string; ambience: string; people: string };
@@ -22,7 +23,7 @@ export type GbpStatus = {
   report: { at: number; month: string; checks: GbpCheck[] } | null;
   locationsCheckedAt: number | null;
 };
-export const GBP_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/googleBusinessAdmin";
+export const GBP_ENDPOINT = `${HOD_API_BASE}/googleBusinessAdmin`;
 export async function gbpRequest<T = GbpStatus>(action: string, fields: Record<string, unknown> = {}): Promise<T> {
   // A stored POS role is not a Firebase session. Wait for persistence restoration;
   // never create an anonymous session or replay a public mutation to "fix" auth.

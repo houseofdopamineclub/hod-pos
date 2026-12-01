@@ -1,6 +1,7 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
-export const EVENT_LISTING_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/eventListingAdmin";
+export const EVENT_LISTING_ENDPOINT = `${HOD_API_BASE}/eventListingAdmin`;
 
 export type PlatformKey = "highape" | "sortmyscene" | "bookmyshow" | "eventbrite" | "skillbox";
 export const PLATFORMS: { key: PlatformKey; label: string }[] = [

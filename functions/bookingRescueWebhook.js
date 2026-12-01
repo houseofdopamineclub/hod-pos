@@ -143,8 +143,9 @@ async function bookingExistsFor(coll, paymentId) {
 // Only ever called on a genuine create (created:true) → no spam on
 // Razorpay retries (those see the booking already exists → no-op).
 // ════════════════════════════════════════════════════════════════════
-const WA_TEMPLATE_URL = 'https://asia-south1-hod-tickets.cloudfunctions.net/sendWhatsAppTemplate';
-const BOOKING_EMAIL_URL = 'https://us-central1-hod-tickets.cloudfunctions.net/sendBookingEmail';
+const _API_BASE = (process.env.PUBLIC_API_BASE || 'https://api.hodclub.in').replace(/\/+$/, '');
+const WA_TEMPLATE_URL = `${_API_BASE}/sendWhatsAppTemplate`;
+const BOOKING_EMAIL_URL = `${_API_BASE}/sendBookingEmail`;
 
 // 'YYYY-MM-DD' → 'Sat, 06 Jun' (matches the client's fmtDate vibe); raw on fail.
 function _fmtDateNice(d) {
@@ -158,9 +159,13 @@ function _fmtDateNice(d) {
 
 async function _postJson(url, body, label) {
   try {
+    const internal = process.env.BACKFILL_TOKEN || process.env.JWT_SECRET || '';
     const r = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(internal ? { 'x-hod-internal': internal } : {}),
+      },
       body: JSON.stringify(body),
     });
     if (!r.ok) {

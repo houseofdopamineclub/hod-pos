@@ -5,12 +5,10 @@
 
 import { onSnapshot, doc, type Unsubscribe } from "firebase/firestore";
 import { db } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
-// All EDC functions live in the existing `hod-tickets` Firebase project,
-// same region as the wallet recharge endpoints (asia-south1). The cloud
-// function source for these endpoints lives in `cloud-functions/edc/` in
-// THIS repo — copy into the hod-tickets functions deployment to ship.
-const HOD_FUNCTIONS_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
+// All EDC functions live in the configured HOD backend.
+const HOD_FUNCTIONS_BASE = HOD_API_BASE;
 const EDC_CHARGE_RAZORPAY_URL = `${HOD_FUNCTIONS_BASE}/edcChargeRazorpay`;
 const EDC_CHARGE_PINELABS_URL = `${HOD_FUNCTIONS_BASE}/edcChargePineLabs`;
 const EDC_CANCEL_URL = `${HOD_FUNCTIONS_BASE}/edcCancelCharge`;

@@ -8,7 +8,9 @@
 // Manager PIN as a backup, so a network blip here just means "use the PIN".
 // ════════════════════════════════════════════════════════════════════════
 
-const OTP_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
+import { HOD_API_BASE } from "./hod-api";
+
+const OTP_CF_BASE = HOD_API_BASE;
 
 export interface OtpContext {
   by?: string;

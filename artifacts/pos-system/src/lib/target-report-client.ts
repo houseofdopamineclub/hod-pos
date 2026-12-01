@@ -1,4 +1,5 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
 export type TargetMetric = {
   key: string; label: string; unit: "money" | "count";
@@ -21,7 +22,7 @@ export async function targetRequest<T = TargetDashboard>(action: string, data: R
   const user = auth.currentUser;
   if (!user) throw new Error("Boss sign-in required");
   const token = await user.getIdToken();
-  const response = await fetch("https://asia-south1-hod-tickets.cloudfunctions.net/ownerTargetAdmin", {
+  const response = await fetch(`${HOD_API_BASE}/ownerTargetAdmin`, {
     method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify({ action, ...data }), cache: "no-store",
     signal: AbortSignal.timeout(120_000),

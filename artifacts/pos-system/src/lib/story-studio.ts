@@ -1,4 +1,5 @@
 import { auth } from "./firebase";
+import { HOD_API_BASE } from "./hod-api";
 
 export type Reviewer = { phone: string; consent: boolean };
 export type StorySettings = {
@@ -31,8 +32,8 @@ export type StudioStatus = {
   schedule?: { date: string; status: string; error?: string } | null;
 };
 
-export const STORY_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/storyStudioAdmin";
-export const REVIEW_URL_PREFIX = "https://asia-south1-hod-tickets.cloudfunctions.net/storyStudioReview#";
+export const STORY_ENDPOINT = `${HOD_API_BASE}/storyStudioAdmin`;
+export const REVIEW_URL_PREFIX = `${HOD_API_BASE}/storyStudioReview#`;
 
 export const DEFAULT_SETTINGS: StorySettings = {
   enabled: false, notifyEnabled: false, prepareAt: "09:00", count: 7, reviewers: [],
