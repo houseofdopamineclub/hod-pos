@@ -8,9 +8,7 @@
 // silently drops it. This is fine for the waitlist (the door girl can still
 // CALL / open WhatsApp manually) but worth knowing — for guaranteed delivery a
 // pre-approved template would be needed.
-import { HOD_API_BASE } from "./hod-api";
-
-const WA_CF_BASE = HOD_API_BASE;
+const WA_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
 
 export async function sendWhatsAppTextMessage(
   phone: string,

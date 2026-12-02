@@ -1,7 +1,7 @@
 import { auth } from "./firebase";
-import { HOD_API_BASE } from "./hod-api";
 
-export const OWNER_DAILY_WHATSAPP_ENDPOINT = `${HOD_API_BASE}/ownerDailyWhatsAppAdmin`;
+export const OWNER_DAILY_WHATSAPP_ENDPOINT =
+  "https://asia-south1-hod-tickets.cloudfunctions.net/ownerDailyWhatsAppAdmin";
 
 const TIMEOUT_MS = 15_000;
 const SETTINGS_SCHEMA_VERSION = 2;

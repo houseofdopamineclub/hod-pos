@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "wouter";
 import { useStaff } from "@/lib/staff-context";
-import { HOD_API_BASE } from "@/lib/hod-api";
 import { StaffLogin } from "@/components/StaffLogin";
 import {
   sha256, lookupBooking, subscribeToBookings, subscribeToGuestlist,
@@ -186,7 +185,7 @@ function showAppAlert(message: string, title?: string) {
 //   https://asia-south1-hod-tickets.cloudfunctions.net
 // During local dev with Firebase emulator:
 //   http://localhost:5001/hod-tickets/asia-south1
-const WHATSAPP_CF_BASE = HOD_API_BASE;
+const WHATSAPP_CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
 
 // 🆕 2026-06-02 (Khushi) — booking-confirmation EMAIL endpoint. This is the
 // SAME ZeptoMail Cloud Function the customer site (hodclub.in) already POSTs
@@ -199,14 +198,13 @@ const WHATSAPP_CF_BASE = HOD_API_BASE;
 // failed — show QR" (nothing to do with ZeptoMail credit). The api-server
 // forwards the SAME payload server-side (no browser CORS) to sendBookingEmail.
 // Fire-and-forget, fail-open — email must NEVER block or break a door check-in.
-const EMAIL_CF_URL = `${HOD_API_BASE}/sendBookingEmail`;
-const EMAIL_SECURE_CF_URL = `${HOD_API_BASE}/sendBookingEmailSecure`;
+const EMAIL_CF_URL = "/api/send-booking-email";
 
 async function sendStaffBookingEmail(bookingRef: string): Promise<Response> {
   const user = auth.currentUser;
   if (!user || user.isAnonymous) throw new Error("staff_auth_required");
   const token = await user.getIdToken();
-  return fetch(EMAIL_SECURE_CF_URL, {
+  return fetch(EMAIL_CF_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -5878,15 +5876,9 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
                 wallet_link:  walletUrl,
                 qr_url:       `https://hodclub.in/?verify=${encodeURIComponent(refId)}`,
               };
-          const emailTok = auth.currentUser && !auth.currentUser.isAnonymous
-            ? await auth.currentUser.getIdToken().catch(() => "")
-            : "";
           fetch(EMAIL_CF_URL, {
             method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...(emailTok ? { Authorization: `Bearer ${emailTok}` } : {}),
-            },
+            headers: { "Content-Type": "application/json" },
             body: JSON.stringify(emailBody),
           })
             .then((r) => {

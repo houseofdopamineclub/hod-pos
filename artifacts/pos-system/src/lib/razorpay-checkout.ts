@@ -31,9 +31,7 @@
 // browser console because the server ignores everything except the
 // signed order_id/payment_id/signature triplet.
 
-import { HOD_API_BASE } from "./hod-api";
-
-const HOD_FUNCTIONS_BASE = HOD_API_BASE;
+const HOD_FUNCTIONS_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
 const CREATE_ORDER_URL = `${HOD_FUNCTIONS_BASE}/createWalletOrder`;
 const VERIFY_RECHARGE_URL = `${HOD_FUNCTIONS_BASE}/verifyRechargePayment`;
 

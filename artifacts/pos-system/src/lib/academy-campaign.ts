@@ -1,8 +1,7 @@
 // HOD DJ Academy campaign admin client — external Firebase function.
 import { auth } from "./firebase";
-import { HOD_API_BASE } from "./hod-api";
 
-const ENDPOINT = `${HOD_API_BASE}/academyCampaignAdmin`;
+const ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/academyCampaignAdmin";
 const TIMEOUT_MS = 30000;
 
 export type FollowUp = "not_contacted" | "contacted" | "advance_paid" | "enrolled";

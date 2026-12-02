@@ -1,7 +1,6 @@
 import { auth } from "./firebase";
-import { HOD_API_BASE } from "./hod-api";
 
-const CF_BASE = HOD_API_BASE;
+const CF_BASE = "https://asia-south1-hod-tickets.cloudfunctions.net";
 const TIMEOUT_MS = 15000;
 
 export type OwnerSalesVenueSummary = {

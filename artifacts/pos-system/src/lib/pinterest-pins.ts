@@ -1,8 +1,7 @@
 import { auth } from "./firebase";
-import { HOD_API_BASE } from "./hod-api";
 import type { Reel } from "./youtube-shorts";
 
-export const PINTEREST_ENDPOINT = `${HOD_API_BASE}/pinterestAdmin`;
+export const PINTEREST_ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/pinterestAdmin";
 
 export type PinterestSettings = { enabled: boolean; boardName: string; folderUrl: string; daysBefore: number };
 export type PinterestStatus = {
