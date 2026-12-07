@@ -6,13 +6,15 @@ import { serverAcknowledgeWhatsAppBotFailure, serverFetchBotInboundFailures, typ
 import WhatsAppInboxPage from "./WhatsAppInboxPage";
 import DmEnquiriesPage from "./DmEnquiriesPage";
 import AcademyCampaign, { type AcademyView } from "./AcademyCampaign";
+import ClubPromos from "./ClubPromos";
 import { DEFAULT_CAMPAIGN_ID } from "@/lib/academy-campaign";
 
 type Group = "club" | "academy";
-type ClubTab = "whatsapp-inbox" | "dm-enquiries" | "bot-failures";
+type ClubTab = "whatsapp-inbox" | "promos" | "dm-enquiries" | "bot-failures";
 type AcademyTab = "inbox" | AcademyView;
 const CLUB_TABS: { id: ClubTab; label: string }[] = [
   { id: "whatsapp-inbox", label: "Inbox" },
+  { id: "promos", label: "Promos" },
   { id: "dm-enquiries", label: "DM Enquiries" },
   { id: "bot-failures", label: "Bot Failures" },
 ];
@@ -316,6 +318,7 @@ export default function MessagingMode() {
 
       <div className="flex-1 min-h-0 min-w-0 flex flex-col p-0 md:p-2 overflow-hidden">
         {group === "club" && tab === "whatsapp-inbox" && <WhatsAppInboxPage key="club" workspace="club" />}
+        {group === "club" && tab === "promos" && <ClubPromos />}
         {group === "club" && tab === "dm-enquiries" && <DmEnquiriesPage />}
         {group === "academy" && aTab === "inbox" && <WhatsAppInboxPage key="academy" workspace="academy" />}
         {group === "academy" && aTab !== "inbox" && <AcademyCampaign

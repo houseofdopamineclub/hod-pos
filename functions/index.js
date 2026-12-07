@@ -741,3 +741,6 @@ exports.retainCoverHistory = require("./financial-history/handler").retainCoverH
 exports.retainTableHistory = require("./financial-history/handler").retainTableHistory;
 exports.archiveToSheets = require("./sheetsSync").archiveToSheets;
 exports.manualArchive = require("./sheetsSync").manualArchive;
+
+// HOD Club WhatsApp promos (Boss -> Messaging -> Promos). Sends only from 96864 44906.
+Object.assign(exports, require('./club-promo'));
