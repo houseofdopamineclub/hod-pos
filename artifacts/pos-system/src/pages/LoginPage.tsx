@@ -421,13 +421,48 @@ export default function LoginPage() {
             <input type="password" name="password" autoComplete="new-password" tabIndex={-1} aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }} />
 
             {useRememberedOwner && rememberedOwner ? (
-              <div className="rounded-lg p-3" style={{ border: "2px solid #000", background: "#fff", color: "#000" }}>
-                <p className="text-xs font-bold">WELCOME BACK</p>
-                <p className="font-bold mt-1">{rememberedOwner}</p>
-                <p className="text-xs mt-1">Enter your PIN to sign in. Your PIN is never saved.</p>
-                <div className="flex flex-wrap gap-3 mt-3">
-                  <button type="button" className="text-xs font-bold underline" onClick={() => changeAccount(false)}>Use another account</button>
-                  <button type="button" className="text-xs font-bold underline" onClick={() => changeAccount(true)}>Forget this device</button>
+              <div className="rounded-xl overflow-hidden" style={{ border: "2px solid #000", background: "#fff", color: "#000", boxShadow: "4px 4px 0 #000" }}>
+                <div style={{ height: 8, background: "#FF90E8", borderBottom: "2px solid #000" }} />
+                <div className="p-4">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="flex items-center justify-center rounded-full text-xl font-bold shrink-0"
+                      style={{ width: 52, height: 52, background: "#FF90E8", border: "2px solid #000" }}
+                      aria-hidden="true"
+                    >
+                      {rememberedOwner.trim().charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <span
+                        className="inline-block text-[10px] font-bold tracking-widest px-2 py-0.5 rounded-full"
+                        style={{ background: "#FF90E8", border: "1.5px solid #000" }}
+                      >
+                        WELCOME BACK
+                      </span>
+                      <p className="text-2xl font-bold tracking-wide mt-1 truncate">{rememberedOwner}</p>
+                    </div>
+                  </div>
+                  <p className="text-[11px] mt-3 flex items-center gap-1" style={{ color: "#6B6B6B" }}>
+                    <span aria-hidden="true">🔒</span> Your PIN is never saved
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 mt-4">
+                    <button
+                      type="button"
+                      className="py-2.5 rounded-lg text-[11px] font-bold tracking-widest transition-all active:scale-95"
+                      style={{ background: "#fff", border: "2px solid #000", color: "#000" }}
+                      onClick={() => changeAccount(false)}
+                    >
+                      SWITCH ACCOUNT
+                    </button>
+                    <button
+                      type="button"
+                      className="py-2.5 rounded-lg text-[11px] font-bold tracking-widest transition-all active:scale-95"
+                      style={{ background: "#fff", border: "2px solid #E5484D", color: "#E5484D" }}
+                      onClick={() => changeAccount(true)}
+                    >
+                      FORGET DEVICE
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : <div>
