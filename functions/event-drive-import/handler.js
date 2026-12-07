@@ -718,10 +718,35 @@ async function listDriveImages(drive, folderId, resourceKey, issues) {
   }
 
   await walk(folderId, resourceKey || '', 0, [], []);
-  if (selected.length > core.MAX_IMAGES) {
-    throw importError('too_many_images', `A month may contain at most ${core.MAX_IMAGES} selected event posters.`);
-  }
+  // No hard failure above MAX_IMAGES here: listAction drops posters that are
+  // already listed and returns at most MAX_IMAGES new ones per fetch (owner,
+  // 7 Dec 2026 — reuse the month link as the creative team adds dates).
   return selected;
+}
+
+// True when this Drive poster already produced a live (or duplicate-marked)
+// website event.  Pure Firestore reads: no Drive download, no Gemini call.
+async function isAlreadyListed(db, fileId) {
+  const sourceKey = core.canonicalSourceKey(fileId);
+  const marker = await sourcePublishedRef(db, sourceKey).get();
+  if (marker && marker.exists) {
+    const row = marker.data() || {};
+    if (row.status === 'published' || row.status === 'duplicate') return true;
+  }
+  const claim = await sourceRef(db, sourceKey).get();
+  if (!claim || !claim.exists) return false;
+  const digest = String((claim.data() || {}).hash || '');
+  if (!/^[a-f0-9]{64}$/.test(digest)) return false;
+  return publishedCacheMarker(db, sourceKey, digest);
+}
+
+// Live website events that already cover this candidate (same date + same
+// DJ/title semantics), including events created manually in the POS.
+async function matchesLiveEvent(db, candidate) {
+  if (!db || !candidate || !core.isIsoDate(String(candidate.date || ''))) return false;
+  const snap = await db.collection(EVENTS).where('date', '==', candidate.date).limit(100).get();
+  const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+  return docs.some(doc => core.sameEventSemantic(doc.data(), candidate));
 }
 
 async function listAction(body, deps) {
@@ -735,7 +760,20 @@ async function listAction(body, deps) {
   }
   const drive = deps.drive || driveClient();
   const issues = [];
-  const files = await listDriveImages(drive, folderId, resourceKey, issues);
+  const allFiles = await listDriveImages(drive, folderId, resourceKey, issues);
+  const pending = [];
+  let alreadyListed = 0;
+  if (deps.db && typeof deps.db.doc === 'function') {
+    for (let i = 0; i < allFiles.length; i += 10) {
+      const chunk = allFiles.slice(i, i + 10);
+      const flags = await Promise.all(chunk.map(file => isAlreadyListed(deps.db, file.id)));
+      chunk.forEach((file, k) => { if (flags[k]) alreadyListed += 1; else pending.push(file); });
+    }
+  } else {
+    pending.push(...allFiles);
+  }
+  const files = pending.slice(0, core.MAX_IMAGES);
+  const remaining = pending.length - files.length;
 
   // A Drive resource key is not part of the public contract, so retain it in
   // private Firebase documents for a subsequent extract({folderId,fileId}).
@@ -796,6 +834,8 @@ async function listAction(body, deps) {
       name: core.cleanText(file.displayName || file.name, 480),
     })),
     folderId,
+    alreadyListed,
+    remaining,
   };
 }
 
@@ -1309,6 +1349,18 @@ async function persistExtraction(db, uid, item, digest, owner, selection = null)
 }
 
 async function extractAction(body, deps) {
+  const result = await extractActionInner(body, deps);
+  if (result && result.item && !result.item.duplicate) {
+    try {
+      if (await matchesLiveEvent(deps.db, result.item)) {
+        result.item = { ...result.item, duplicate: true };
+      }
+    } catch (_) { /* best effort: publish still runs its own duplicate check */ }
+  }
+  return result;
+}
+
+async function extractActionInner(body, deps) {
   if (!deps.quotaReserved) await reserveQuota(deps.db, deps.uid, 'operation');
   const folderId = core.validateDriveId(body && body.folderId, 'folder_id');
   const fileId = core.validateDriveId(body && body.fileId, 'file_id');

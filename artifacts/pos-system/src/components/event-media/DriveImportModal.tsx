@@ -67,6 +67,8 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
   const [folderUrl, setFolderUrl] = useState("");
   const [error, setError] = useState("");
   const [folderIssues, setFolderIssues] = useState<{ folderPath: string; message: string }[]>([]);
+  // Already-listed posters are skipped (owner, 7 Dec 2026): only new events are fetched.
+  const [skipNote, setSkipNote] = useState<{ listed: number; remaining: number } | null>(null);
   const cancelRef = useRef(false);
   const publishInFlight = useRef(false);
 
@@ -97,6 +99,7 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
     if (!folderUrl.trim()) return setError("Please paste a Google Drive folder link.");
     setError("");
     setFolderIssues([]);
+    setSkipNote(null);
     setStep("extracting");
     setFilesTotal(0);
     setFilesDone(0);
@@ -108,8 +111,13 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
     try {
       const listRes = await listDriveFolder(folderUrl);
       setFolderIssues(listRes.issues || []);
+      let listedCount = Number(listRes.alreadyListed) || 0;
+      const remaining = Number(listRes.remaining) || 0;
+      setSkipNote({ listed: listedCount, remaining });
       if (!listRes.files.length) {
-        setError("No event posters were selected. Check the folders listed below, then retry.");
+        setError(listedCount > 0
+          ? `All ${listedCount} event(s) in this folder are already listed. Nothing new to import.`
+          : "No event posters were selected. Check the folders listed below, then retry.");
         setStep("input");
         return;
       }
@@ -121,8 +129,14 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
         const file = listRes.files[i];
         try {
           const exRes = await extractDriveFile(listRes.folderId, file.id);
-          items.push(exRes.item);
-          setExtractedItems([...items]);
+          if (exRes.item.duplicate) {
+            // Already listed on the website: leave it out of the review list.
+            listedCount += 1;
+            setSkipNote({ listed: listedCount, remaining });
+          } else {
+            items.push(exRes.item);
+            setExtractedItems([...items]);
+          }
         } catch (e: any) {
           items.push({
             sourceKey: file.id,
@@ -149,6 +163,9 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
         } else {
           setStep("input");
         }
+      } else if (!items.length && listedCount > 0) {
+        setError(`All ${listedCount} event(s) found are already listed. Nothing new to import.`);
+        setStep("input");
       } else {
         setupReview(items);
       }
@@ -257,6 +274,12 @@ export function DriveImportModal({ onClose, onDone }: { onClose: () => void, onD
                 <li key={index}><strong>{issue.folderPath}</strong>: {issue.message}</li>
               ))}</ul>
               <p>Fix a skipped folder and import its link separately. Nothing in a skipped folder is published.</p>
+            </div>
+          )}
+          {skipNote && (skipNote.listed > 0 || skipNote.remaining > 0) && (
+            <div role="status" style={{ padding: 12, marginBottom: 16, border: "2px solid #000", background: "#E8F7EE", fontWeight: 600 }}>
+              {skipNote.listed > 0 && <div>{skipNote.listed} event(s) already listed — skipped.</div>}
+              {skipNote.remaining > 0 && <div>{skipNote.remaining} more new poster(s) in this folder. Publish these, then click Fetch Events again for the rest.</div>}
             </div>
           )}
           {error && (

@@ -38,7 +38,7 @@ const DRIVE_ERROR_MESSAGES: Record<string, string> = {
   invalid_folder_id: "The Drive folder reference is invalid. Enter the folder link again.",
   invalid_file_id: "The Drive poster reference is invalid. Refresh the Drive import.",
   invalid_source_key: "The imported poster reference is invalid. Extract the poster again.",
-  too_many_images: "More than 30 posters were selected. Split the import into smaller batches.",
+  too_many_images: "This folder has more than 30 new posters. Use a week folder link for now, or ask support to update the Drive importer.",
   too_many_items: "Publish no more than 30 posters at a time.",
   too_many_files: "This folder contains too many files. Select a smaller folder.",
   too_many_folders: "This folder contains too many subfolders. Select a smaller folder.",
@@ -122,6 +122,10 @@ export type DriveListResult = {
   folderId: string;
   files: { id: string, name: string }[];
   issues?: { code: string; folderPath: string; message: string }[];
+  /** Posters skipped because their event is already listed. */
+  alreadyListed?: number;
+  /** New posters left for the next fetch (max 30 per fetch). */
+  remaining?: number;
 };
 export type DriveExtractResult = {
   item: {
