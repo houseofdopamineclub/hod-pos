@@ -823,6 +823,41 @@ export function mintHodRef(cat: HodRefCategory): string {
   const n = Math.floor(100000 + Math.random() * 900000);
   return `HOD${P[cat]}${n}`;
 }
+
+// 🔴 2026-12-07 — OLD-WALLET LINK BUG. 6-digit refs are random, and after
+// months of walk-ins a fresh ref sometimes equals an OLD guest's ref. The old
+// covers/<ref> doc then made activation report "already activated", Door Mode
+// reused it, and the new guest got the old (expired) night's wallet link —
+// while their payment landed on no wallet and the old booking was overwritten.
+// Every newly minted ref is now checked (server read, never cache) against
+// every collection keyed by ref. Fail CLOSED: if we can't check, we don't mint.
+export async function mintUniqueHodRef(cat: HodRefCategory): Promise<string> {
+  const cols = [BOOKINGS_COL, COVERS_COL, GUESTLIST_COL, TABLE_RES_COL];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const ref = mintHodRef(cat);
+    let taken = false;
+    try {
+      const snaps = await withTxnTimeout(
+        // A role that may not read a collection (e.g. Captain → guestlist) can't
+        // collide there anyway: categories have distinct prefixes (GL vs TAB).
+        Promise.all(cols.map((c) => getDocFromServer(doc(db, c, ref)).then(
+          (s) => s.exists(),
+          (err: any) => { if (err?.code === "permission-denied") return false; throw err; },
+        ))),
+      );
+      taken = snaps.some(Boolean);
+    } catch (e: any) {
+      const m = String(e?.message || e);
+      if (m === "NETWORK_SLOW" || /offline|unavailable|network/i.test(m)) {
+        throw new Error("Network slow — could not create a new wallet number. Check internet and tap again.");
+      }
+      throw new Error(`Could not check wallet number (${m}). Tap again.`);
+    }
+    if (!taken) return ref;
+    console.warn("[mintUniqueHodRef] ref already used, re-minting", ref);
+  }
+  throw new Error("Could not find a free wallet number. Tap again.");
+}
 const TABLE_HISTORY_COL = "tableHistory";
 const BOOKINGS_COL = "bookings";
 const GUESTLIST_COL = "guestlist";
@@ -5805,7 +5840,7 @@ export async function createWalkInTable(
   // file the table under a different date than its cover + the captain view.
   const date = getOperationalNightStr();
   const arrTime = arrivalTimeOverride.trim() || now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
-  const ref = mintHodRef("table");
+  const ref = await mintUniqueHodRef("table");
 
   // Check for a TIME-SLOT conflict, not merely any same-day doc.
   // A 3 PM booking on SMK4 must not block an 11 PM walk-in.
@@ -6007,7 +6042,7 @@ export async function createWalkInTicketBooking(input: {
   if (!name?.trim()) throw new Error("Enter customer name");
   if (!phone?.trim()) throw new Error("Enter phone number");
 
-  const ref = mintHodRef(kind === "group" ? "group" : "entryonly");
+  const ref = await mintUniqueHodRef(kind === "group" ? "group" : "entryonly");
   const date = getOperationalNightStr();
   const cleanPhone = phone.replace(/\D/g, "").slice(-10);
 
@@ -6094,7 +6129,7 @@ export async function createWalkInGuestlistEntry(input: {
   if (!name?.trim()) throw new Error("Enter guest name");
   if (!phone?.trim()) throw new Error("Enter phone number");
 
-  const ref = mintHodRef("guestlist");
+  const ref = await mintUniqueHodRef("guestlist");
   const cleanPhone = phone.replace(/\D/g, "").slice(-10);
   const entryType = type ? `guestlist_${type}` : "guestlist_stag";
 
@@ -6288,7 +6323,10 @@ export async function createAggregatorTableBooking(input: {
     for (let attempt = 0; attempt < 8; attempt++) {
       const c = `HOD${agg3}${Math.floor(100000 + Math.random() * 900000)}`;
       const snap = await txn.get(doc(db, TABLE_RES_COL, c));
-      if (!snap.exists()) { candidate = c; break; }
+      // 2026-12-07 — released tables leave their covers/<ref> wallet behind;
+      // reusing that ref would hand the new guest the old night's wallet.
+      const coverSnap = snap.exists() ? null : await txn.get(doc(db, COVERS_COL, c));
+      if (!snap.exists() && !coverSnap?.exists()) { candidate = c; break; }
     }
     if (!candidate) throw new Error("Could not generate a unique booking reference — please try again");
     txn.set(doc(db, TABLE_RES_COL, candidate), {
@@ -6399,7 +6437,7 @@ export async function createWalkInTableReservation(input: {
     if (conflict) throw new Error(`Table ${tableId} is already booked on ${effDate}${conflict.arrivalTime ? " @ " + conflict.arrivalTime : ""}${conflict.customerName ? " (" + conflict.customerName + ")" : ""}`);
   }
 
-  const ref = mintHodRef("table");
+  const ref = await mintUniqueHodRef("table");
   const nowIso = new Date().toISOString();
   const phone10 = (phone || "").replace(/\D/g, "").slice(-10);
 
@@ -6758,7 +6796,7 @@ export async function createCorporateTableBooking(input: {
     if (conflict) throw new Error(`Table ${tId} is already booked on ${date}${conflict.arrivalTime ? " @ " + conflict.arrivalTime : ""}${conflict.customerName ? " (" + conflict.customerName + ")" : ""}`);
   }
 
-  const ref = mintHodRef("group");
+  const ref = await mintUniqueHodRef("group");
   const nowIso = new Date().toISOString();
   const walletSecret = generateWalletSecret();
   const phoneClean = (phone || "").replace(/\D/g, "").slice(-10);

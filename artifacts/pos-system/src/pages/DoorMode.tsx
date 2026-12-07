@@ -7114,8 +7114,15 @@ function UnifiedWalkInModal({
             staffName: agentName,
           });
         } catch (writeErr: any) {
+          // 🔴 2026-12-07 — NEVER swallow "already activated" here. savedRef was
+          // minted moments ago, so an existing wallet means an OLD guest's
+          // wallet with the same number — reusing it sent guests an expired
+          // link and their payment landed on no wallet. Fail loud instead.
           const m = String(writeErr?.message || writeErr);
-          if (!/already activated/i.test(m)) throw writeErr;
+          if (/already activated/i.test(m)) {
+            throw new Error(`WALLET NUMBER ${savedRef} CLASHED WITH AN OLD WALLET — nothing was sent. Tap CREATE again (a new number will be used).`);
+          }
+          throw writeErr;
         }
       } else if (kind !== "guestlist") {
         // 🆕 2026-07-05 (Khushi) — GUESTLIST = ENTRY LOG ONLY: no ₹0 wallet
@@ -7136,6 +7143,10 @@ function UnifiedWalkInModal({
       if (kind !== "guestlist") {
         verify = await getCoverForBooking(savedRef);
         if (!verify) throw new Error("Wallet did not save — check internet and retry");
+        // 🔴 2026-12-07 — belt-and-braces: never send a wallet from another night.
+        if (verify.date && verify.date !== TODAY_STR()) {
+          throw new Error(`WALLET NUMBER ${savedRef} BELONGS TO AN OLD NIGHT (${verify.date}) — nothing was sent. Tap CREATE again.`);
+        }
         okAmount = Math.max(0, Math.round(Number(verify.coverBalance) || walletAmount || 0));
       }
 
