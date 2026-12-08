@@ -67,7 +67,7 @@ export default function ClubPromos() {
 
       <div className="flex gap-2 mb-3 overflow-x-auto">
         {([["send", "New promo"], ["campaigns", "Sent promos"], ["templates", "Templates"], ["settings", "Opt-outs & cost"]] as [View, string][]).map(([id, label]) => (
-          <button key={id} onClick={() => setView(id)} className={`${BTN} whitespace-nowrap ${view === id ? "bg-black text-white" : "bg-white"}`} data-testid={`tab-promo-${id}`}>{label}</button>
+          <button key={id} onClick={() => { setView(id); if (id === "send") void load(); }} className={`${BTN} whitespace-nowrap ${view === id ? "bg-black text-white" : "bg-white"}`} data-testid={`tab-promo-${id}`}>{label}</button>
         ))}
       </div>
 
@@ -96,6 +96,7 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
   const filter: AudienceFilter = useMemo(() => mode === "list" ? { mode, numbers }
     : { mode, groups, period, ...(period === "range" ? { from, to } : {}), ...(eventId ? { eventId } : {}) }, [mode, numbers, groups, period, from, to, eventId]);
   useEffect(() => { setCount(null); }, [filter]);
+  useEffect(() => { if (!approved.some(t => t.id === templateId) && approved[0]) setTemplateId(approved[0].id); }, [approved, templateId]);
   const template = approved.find(t => t.id === templateId);
   const act = async (key: string, fn: () => Promise<void>) => {
     setBusy(key); onError("");
@@ -143,7 +144,7 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
                 <input type="date" className={INPUT} value={to} onChange={e => setTo(e.target.value)} data-testid="input-to" /></div>}
             </div>
             <div><div className="text-[11px] font-black uppercase mb-1">Guests of one event (optional)</div>
-              <select className={INPUT} value={eventId} onChange={e => setEventId(e.target.value)} data-testid="select-event">
+              <select className={INPUT} value={eventId} onChange={e => { setEventId(e.target.value); if (e.target.value) setPeriod("all"); }} data-testid="select-event">
                 <option value="">Any event</option>
                 {ws.index.events.map(e => <option key={e.id} value={e.id}>{e.date} · {e.title} ({e.guests})</option>)}
               </select></div>
@@ -298,7 +299,7 @@ function TemplatesPanel({ ws, reload, onError }: { ws: PromoWorkspace; reload: (
       </div>
       <div className={`${CARD} p-4 space-y-3`}>
         <div className="flex items-center justify-between"><div className="font-black uppercase">Your templates</div>
-          <button className={`${BTN} bg-white py-1`} disabled={!!busy} onClick={() => act("refresh", async () => setList(await refreshTemplates()))} data-testid="button-refresh-templates">
+          <button className={`${BTN} bg-white py-1`} disabled={!!busy} onClick={() => act("refresh", async () => { setList(await refreshTemplates()); await reload(); })} data-testid="button-refresh-templates">
             {busy === "refresh" ? "Checking…" : "Refresh status"}</button></div>
         {!list.length && <div className="text-sm text-gray-600">None yet.</div>}
         {list.map(t => (

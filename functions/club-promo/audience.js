@@ -55,19 +55,28 @@ function createBuilder() {
     add(s) {
       if (!s) return;
       let c = people.get(s.phone);
-      if (!c) people.set(s.phone, c = { p: s.phone, n: "", k: new Set(), ds: new Set(), e: new Set() });
+      if (!c) people.set(s.phone, c = { p: s.phone, n: "", k: new Set(), ds: new Set(), e: new Set(), cd: new Set() });
       if (s.name && s.name.length > c.n.length) c.n = s.name;
       c.k.add(s.kind);
       if (s.date) c.ds.add(s.date);
+      // Door walk-in covers carry only a date (no eventId) — remember the
+      // night so finish() can join them to that night's event(s).
+      if (s.kind === "V" && !s.eventId && s.date) c.cd.add(s.date);
       if (s.eventId) {
         c.e.add(s.eventId);
         const ev = events.get(s.eventId) || { id: s.eventId, title: "", date: "", count: 0 };
         if (s.eventTitle && !ev.title) ev.title = s.eventTitle;
         if (s.date && s.date > ev.date) ev.date = s.date;
-        ev.count++; events.set(s.eventId, ev);
+        events.set(s.eventId, ev);
       }
     },
     finish() {
+      // Walk-in covers join every event held on their night.
+      const byDate = new Map();
+      for (const ev of events.values()) if (ev.date) byDate.set(ev.date, [...(byDate.get(ev.date) || []), ev.id]);
+      for (const c of people.values()) for (const d of c.cd) for (const id of byDate.get(d) || []) c.e.add(id);
+      // Event guest count = UNIQUE people (not sightings).
+      for (const c of people.values()) for (const id of c.e) { const ev = events.get(id); if (ev) ev.count++; }
       const table = [...events.values()].filter(e => e.date).sort((a, b) => b.date.localeCompare(a.date)).slice(0, MAX_EVENT_TABLE);
       const pos = new Map(table.map((e, i) => [e.id, i]));
       const rows = [...people.values()].map(c => {

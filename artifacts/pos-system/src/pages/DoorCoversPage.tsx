@@ -282,6 +282,70 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
     } finally { setDownloading(false); }
   };
 
+  // ── 🆕 2026-12-08 (auditor point 5) — MONTH COVER REPORT ───────────────────
+  // One CSV for a whole month: a row per wallet (date, name, phone, paid, mode,
+  // spent, unused), then per-day totals and the month total. Read-only.
+  // Sep/Oct 2026 wallets were moved to the Google Sheets archive by the old
+  // 14-day cleanup, so those months are flagged INCOMPLETE in the file.
+  const [month, setMonth] = useState(tonight.slice(0, 7));
+  const [monthBusy, setMonthBusy] = useState(false);
+  const downloadMonth = async () => {
+    if (monthBusy || !/^\d{4}-\d{2}$/.test(month)) return;
+    setMonthBusy(true);
+    try {
+      const [y, m] = month.split("-").map(Number);
+      const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const from = `${month}-01`, to = `${month}-${String(last).padStart(2, "0")}`;
+      const rows = (await fetchCoversForRange(from, to))
+        .filter((c) => !c.isGuestList && !isVoided(c) && coverAmt(c) > 0)
+        .sort((a, b) => String(a.date || "").localeCompare(String(b.date || ""))
+          || String((a as any).activatedAt || "").localeCompare(String((b as any).activatedAt || "")));
+      const esc = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+      const row = (cells: unknown[]) => cells.map(esc).join(",");
+      const r0 = (n: number) => Math.round(n);
+      const paidOf = (c: HodCover) => coverAmt(c);
+      const spentOf = (c: HodCover) => Math.max(0, Number(c.coverUsed || 0));
+      const unusedOf = (c: HodCover) => Math.max(0, Number(c.coverBalance ?? (paidOf(c) - spentOf(c))));
+      const archived = month <= "2026-10"; // legacy Sheets archive era
+      const L: string[] = [];
+      L.push("HOUSE OF DOPAMINE — MONTHLY COVER (WALLET) REPORT");
+      L.push(row(["Month", month, "Nights", `${from} to ${to}`]));
+      L.push(row(["Generated", new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })]));
+      if (archived) L.push(row(["⚠ INCOMPLETE", "Wallets from this month were moved to the Google Sheets archive by the old 14-day cleanup — this file shows only what is still in the live database."]));
+      L.push("Note: Paid = total loaded on the wallet (door cover + bar top-ups). Spent = used on food & drinks. Unused = balance left at expiry (2 AM). Guestlist and voided wallets excluded.");
+      L.push("");
+      L.push(row(["Date", "Event", "Time", "Name", "Phone", "Paid (Rs)", "Mode", "Spent (Rs)", "Unused (Rs)", "Activated By", "Ref"]));
+      const byDay = new Map<string, { n: number; paid: number; spent: number; unused: number }>();
+      for (const c of rows) {
+        const paid = paidOf(c), spent = spentOf(c), unused = unusedOf(c);
+        const d = String(c.date || "");
+        const agg = byDay.get(d) || { n: 0, paid: 0, spent: 0, unused: 0 };
+        agg.n++; agg.paid += paid; agg.spent += spent; agg.unused += unused; byDay.set(d, agg);
+        L.push(row([fmtDate(d), c.eventTitle || "", fmtTime((c as any).activatedAt), c.name || "", c.phone || "",
+          r0(paid), prettyMode(c), r0(spent), r0(unused), (c as any).activatedBy || "", c.ref || ""]));
+      }
+      if (!rows.length) L.push("(no paid wallets this month)");
+      L.push("");
+      L.push("DAILY TOTALS");
+      L.push(row(["Date", "Wallets", "Paid (Rs)", "Spent (Rs)", "Unused (Rs)"]));
+      const tot = { n: 0, paid: 0, spent: 0, unused: 0 };
+      for (const [d, a] of [...byDay.entries()].sort(([x], [z]) => x.localeCompare(z))) {
+        tot.n += a.n; tot.paid += a.paid; tot.spent += a.spent; tot.unused += a.unused;
+        L.push(row([fmtDate(d), a.n, r0(a.paid), r0(a.spent), r0(a.unused)]));
+      }
+      L.push("");
+      L.push(row(["MONTH TOTAL", tot.n, r0(tot.paid), r0(tot.spent), r0(tot.unused)]));
+      const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `HOD_Covers_Month_${month}${archived ? "_INCOMPLETE" : ""}.csv`;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (e: any) {
+      await centeredAlert("DOWNLOAD FAILED", "Month report failed: " + (e?.message || String(e)), "error", true);
+    } finally { setMonthBusy(false); }
+  };
+
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div style={{ color: "#000", fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" }}>
@@ -321,6 +385,18 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
           style={{ border: "2px solid #000", padding: "5px 12px", background: "#000", color: "#fff", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12 }}>
           <Download size={12} /> {downloading ? "Downloading…" : "Download CSV"}
         </button>
+      </div>
+
+      {/* 🆕 2026-12-08 — whole-month cover report */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 14, border: "2px solid #000", padding: "8px 10px", background: "#FFF9E6" }}>
+        <span style={{ fontSize: 12, fontWeight: 900 }}>MONTH REPORT</span>
+        <input type="month" value={month} onChange={(e) => setMonth(e.target.value)}
+          style={{ border: "2px solid #000", padding: "3px 6px", fontSize: 12, borderRadius: 4 }} />
+        <button onClick={() => { void downloadMonth(); }} disabled={monthBusy} data-testid="button-download-cover-month"
+          style={{ border: "2px solid #000", padding: "5px 12px", background: "#000", color: "#fff", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontWeight: 700, fontSize: 12 }}>
+          <Download size={12} /> {monthBusy ? "Building…" : "Download month (one file)"}
+        </button>
+        {month <= "2026-10" && <span style={{ fontSize: 11, fontWeight: 800, color: "#B3261E" }}>⚠ Sep/Oct 2026 and earlier are incomplete (archived to Sheets)</span>}
       </div>
 
       {/* Search */}

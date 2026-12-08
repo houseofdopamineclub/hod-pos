@@ -202,3 +202,23 @@ test("daily safe limit starts at 250 and doubles only after a busy, healthy day"
   assert.equal((await svc.preview({ filter: { mode: "list", numbers: "9000000001" } })).dailyCap, 500);
   setClock(Date.UTC(2026, 11, 7, 8));
 });
+
+test("event guests: door walk-in covers join that night's event and counts are unique people", () => {
+  const b = A.createBuilder();
+  const add = (src, d) => b.add(A.classify(src, d));
+  // Same person booked twice for the same event → counted once.
+  add("bookings", { phoneNorm: "9000000001", name: "Priya", entryType: "female", date: "2026-12-05", eventId: "ev_aaa", eventTitle: "ZIA" });
+  add("bookings", { phoneNorm: "9000000001", name: "Priya", entryType: "female", date: "2026-12-05", eventId: "ev_aaa" });
+  // Walk-in cover on the event night (no eventId) → joins ev_aaa.
+  add("covers", { phone: "9000000007", name: "Walk In", date: "2026-12-05" });
+  // Same walk-in also booked → still one person.
+  add("covers", { phone: "9000000001", name: "Priya", date: "2026-12-05" });
+  // Cover on a night with no event → joins nothing.
+  add("covers", { phone: "9000000008", name: "Other Night", date: "2026-12-06" });
+  const out = b.finish();
+  const ev = out.events.find(e => e.id === "ev_aaa");
+  assert.equal(ev.guests, 2);
+  const rows = out.chunks.flat();
+  const sel = A.select({ mode: "customers", groups: [], from: "", to: "", eventId: "ev_aaa" }, rows, out.events);
+  assert.deepEqual(sel.people.map(p => p.phone).sort(), ["919000000001", "919000000007"].sort());
+});

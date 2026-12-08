@@ -53,7 +53,10 @@ export type NcKind = "comp" | "billdue" | "owner" | "ladies";
 // (manager wrote it off). Optional for back-compat with v3.114 rows.
 // 🆕 2026-06-30 — "salary" (NC bill due cleared from staff salary) + a marker
 // "complimentary" (NC comp give-away) added.
-export type NcPaymentMethod = "cash" | "upi" | "card" | "waived" | "salary" | "complimentary";
+// 🆕 2026-12-08 (owner) — "promoter": a promoter pays the guest's bill due on
+// their behalf (promoter name recorded on the payment). Reports treat it like
+// salary (an "other" tender, never cash/card/upi).
+export type NcPaymentMethod = "cash" | "upi" | "card" | "waived" | "salary" | "complimentary" | "promoter";
 
 /** 🆕 2026-06-30 — one round punched onto a PERSISTENT NC BILL DUE tab. Each
  *  round is stamped with the operational night it was ordered so the Sales
@@ -86,6 +89,20 @@ export interface NcPayment {
   at: string;               // ISO timestamp
   by: string;               // staff who took the payment
   night: string;            // operationalNight the payment was collected
+  /** 🆕 2026-12-08 — PROMOTER PAY only: which promoter paid. */
+  promoterName?: string | null;
+}
+
+/** 🆕 2026-12-08 (owner) — one WhatsApp bill-due notice attempt, logged on the
+ *  tab so the Due Payments report can show ✅ sent / ❌ failed with time. */
+export interface BillDueWaLog {
+  at: string;               // ISO timestamp of the attempt
+  ok: boolean;
+  via?: "template" | "text" | null;
+  error?: string | null;
+  phone: string;            // last 10 digits sent to
+  amount: number;           // amount due quoted in the message
+  billNo?: string | null;
 }
 
 export interface BillDueItem {
@@ -184,6 +201,13 @@ export interface BillDueDoc {
   /** Newest round's night — used to sort the open-tabs picker. */
   lastRoundNight?: string | null;
   updatedAt?: { seconds: number; nanoseconds: number } | null;
+  /** 🆕 2026-12-08 — guest the bill due belongs to (captain path: the tab is
+   *  logged under the captain, this keeps the real guest's name). */
+  guestName?: string | null;
+  /** 🆕 2026-12-08 — table the bill due came from (captain paths). */
+  tableId?: string | null;
+  /** 🆕 2026-12-08 — WhatsApp notice attempts (newest last). */
+  waNotices?: BillDueWaLog[] | null;
 }
 
 const COL = "billDue";
@@ -428,7 +452,7 @@ const _uniqPush = (arr: string[] | null | undefined, v: string): string[] => {
  *  any mismatch it FAILS OPEN to creating a brand-new tab so a round is never
  *  lost or merged into the wrong/closed tab. Returns the tab id + new balance. */
 export async function upsertOpenBillDueRound(
-  person: { name: string; phone: string; role: NcRole; approvedBy: string; staff: string; employeeId?: string },
+  person: { name: string; phone: string; role: NcRole; approvedBy: string; staff: string; employeeId?: string; guestName?: string; tableId?: string },
   roundItems: BillDueItem[],
   note?: string,
   existingOpenId?: string,
@@ -525,6 +549,8 @@ export async function upsertOpenBillDueRound(
     clearedAt: null, clearedBy: null,
     // 🆕 2026-08-07 — table bill serial recorded at creation (captain path)
     sourceInvoiceNumbers: sourceInvoiceNumber ? [sourceInvoiceNumber] : [],
+    ...(person.guestName ? { guestName: person.guestName } : {}),
+    ...(person.tableId ? { tableId: person.tableId } : {}),
   });
   return { id: ref.id, balanceDue: totalBill, totalBill, created: true };
 }
@@ -640,7 +666,7 @@ export async function addBillDuePayment(
   // payment would fully clear the tab (legacy pre-flip bar tabs must clear
   // via Bar Mode so their settle invoice prints). Checking inside the txn
   // closes the race where a concurrent payment turns a partial into a clear.
-  opts?: { blockFullClear?: boolean },
+  opts?: { blockFullClear?: boolean; promoterName?: string },
 ): Promise<{ ok: boolean; balanceDue?: number; applied?: number; blocked?: "WOULD_CLEAR" }> {
   const night = getOperationalNightStr();
   try {
@@ -658,7 +684,10 @@ export async function addBillDuePayment(
       if (applied <= 0) return { ok: false, balanceDue: balance, applied: 0 };
       const payments = [
         ...(data.payments || []),
-        { amount: applied, method, at: new Date().toISOString(), by: by || "", night },
+        {
+          amount: applied, method, at: new Date().toISOString(), by: by || "", night,
+          ...(method === "promoter" && opts?.promoterName ? { promoterName: opts.promoterName.trim().slice(0, 80) } : {}),
+        },
       ];
       const amountPaid = _round2(paidSoFar + applied);
       const balanceDue = _round2(totalBill - amountPaid);
@@ -1047,4 +1076,111 @@ export async function sendBillDueWhatsApp(
     console.warn("[billDue.whatsapp] send failed", e);
     return false;
   }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 🆕 2026-12-08 (owner) — BILL DUE NOTICE to the guest on EVERY bill-due punch
+// (Captain full / partial remainder, Bar). Sent from the OPERATIONAL number via
+// the approved UTILITY template `bill_due_notice` (delivered even outside
+// Meta's 24 h window); falls back to free text. Every attempt is logged on the
+// tab (waNotices[]) so the Due Payments report can show ✅ / ❌ with the time.
+// Fire-and-forget: a messaging failure NEVER blocks the punch.
+export const BILL_DUE_TEMPLATE = "bill_due_notice";
+
+export interface BillDueNoticeInput {
+  tabId?: string | null;
+  phone: string;
+  guestName: string;
+  /** e.g. "08 Dec 2026, 11:42 PM" (IST) — defaults to now */
+  when?: string;
+  place: string;            // "Table G12" / "Bar"
+  billNo?: string | null;
+  items: Array<{ n: string; qty: number; p: number }>;
+  subtotal: number;
+  serviceCharge: number;
+  gst: number;
+  total: number;
+  amountDue: number;
+  staff: string;            // captain / bartender who punched it
+}
+
+/** Template params cannot carry newlines / tabs / 4+ spaces (Meta rule). */
+function _waParam(v: unknown, max = 300): string {
+  const s = String(v ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
+  return (s || "-").slice(0, max);
+}
+const _inr = (n: number) => `₹${Math.round(Number(n) || 0).toLocaleString("en-IN")}`;
+
+export function billDueNoticeWhen(d = new Date()): string {
+  return d.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true,
+  });
+}
+
+/** Builds the 12 template params + the plain-text fallback (pure, testable). */
+export function buildBillDueNotice(input: BillDueNoticeInput): { params: string[]; text: string } {
+  const lines = (input.items || []).filter((it) => it && (Number(it.qty) || 0) > 0)
+    .map((it) => `${it.qty} x ${it.n} ${_inr((Number(it.p) || 0) * (Number(it.qty) || 0))}`);
+  let itemsStr = "";
+  for (let i = 0; i < lines.length; i++) {
+    const next = itemsStr ? `${itemsStr} | ${lines[i]}` : lines[i];
+    if (next.length > 420) { itemsStr += ` | +${lines.length - i} more`; break; }
+    itemsStr = next;
+  }
+  const when = input.when || billDueNoticeWhen();
+  const params = [
+    _waParam(input.guestName || "Guest", 60),
+    _waParam(when, 40),
+    _waParam(input.place, 40),
+    _waParam(input.billNo || "-", 40),
+    _waParam(itemsStr || "-", 480),
+    _waParam(_inr(input.subtotal), 20),
+    _waParam(_inr(input.serviceCharge), 20),
+    _waParam(_inr(input.gst), 20),
+    _waParam(_inr(input.total), 20),
+    _waParam(_inr(input.amountDue), 20),
+    _waParam(input.staff || "HOD staff", 60),
+  ];
+  const text =
+    `HOUSE OF DOPAMINE — BILL DUE\n\n` +
+    `Hi ${params[0]},\n` +
+    `A bill was marked BILL DUE (to be paid later).\n\n` +
+    `Date/time: ${params[1]}\nTable: ${params[2]}\nBill no: ${params[3]}\n\n` +
+    `Items:\n${lines.map((l) => `• ${l}`).join("\n") || "-"}\n\n` +
+    `Subtotal: ${params[5]}\nService charge: ${params[6]}\nGST: ${params[7]}\nTotal: ${params[8]}\n` +
+    `AMOUNT DUE: ${params[9]}\n\nPunched by: ${params[10]}\n\n` +
+    `If anything is wrong, please call 9686444906.`;
+  return { params, text };
+}
+
+/** Sends the notice and logs the attempt on the tab. Never throws. */
+export async function sendBillDueNotice(input: BillDueNoticeInput): Promise<boolean> {
+  const digits = String(input.phone || "").replace(/\D/g, "");
+  const phone10 = digits.slice(-10);
+  let res: { ok: boolean; via?: "template" | "text"; error?: string } = { ok: false, error: "Invalid phone" };
+  try {
+    if (phone10.length === 10) {
+      const { sendWhatsAppViaMetaShared } = await import("./wa-send");
+      const { params, text } = buildBillDueNotice(input);
+      res = await sendWhatsAppViaMetaShared({
+        phone: phone10, template: { name: BILL_DUE_TEMPLATE, params, language: "en" }, fallbackText: text,
+      });
+    }
+  } catch (e) {
+    res = { ok: false, error: (e as Error)?.message || "send failed" };
+  }
+  if (input.tabId) {
+    const entry: BillDueWaLog = {
+      at: new Date().toISOString(), ok: !!res.ok, via: res.via || null,
+      error: res.ok ? null : String(res.error || "failed").slice(0, 160),
+      phone: phone10, amount: Math.round(Number(input.amountDue) || 0), billNo: input.billNo || null,
+    };
+    try {
+      await updateDoc(doc(db, COL, input.tabId), { waNotices: arrayUnion(entry) });
+    } catch (e) {
+      console.warn("[billDue.notice] log failed", e);
+    }
+  }
+  return !!res.ok;
 }

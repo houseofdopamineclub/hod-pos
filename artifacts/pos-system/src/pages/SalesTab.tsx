@@ -40,6 +40,10 @@ import { BarReportsModal } from "./BarMode";
 // noon→noon club nights, reprint-dedup, NC exclusion, HODENT Prepaid cap.
 import { fetchGstRange, fetchGstRangeCached, nightSettledAtMs, GST_NIGHT_SCHEMA, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
 import { resolveItemwiseBillFloor } from "@/lib/itemwise-floor";
+import {
+  buildNcItemRows, ncItemwiseCsv, fetchCompTablesForRange, dueRowsForRange, duePaymentsCsv,
+  monthBounds, downloadTextFile,
+} from "@/lib/nc-reports";
 
 // ── Gumroad theme tokens (match LiveReports / AdminPage) ──
 const C = { ink: "#000", grey: "#6B6B6B", bg: "#F4F4F0", card: "#fff", accent: "#23A094", pink: "#FF90E8" };
@@ -1018,7 +1022,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       </div>}
 
       {subTab === "nc" && (
-        <NcDashboard canSettleDues={canSettleDues} start={loadedBounds?.s || start} end={loadedBounds?.e || end} t={t} loaded={!!result && !!loadedBounds} loading={loading} onLoad={load} loadedRange={loadedRange} dateControls={dateControls} />
+        <NcDashboard menuInfo={menuInfo} canSettleDues={canSettleDues} start={loadedBounds?.s || start} end={loadedBounds?.e || end} t={t} loaded={!!result && !!loadedBounds} loading={loading} onLoad={load} loadedRange={loadedRange} dateControls={dateControls} />
       )}
 
       {subTab === "door" && (
@@ -1377,8 +1381,10 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
 //  comp list reuses the SAME date range the owner already picked above.
 // ─────────────────────────────────────────────────────────────────────────
 function NcDashboard({
-  start, end, t, loaded, loading, onLoad, loadedRange, dateControls, canSettleDues = false,
+  start, end, t, loaded, loading, onLoad, loadedRange, dateControls, canSettleDues = false, menuInfo,
 }: {
+  /** 🆕 2026-12-08 — menu lookup for the NC item-wise department column. */
+  menuInfo?: Map<string, { group: string; isAlcohol: boolean }>;
   start: string; end: string; t?: VenueSales; loaded: boolean;
   loading: boolean; onLoad: () => void; loadedRange: string;
   dateControls?: React.ReactNode;
@@ -1420,6 +1426,42 @@ function NcDashboard({
   }, [start, end, loaded]);
 
   const openBillDue = useMemo(() => open.filter((d) => d.kind === "billdue"), [open]);
+
+  // ── 🆕 2026-12-08 (auditor) — NC ITEM-WISE (any dates) + DUE PAYMENTS (month).
+  // Read-only one-shot fetches on tap; never touch Sales/GST numbers.
+  const [niStart, setNiStart] = useState(start);
+  const [niEnd, setNiEnd] = useState(end);
+  const [niBusy, setNiBusy] = useState(false);
+  const [dueMonth, setDueMonth] = useState(tonight.slice(0, 7));
+  const [dueBusy, setDueBusy] = useState(false);
+  const [audMsg, setAudMsg] = useState("");
+  const downloadNcItemwise = async () => {
+    if (niBusy) return;
+    let s = niStart, e = niEnd;
+    if (!s || !e) { setAudMsg("Pick both dates."); return; }
+    if (s > e) { const x = s; s = e; e = x; }
+    setNiBusy(true); setAudMsg("");
+    try {
+      const [docs, comps] = await Promise.all([fetchNcForRange(s, e), fetchCompTablesForRange(s, e)]);
+      const rows = buildNcItemRows(docs, comps, s, e, (k) => menuInfo?.get(k));
+      downloadTextFile(`HOD_NC_Itemwise_${s}_to_${e}.csv`, ncItemwiseCsv(rows, s, e));
+      setAudMsg(`✅ NC item-wise downloaded — ${rows.length} item line(s), ${s} → ${e}.`);
+    } catch (err) {
+      setAudMsg(`⚠ ${(err as Error)?.message || "Could not build the NC item-wise report."}`);
+    } finally { setNiBusy(false); }
+  };
+  const downloadDuePayments = async () => {
+    if (dueBusy || !/^\d{4}-\d{2}$/.test(dueMonth)) return;
+    setDueBusy(true); setAudMsg("");
+    try {
+      const { start: s, end: e } = monthBounds(dueMonth);
+      const rows = dueRowsForRange(await fetchNcForRange(s, e), s, e);
+      downloadTextFile(`HOD_Due_Payments_${dueMonth}.csv`, duePaymentsCsv(rows, `${s} to ${e}`));
+      setAudMsg(`✅ Due payments downloaded — ${rows.length} bill due(s) for ${dueMonth}.`);
+    } catch (err) {
+      setAudMsg(`⚠ ${(err as Error)?.message || "Could not build the due payments report."}`);
+    } finally { setDueBusy(false); }
+  };
   const openOwners = useMemo(() => open.filter((d) => d.kind === "owner" && !d.waived), [open]);
   const compRows = useMemo(
     () => rangeDocs
@@ -1451,6 +1493,8 @@ function NcDashboard({
   const [bdPayTarget, setBdPayTarget] = useState<BillDueDoc | null>(null);
   const [bdPayAmt, setBdPayAmt] = useState<string>("");
   const [bdPayMethod, setBdPayMethod] = useState<NcPaymentMethod | null>(null);
+  // 🆕 2026-12-08 (owner) — PROMOTER PAY: which promoter paid the guest's due.
+  const [bdPromoter, setBdPromoter] = useState("");
   const [bdPayPin, setBdPayPin] = useState("");
   const [bdPayBusy, setBdPayBusy] = useState(false);
   const [bdPayErr, setBdPayErr] = useState("");
@@ -1620,7 +1664,7 @@ function NcDashboard({
     setBdPayTarget(r);
     setBdPayAmt(String(Math.round(r.balanceDue ?? r.amountDue ?? 0)));
     setBdThisOnly(true);
-    setBdPayMethod(null); setBdPayPin(""); setBdPayErr(""); setBdPayDone(""); setBdPayReceipt([]);
+    setBdPayMethod(null); setBdPromoter(""); setBdPayPin(""); setBdPayErr(""); setBdPayDone(""); setBdPayReceipt([]);
   };
   // Rounds without punchInvoiced (or ancient no-rounds docs) still need their
   // legacy settle-invoice printed on FULL clear — that printer lives in Bar
@@ -1652,7 +1696,8 @@ function NcDashboard({
     const amt = Math.floor(Number(bdPayAmt));
     if (!Number.isFinite(amt) || amt <= 0) { setBdPayErr("Type how much is being settled."); return; }
     if (amt > capAmt) { setBdPayErr(`Can't take more than the outstanding ₹${capAmt.toLocaleString("en-IN")}.`); return; }
-    if (!bdPayMethod) { setBdPayErr("Pick how it was paid — CASH / UPI / CARD / SALARY."); return; }
+    if (!bdPayMethod) { setBdPayErr("Pick how it was paid — CASH / UPI / CARD / SALARY / PROMOTER PAY."); return; }
+    if (bdPayMethod === "promoter" && bdPromoter.trim().length < 2) { setBdPayErr("Type the promoter's name for PROMOTER PAY."); return; }
     if (!bdPayPin.trim()) { setBdPayErr("Manager PIN required."); return; }
     // Allocation plan: THIS bill only, or oldest-first across the person's tabs.
     let rem = amt;
@@ -1688,8 +1733,10 @@ function NcDashboard({
       };
       for (const { tab, take } of plan) {
         if (!tab.id) continue;
-        const res = await addBillDuePayment(tab.id, take, bdPayMethod, "BOSS (Sales)",
-          needsBarModeFullClear(tab) ? { blockFullClear: true } : undefined);
+        const res = await addBillDuePayment(tab.id, take, bdPayMethod, "BOSS (Sales)", {
+          ...(needsBarModeFullClear(tab) ? { blockFullClear: true } : {}),
+          ...(bdPayMethod === "promoter" ? { promoterName: bdPromoter.trim() } : {}),
+        });
         if (res.blocked === "WOULD_CLEAR") { blockedLegacy++; liveBal.set(tab.id, Math.round(res.balanceDue ?? balOf(tab))); continue; }
         if (!res.ok) { failed = true; break; }
         const applied = Math.round(res.applied ?? take);
@@ -2088,6 +2135,40 @@ function NcDashboard({
         </button>
       </div>
 
+      {/* 🆕 2026-12-08 (auditor) — NC ITEM-WISE + DUE PAYMENTS downloads */}
+      <Section title="📑 Auditor Downloads — NC Item-wise · Due Payments">
+        <div style={{ display: "grid", gap: 12 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <span style={{ fontSize: 12, fontWeight: 900, color: C.ink, minWidth: 120 }}>NC ITEM-WISE</span>
+            <input type="date" value={niStart} onChange={(e) => setNiStart(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 9, border: `2px solid ${C.ink}`, background: "#fff", fontSize: 12.5, fontWeight: 800, color: "#000" }} />
+            <span style={{ fontWeight: 900, color: C.ink }}>→</span>
+            <input type="date" value={niEnd} onChange={(e) => setNiEnd(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 9, border: `2px solid ${C.ink}`, background: "#fff", fontSize: 12.5, fontWeight: 800, color: "#000" }} />
+            <button onClick={() => { void downloadNcItemwise(); }} disabled={niBusy} data-testid="button-download-nc-itemwise"
+              style={{ padding: "9px 16px", borderRadius: 9, background: niBusy ? "#9a9a9a" : "#000", border: `2px solid ${C.ink}`, color: "#fff", fontSize: 12, fontWeight: 900, letterSpacing: 0.4, cursor: niBusy ? "default" : "pointer" }}>
+              {niBusy ? "BUILDING…" : "⬇️ DOWNLOAD NC ITEM-WISE"}
+            </button>
+          </div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: -6 }}>
+            Every item given as NC Comp, Owner, Ladies or BILL DUE (plus captain-comped tables) — Ticket No · Date · Item · Size · Department · NC By · Reason · Comment · Qty · Price · Total.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <span style={{ fontSize: 12, fontWeight: 900, color: C.ink, minWidth: 120 }}>DUE PAYMENTS</span>
+            <input type="month" value={dueMonth} onChange={(e) => setDueMonth(e.target.value)}
+              style={{ padding: "8px 10px", borderRadius: 9, border: `2px solid ${C.ink}`, background: "#fff", fontSize: 12.5, fontWeight: 800, color: "#000" }} />
+            <button onClick={() => { void downloadDuePayments(); }} disabled={dueBusy} data-testid="button-download-due-payments"
+              style={{ padding: "9px 16px", borderRadius: 9, background: dueBusy ? "#9a9a9a" : "#23A094", border: `2px solid ${C.ink}`, color: "#fff", fontSize: 12, fontWeight: 900, letterSpacing: 0.4, cursor: dueBusy ? "default" : "pointer" }}>
+              {dueBusy ? "BUILDING…" : "⬇️ DOWNLOAD DUE PAYMENTS (MONTH)"}
+            </button>
+          </div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: -6 }}>
+            One row per BILL DUE: name, phone, date, time, table/bar, bill no, amount, punched by, approved by, PAID / PART-PAID / PENDING, settle date, mode (incl. PROMOTER PAY), collected by, WhatsApp ✅/❌.
+          </div>
+          {audMsg && <div style={{ fontSize: 12, fontWeight: 800, color: audMsg.startsWith("⚠") ? "#B3261E" : "#1D7A46" }}>{audMsg}</div>}
+        </div>
+      </Section>
+
       {/* 🆕 2026-08-04 (owner: "where are the OWNERS bills?") — ALL NC BILLS in
           ONE place: every billDue row of EVERY kind (comp / bill due / owners /
           ladies), including WAIVED owner tabs (which vanish from the live
@@ -2403,7 +2484,7 @@ function NcDashboard({
                       <div style={{ display: "grid", gap: 2, marginTop: 4 }}>
                         {(d.payments || []).map((p, i) => (
                           <div key={i} style={{ fontSize: 11, fontWeight: 700, color: "#374151" }}>
-                            💰 ₹{Math.round(p.amount).toLocaleString("en-IN")} {String(p.method || "").toUpperCase()}
+                            💰 ₹{Math.round(p.amount).toLocaleString("en-IN")} {p.method === "promoter" ? `PROMOTER PAY${p.promoterName ? ` (${p.promoterName})` : ""}` : String(p.method || "").toUpperCase()}
                             {p.by ? <> · by <b>{p.by}</b></> : null}
                             {p.at ? <> · {new Date(p.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</> : null}
                           </div>
@@ -2609,7 +2690,7 @@ function NcDashboard({
                   style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 17, fontWeight: 900, outline: "none", boxSizing: "border-box", marginBottom: 12, color: "#000" }} />
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>HOW WAS IT PAID?</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
-                  {([["cash", "💵 CASH"], ["upi", "📱 UPI"], ["card", "💳 CARD"], ["salary", "🧑‍🍳 SALARY"]] as [NcPaymentMethod, string][]).map(([m, label]) => (
+                  {([["cash", "💵 CASH"], ["upi", "📱 UPI"], ["card", "💳 CARD"], ["salary", "🧑‍🍳 SALARY"], ["promoter", "🤝 PROMOTER PAY"]] as [NcPaymentMethod, string][]).map(([m, label]) => (
                     <button key={m} onClick={() => { setBdPayMethod(m); setBdPayErr(""); }}
                       style={{ padding: "11px 0", borderRadius: 10, border: "2px solid #000", cursor: "pointer", fontSize: 13, fontWeight: 900,
                         background: bdPayMethod === m ? "#000" : "#fff", color: bdPayMethod === m ? "#FF90E8" : "#000" }}>
@@ -2621,6 +2702,15 @@ function NcDashboard({
                   <div style={{ fontSize: 11.5, fontWeight: 700, color: C.grey, marginBottom: 10 }}>
                     SALARY = recovered from the staff member's salary — records the payment now, tagged SALARY in reports.
                   </div>
+                )}
+                {bdPayMethod === "promoter" && (
+                  <>
+                    <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>PROMOTER NAME (who is paying)</div>
+                    <input value={bdPromoter} maxLength={80}
+                      onChange={(e) => { setBdPromoter(e.target.value); setBdPayErr(""); }}
+                      placeholder="Promoter's name"
+                      style={{ width: "100%", padding: "10px 14px", borderRadius: 10, background: "#fff", border: "2px solid #000", fontSize: 15, fontWeight: 800, outline: "none", boxSizing: "border-box", marginBottom: 10, color: "#000" }} />
+                  </>
                 )}
                 <div style={{ fontSize: 11.5, fontWeight: 800, color: C.grey, marginBottom: 4 }}>MANAGER PIN</div>
                 <input type="password" inputMode="numeric" value={bdPayPin}

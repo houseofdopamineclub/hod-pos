@@ -3,7 +3,7 @@ import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import {
   upsertOpenBillDueRound, upsertOpenOwnerRound, addBillDuePayment, subscribeOpenNc,
-  createBillDue, ensurePartialBillDueRow, checkCompCap, getNextToken, NC_COMP_CAP,
+  createBillDue, ensurePartialBillDueRow, sendBillDueNotice, checkCompCap, getNextToken, NC_COMP_CAP,
   type BillDueDoc, type NcPaymentMethod, type BillDueItem,
 } from "@/lib/bill-due";
 import { StaffLogin } from "@/components/StaffLogin";
@@ -1756,6 +1756,8 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
   // (with the manager approval) and reused across retries so we never re-prompt.
   const billDueNoteRef = useRef<string>("");
   const billDueApproverRef = useRef<string>("");
+  // 🆕 2026-12-08 (owner) — guest WhatsApp number, COMPULSORY for any BILL DUE.
+  const billDuePhoneRef = useRef<string>("");
   // 🆕 2026-07-07 (Khushi) — OWNERS settle (replaces COMPLIMENTARY). Same two-step
   // MONEY-SAFETY as BILL DUE: create the NC owner tab once, remember the id so a
   // retry after a markTablePaid failure never mints a duplicate owner tab.
@@ -2391,6 +2393,21 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
     // NOTHING is written. The table is settled as movedToBillDue (₹0 collected
     // now) so it's EXCLUDED from Net/Gross (the NC tab accrues the sale instead).
     if (payMethod === "billdue") {
+      // 🆕 2026-12-08 (owner) — guest phone is COMPULSORY: the itemised bill is
+      // sent to them on WhatsApp and the Due Payments report tracks it.
+      if (billDuePhoneRef.current.length < 10) {
+        const resPhone = String((reservation as { customerPhone?: string }).customerPhone || "").replace(/\D/g, "");
+        const phIn = await centeredTextPrompt(
+          "GUEST PHONE",
+          "BILL DUE — guest's WhatsApp number (10 digits, COMPULSORY). The bill is sent to this number:",
+          { brutalist: true, defaultValue: resPhone.slice(-10) },
+        );
+        const ph = String(phIn || "").replace(/\D/g, "").slice(-10);
+        if (ph.length < 10) { setError("Guest phone number (10 digits) is compulsory for BILL DUE."); return; }
+        billDuePhoneRef.current = ph;
+      }
+      const bdGuestPhone = billDuePhoneRef.current;
+      const bdGuestName = reservation.customerName || "Guest";
       // 🆕 2026-08-09 (accountant request) — PARTIAL bill-due. Wallet already
       // redeemed part of the bill; the REMAINDER (`payable`) goes onto a BILL
       // DUE receivable instead of forcing an undo. UNLIKE the whole-bill flow
@@ -2437,7 +2454,9 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
           // row. A duplicate collectible due can never be minted.
           const tabId = await ensurePartialBillDueRow(reservation._docId, {
               customerName: reservation.customerName || "Guest",
-              customerPhone: (reservation as { customerPhone?: string }).customerPhone || "",
+              customerPhone: bdGuestPhone,
+              guestName: bdGuestName,
+              tableId: reservation.tableId || null,
               role: "OTHER",
               approvedBy: pApprover,
               // NO items — this row is an amount-only receivable. The sale +
@@ -2517,6 +2536,15 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
                 billNumber: pBillNumber, isDuplicate: pIsDuplicate, tabletFloor: floor,
                 reprintReason: pIsDuplicate ? "settle receipt printed again (system)" : undefined,
               }).catch((e) => console.warn("[partial billdue settle print] failed", e));
+              // 🆕 2026-12-08 — WhatsApp the guest the bill + remaining due.
+              void sendBillDueNotice({
+                tabId, phone: bdGuestPhone, guestName: bdGuestName,
+                place: `Table ${reservation.tableId}`, billNo: pBillNumber || null,
+                items: printItems.map((it) => ({ n: it.n, qty: it.qty, p: it.p })),
+                subtotal: discBreakdown.subtotal, serviceCharge: scAmt,
+                gst: discBreakdown.cgst + discBreakdown.sgst, total: finalAmount,
+                amountDue: Math.round(payable), staff: captainName,
+              });
             }
           } catch { /* best-effort — settlement is already saved */ }
           clearSettleRequest(reservation._docId);
@@ -2570,8 +2598,9 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
             .map((it) => ({ n: it.n, p: it.p || 0, qty: it.qty || 0, t: (it.t === "food" ? "food" : "drink") as "food" | "drink" }));
           const tab = await upsertOpenBillDueRound(
             {
-              name: captainName, phone: "", role: "OTHER",
+              name: captainName, phone: bdGuestPhone, role: "OTHER",
               approvedBy: billDueApprover, staff: captainName, employeeId: empId,
+              guestName: bdGuestName, tableId: reservation.tableId || undefined,
             },
             billDueItems,
             `Staff friends & family · ${captainName}${empId ? ` (${empId})` : ""} · Table ${reservation.tableId}` +
@@ -2635,6 +2664,15 @@ function MarkPaidModal({ reservation, captainName, fullSettle = true, onClose }:
               billNumber: sBillNumber, isDuplicate: sIsDuplicate, tabletFloor: floor,
               reprintReason: sIsDuplicate ? "auto chit at settle (system)" : undefined,
             }).catch((e) => console.warn("[billdue settle print] failed", e));
+            // 🆕 2026-12-08 — WhatsApp the guest the itemised BILL DUE.
+            void sendBillDueNotice({
+              tabId, phone: bdGuestPhone, guestName: bdGuestName,
+              place: `Table ${reservation.tableId}`, billNo: sBillNumber || null,
+              items: printItems.map((it) => ({ n: it.n, qty: it.qty, p: it.p })),
+              subtotal: discBreakdown.subtotal, serviceCharge: scAmt,
+              gst: discBreakdown.cgst + discBreakdown.sgst, total: finalAmount,
+              amountDue: finalAmount, staff: captainName,
+            });
           }
         } catch { /* best-effort — bill-due tab already saved */ }
         clearSettleRequest(reservation._docId);

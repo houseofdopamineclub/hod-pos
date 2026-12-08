@@ -24,7 +24,7 @@ import { centeredPinPrompt, centeredAlert, centeredConfirm, centeredTextPrompt, 
 import { getManagerDiscountOtp, getManagerApprovalOtp, MANAGER_APPROVAL_WHATSAPP_OTP, OTP_OFF, clearManagerDiscountOtp, verifyManagerDiscountOtp, type OtpContext } from "@/lib/manager-otp";
 import { checkManagerPin } from "@/lib/manager-pin";
 import {
-  getNextToken, createBillDue, appendBillDue, subscribeBillDue, fetchBillDueForNight, clearBillDue, sendBillDueWhatsApp,
+  getNextToken, createBillDue, appendBillDue, subscribeBillDue, fetchBillDueForNight, clearBillDue, sendBillDueNotice,
   computeNcBill,
   // 🆕 2026-06-30 — NC rework (3 kinds: comp / billdue / owner)
   NC_COMP_CAP, computeItemSubtotal, computeChargeBill, checkCompCap,
@@ -5346,6 +5346,12 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
     setErr("");
     if (!name.trim()) { setErr("Guest name required."); return; }
     if (lines.length === 0) { setErr("Add at least one item."); return; }
+    // 🆕 2026-12-08 (owner) — BILL DUE needs the guest's phone: the bill is
+    // sent to them on WhatsApp and the Due Payments report tracks it.
+    if (kind === "billdue" && phone.replace(/\D/g, "").length < 10) {
+      setErr("Guest phone number (10 digits) is compulsory for BILL DUE — the bill is sent to them on WhatsApp.");
+      return;
+    }
     // RUNNING TAB inherits the approver from the matched open tab, so 'Approved
     // by' is only required when opening a FRESH tab (or for comp/owner).
     const freshTab = !((kind === "billdue" && billDueMatch) || (kind === "owner" && ownerMatch));
@@ -5554,8 +5560,18 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           if (printedOk && gstSerial && res.id) void stampBillDueRoundInvoice(res.id, gstSerial);
           return printedOk;
         })());
-        if (due > 0 && phone.replace(/\D/g, "").length >= 10) {
-          sendBillDueWhatsApp(phone, name.trim(), due, docItems, token).catch(() => {});
+        // 🆕 2026-12-08 (owner) — itemised BILL DUE notice on WhatsApp (approved
+        // template from the operational number), logged on the tab for the
+        // Due Payments report. Fire-and-forget — never blocks the punch.
+        if (phone.replace(/\D/g, "").length >= 10) {
+          void sendBillDueNotice({
+            tabId: res.id, phone, guestName: name.trim(), place: "Bar",
+            billNo: gstSerial || token || null,
+            items: docItems.map((it) => ({ n: it.n, qty: it.qty, p: it.p })),
+            subtotal: chargeBill.subtotal, serviceCharge: chargeBill.serviceCharge,
+            gst: chargeBill.cgst + chargeBill.sgst, total: chargeBill.total,
+            amountDue: due, staff: staffName,
+          });
         }
       }
       setBusy(false);
@@ -5818,7 +5834,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
               style={{ width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 8, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 600 }} />
           </div>
           <div>
-            <label style={{ display: "block", fontSize: 10.5, fontWeight: 800, color: "#000", letterSpacing: 1.2, marginBottom: 6, textTransform: "uppercase" }}>Phone (10 digits)</label>
+            <label style={{ display: "block", fontSize: 10.5, fontWeight: 800, color: "#000", letterSpacing: 1.2, marginBottom: 6, textTransform: "uppercase" }}>{kind === "billdue" ? "Phone (10 digits) * compulsory" : "Phone (10 digits)"}</label>
             <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="numeric" name="hod-nc-phone" autoComplete="off" data-lpignore="true" data-1p-ignore="" data-form-type="other"
               style={{ width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 8, background: "#F4F4F0", border: "2px solid #000", color: "#000", fontSize: 14, fontWeight: 600 }} />
           </div>
