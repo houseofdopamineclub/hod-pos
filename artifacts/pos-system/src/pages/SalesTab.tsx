@@ -550,7 +550,8 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       // report was built from, so the two views tally inside ONE file:
       //   A. money loaded into wallets  →  B. how it was physically paid
       //   C. spent vs still-in-wallets  →  D. bridge to the Prepaid column.
-      const covers = raw.covers || [];
+      // Restored archive wallets (coverArchive) count toward A/C like the tiles.
+      const covers = [...(raw.covers || []), ...(raw.archivedCovers || [])];
       const cNum = (v: unknown) => { const n = Number(v); return isFinite(n) ? n : 0; };
       const doorCollected = covers.reduce((t, c) => t + Math.max(0, cNum(c.coverActivated) - cNum((c as { topUpTotal?: number }).topUpTotal)), 0);
       const totalRecharges = covers.reduce((t, c) => t + cNum((c as { topUpTotal?: number }).topUpTotal), 0);

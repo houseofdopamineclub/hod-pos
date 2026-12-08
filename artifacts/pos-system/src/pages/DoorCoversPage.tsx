@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { Link } from "wouter";
 import { ArrowLeft, Download, RefreshCw } from "lucide-react";
 import {
-  fetchCoversForRange, fetchBookingsByRefs,
+  fetchCoversForRange, fetchArchivedCoversForRange, fetchBookingsByRefs,
   type HodCover, type HodBooking,
 } from "@/lib/firestore-hod";
 import { getOperationalNightStr } from "@/lib/utils-pos";
@@ -285,8 +285,9 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
   // ── 🆕 2026-12-08 (auditor point 5) — MONTH COVER REPORT ───────────────────
   // One CSV for a whole month: a row per wallet (date, name, phone, paid, mode,
   // spent, unused), then per-day totals and the month total. Read-only.
-  // Sep/Oct 2026 wallets were moved to the Google Sheets archive by the old
-  // 14-day cleanup, so those months are flagged INCOMPLETE in the file.
+  // Apr–5 Nov 2026 wallets the old 14-day cleanup moved to Google Sheets were
+  // restored on 8 Dec 2026 into the read-only `coverArchive` collection; they
+  // are merged in here (Source column says which store each row came from).
   const [month, setMonth] = useState(tonight.slice(0, 7));
   const [monthBusy, setMonthBusy] = useState(false);
   const downloadMonth = async () => {
@@ -296,8 +297,11 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
       const [y, m] = month.split("-").map(Number);
       const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
       const from = `${month}-01`, to = `${month}-${String(last).padStart(2, "0")}`;
-      const rows = (await fetchCoversForRange(from, to))
-        .filter((c) => !c.isGuestList && !isVoided(c) && coverAmt(c) > 0)
+      const [live, restored] = await Promise.all([fetchCoversForRange(from, to), fetchArchivedCoversForRange(from, to)]);
+      const isRestored = (c: HodCover) => !!(c as { origin?: string }).origin;
+      const rows = [...live, ...restored]
+        // Force-voided wallets (money already spent) stay in — only untouched voids drop out.
+        .filter((c) => !c.isGuestList && coverAmt(c) > 0 && (!isVoided(c) || Number(c.coverUsed || 0) > 0))
         .sort((a, b) => String(a.date || "").localeCompare(String(b.date || ""))
           || String((a as any).activatedAt || "").localeCompare(String((b as any).activatedAt || "")));
       const esc = (v: unknown) => { const t = v == null ? "" : String(v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
@@ -305,16 +309,15 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
       const r0 = (n: number) => Math.round(n);
       const paidOf = (c: HodCover) => coverAmt(c);
       const spentOf = (c: HodCover) => Math.max(0, Number(c.coverUsed || 0));
-      const unusedOf = (c: HodCover) => Math.max(0, Number(c.coverBalance ?? (paidOf(c) - spentOf(c))));
-      const archived = month <= "2026-10"; // legacy Sheets archive era
+      const unusedOf = (c: HodCover) => isVoided(c) ? 0 : Math.max(0, Number(c.coverBalance ?? (paidOf(c) - spentOf(c))));
       const L: string[] = [];
       L.push("HOUSE OF DOPAMINE — MONTHLY COVER (WALLET) REPORT");
       L.push(row(["Month", month, "Nights", `${from} to ${to}`]));
       L.push(row(["Generated", new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })]));
-      if (archived) L.push(row(["⚠ INCOMPLETE", "Wallets from this month were moved to the Google Sheets archive by the old 14-day cleanup — this file shows only what is still in the live database."]));
-      L.push("Note: Paid = total loaded on the wallet (door cover + bar top-ups). Spent = used on food & drinks. Unused = balance left at expiry (2 AM). Guestlist and voided wallets excluded.");
+      if (restored.length) L.push(row(["Note", `${restored.length} wallets restored from the old Google Sheets archive / 8 Dec 2026 repair are included (Source column). Archive rows show door cover + bar top-ups together as Paid.`]));
+      L.push("Note: Paid = total loaded on the wallet (door cover + bar top-ups). Spent = used on food & drinks. Unused = balance left at expiry (2 AM). Guestlist and untouched voided wallets excluded.");
       L.push("");
-      L.push(row(["Date", "Event", "Time", "Name", "Phone", "Paid (Rs)", "Mode", "Spent (Rs)", "Unused (Rs)", "Activated By", "Ref"]));
+      L.push(row(["Date", "Event", "Time", "Name", "Phone", "Paid (Rs)", "Mode", "Spent (Rs)", "Unused (Rs)", "Activated By", "Ref", "Source"]));
       const byDay = new Map<string, { n: number; paid: number; spent: number; unused: number }>();
       for (const c of rows) {
         const paid = paidOf(c), spent = spentOf(c), unused = unusedOf(c);
@@ -322,7 +325,8 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
         const agg = byDay.get(d) || { n: 0, paid: 0, spent: 0, unused: 0 };
         agg.n++; agg.paid += paid; agg.spent += spent; agg.unused += unused; byDay.set(d, agg);
         L.push(row([fmtDate(d), c.eventTitle || "", fmtTime((c as any).activatedAt), c.name || "", c.phone || "",
-          r0(paid), prettyMode(c), r0(spent), r0(unused), (c as any).activatedBy || "", c.ref || ""]));
+          r0(paid), prettyMode(c) + (isVoided(c) ? " (force-voided)" : ""), r0(spent), r0(unused), (c as any).activatedBy || "", c.ref || "",
+          !isRestored(c) ? "Live database" : (c as { origin?: string }).origin === "sheets-archive" ? "Restored archive" : "Repair 8 Dec 2026"]));
       }
       if (!rows.length) L.push("(no paid wallets this month)");
       L.push("");
@@ -338,7 +342,7 @@ export default function DoorCoversPage({ embedded = false }: { embedded?: boolea
       const blob = new Blob(["\uFEFF" + L.join("\n")], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
-      a.href = url; a.download = `HOD_Covers_Month_${month}${archived ? "_INCOMPLETE" : ""}.csv`;
+      a.href = url; a.download = `HOD_Covers_Month_${month}.csv`;
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (e: any) {

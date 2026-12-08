@@ -50,6 +50,11 @@ export interface VenueRaw {
   covers: HodCover[];
   nc: BillDueDoc[];
   bookings: HodBooking[]; // door entry-pass / ticket bookings (entry-only collection)
+  /** 🆕 2026-12-08 — READ-ONLY restored wallet history (`coverArchive`): the
+   *  Apr–5 Nov 2026 wallets the old 14-day cleanup moved to Google Sheets, plus
+   *  the 7 clash-repair wallets. Feeds ONLY the wallet-economics tiles (door
+   *  collected / redeemed / unused / guests) — never tickets, bar sales or GST. */
+  archivedCovers?: HodCover[];
 }
 
 /** One-shot range fetch on the operational-night field (`date` for most
@@ -116,13 +121,14 @@ export async function fetchVenueRange(
     rangeBillDue(),
     rangeDocs<HodBooking>("bookings", "date"),
   ]);
+  const archivedCovers = await rangeDocs<HodCover>("coverArchive", "date");
   // Merge range docs (legacy/comp/owner + billdue created in range) with the
   // full billdue set, deduped by id, so cross-day tabs are never missed.
   const ncMap = new Map<string, BillDueDoc>();
   for (const d of ncRange) ncMap.set(String((d as { id?: string }).id || ""), d);
   for (const d of ncBillDue) ncMap.set(String((d as { id?: string }).id || ""), d);
   const nc = Array.from(ncMap.values());
-  return { reservations, history, covers, nc, bookings };
+  return { reservations, history, covers, nc, bookings, archivedCovers };
 }
 
 // ── aggregated shape ──────────────────────────────────────────────────────
@@ -362,6 +368,7 @@ export function aggregateNight(
   ncRows: BillDueDoc[],
   bookings: HodBooking[],
   foodNames?: Set<string>,
+  archivedCovers: HodCover[] = [],
 ): VenueSales {
   const out = zeroSales(night);
 
@@ -746,7 +753,8 @@ export function aggregateNight(
   }
 
   // ── WALLET ECONOMICS (ALL covers: bar + table + entry/guestlist) ──
-  for (const c of covers) {
+  //  + restored archive wallets (economics only — see VenueRaw.archivedCovers).
+  for (const c of [...covers, ...archivedCovers]) {
     const activatedAmt = num(c.coverActivated);
     if (activatedAmt <= 0) continue;
     const topUps = num(c.topUpTotal);
@@ -873,6 +881,7 @@ export function aggregateVenueSales(raw: VenueRaw, foodNames?: Set<string>): Ven
   for (const r of raw.reservations) if (r.date) nights.add(r.date);
   for (const r of raw.history) if (r.date) nights.add(r.date);
   for (const c of raw.covers) if (c.date) nights.add(c.date);
+  for (const c of raw.archivedCovers || []) if (c.date) nights.add(c.date);
   for (const n of raw.nc) {
     if (n.kind === "billdue") {
       for (const rn of (n.roundNights || [])) if (rn) nights.add(rn);
@@ -894,6 +903,7 @@ export function aggregateVenueSales(raw: VenueRaw, foodNames?: Set<string>): Ven
           : d.operationalNight === n),
       raw.bookings.filter((b) => (b.date || "").slice(0, 10) === n),
       foodNames,
+      (raw.archivedCovers || []).filter((c) => c.date === n),
     ),
   );
 
@@ -1658,7 +1668,7 @@ export function buildAccountSummary(
 //  Bump SUMMARY_SCHEMA whenever the aggregation MATH changes so stale cached
 //  summaries are ignored and recomputed (old docs with a lower _schema = miss).
 // ─────────────────────────────────────────────────────────────────────────
-export const SUMMARY_SCHEMA = 17; // Exact tobacco words: smoked cocktails are not tobacco.
+export const SUMMARY_SCHEMA = 18; // 18 = restored coverArchive wallets (Apr–5 Nov 2026 Sheets archive + 7 clash repairs) join the wallet-economics tiles; 17 = exact tobacco words: smoked cocktails are not tobacco.
 const SUMMARY_COL = "daily_summaries";
 
 // ─────────────────────────────────────────────────────────────────────────

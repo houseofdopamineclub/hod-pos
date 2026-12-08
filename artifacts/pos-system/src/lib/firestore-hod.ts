@@ -2215,6 +2215,17 @@ export async function fetchCoversForRange(startNight: string, endNight: string):
   return snap.docs.map((d) => ({ id: d.id, ...d.data() } as HodCover));
 }
 
+/** 🆕 2026-12-08 — READ-ONLY restored wallet history (`coverArchive`) for a
+ *  night range: Apr–5 Nov 2026 wallets recovered from the Google Sheets archive
+ *  + the 7 clash-repair wallets. Rows carry `origin` ("sheets-archive" |
+ *  "clash-repair-20261208"). Never scannable, never written by the app. */
+export async function fetchArchivedCoversForRange(startNight: string, endNight: string): Promise<HodCover[]> {
+  const snap = await getDocsFromServer(
+    query(collection(db, "coverArchive"), where("date", ">=", startNight), where("date", "<=", endNight)),
+  );
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() } as HodCover));
+}
+
 /** Fetch booking docs by their `ref` field (up to 30 at once via Firestore `in`).
  *  Used by DoorCoversPage to look up entry-fee data for bookings whose cover
  *  has already been activated — avoids any date-field mismatch between the
