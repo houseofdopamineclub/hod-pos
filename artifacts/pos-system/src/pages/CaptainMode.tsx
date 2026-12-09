@@ -8206,6 +8206,10 @@ function FloorPlanView({
   );
 }
 
+// Nights whose leftover open tables must NOT raise the red "NOT SETTLED"
+// banner (owner decision 2026-12-09: 30 Nov ran in manual mode).
+const BANNER_IGNORED_NIGHTS = new Set<string>(["2026-11-30"]);
+
 function CaptainDashboard({ captainName }: { captainName: string }) {
   // 🆕 2026-06-25 (Khushi) — LOGOUT from Captain. Clearing the global staff
   // session makes the parent CaptainMode effect detect stillCaptain=false and
@@ -8281,6 +8285,10 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
         const stale = prev.filter((r) => {
           const rr = r as HodTableReservation & { isGroupHold?: boolean; movedToBillDue?: boolean; status?: string; voided?: boolean };
           if (!String(r.tableId || "").trim()) return false;          // orphan rows — unactionable here
+          // 🆕 2026-12-09 (owner) — 30 Nov 2026 ran in MANUAL mode (Google
+          // suspension); its open tables are not real leftovers. Banner only —
+          // the records themselves are untouched.
+          if (BANNER_IGNORED_NIGHTS.has(String(r.date || ""))) return false;
           if (rr.isGroupHold) return false;                            // corporate hold docs — master carries the bill
           const st = (rr.status || "").toLowerCase();
           const ps = (r.paymentStatus || "").toLowerCase();
