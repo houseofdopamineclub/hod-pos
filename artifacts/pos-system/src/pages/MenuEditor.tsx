@@ -24,6 +24,10 @@ import type { StaffMember, MenuOverride } from "@/lib/types";
 import { centeredTextPrompt, centeredConfirm } from "@/lib/centered-ui";
 import MenuPhotoDialog from "@/components/menu-photos/MenuPhotoDialog";
 import BulkPhotoReview from "@/components/menu-photos/BulkPhotoReview";
+import PeakPricePanel from "@/components/PeakPricePanel";
+import { getCachedPeakPricing } from "@/lib/firestore";
+import { isPeakActive } from "@/lib/peak-pricing";
+import { serverNow } from "@/lib/server-clock";
 import {
   withPhoto, withoutPhoto, locateItem, newPhotoId, sameJson,
   decideRemoteSnapshot, snapshotPhotoTarget, resolvePhotoTarget, type PhotoTargetSnapshot,
@@ -447,6 +451,12 @@ export default function MenuEditor({ currentStaff }: Props) {
       if (!isFinite(n) || n <= 0) { showNotice("err", "INVALID PERCENT", "Enter a number like 20 or 20%."); return; }
       if (n > 50) { showNotice("err", "CAPPED AT 50%", "Bulk discount can't exceed 50%."); return; }
       discountPercent = Math.round(n * 100) / 100;
+      // 🆕 2026-12-09 (owner) — Happy Hour (bulk discount) and PEAK PRICE never
+      // run together. Clearing is always allowed.
+      if (isPeakActive(getCachedPeakPricing(), serverNow())) {
+        showNotice("err", "PEAK PRICE IS RUNNING", "A bulk discount can't start while peak price is running. Switch PEAK PRICE off first (top of this page).");
+        return;
+      }
     }
     const reason = await centeredTextPrompt(
       "DISCOUNT REASON",
@@ -526,6 +536,8 @@ export default function MenuEditor({ currentStaff }: Props) {
 
   return (
     <div>
+      {/* 🆕 2026-12-09 (owner) — PEAK PRICE settings */}
+      <PeakPricePanel currentStaff={currentStaff} overrides={overrides} requireManagerPin={requireManagerPin} showNotice={showNotice} />
       {/* Tab selector */}
       <div className="flex gap-2 mb-3 flex-wrap">
         {VENUE_MENU_TAB_ORDER.map((t) => (

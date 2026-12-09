@@ -230,6 +230,9 @@ const WALLET_BILL_DEBOUNCE_MS = 15_000;
 // component below binds it to a local `MENU_ITEMS` const. Do NOT import the
 // legacy menu-data.ts enum — its prices drift from production.
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
+import { usePeakPricing } from "@/lib/use-peak-pricing";
+import { ensurePeakPricingWarm } from "@/lib/firestore";
+import { startServerClock } from "@/lib/server-clock";
 import type { MenuItem, MenuOverride } from "@/lib/types";
 
 /** Map a MenuItem to its HOD wallet tax class. Only the "food" group is taxable. */
@@ -403,13 +406,17 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
   useEffect(() => subscribeToLiveMenuCategories(setLiveCategories), []);
   const ovKey = (name: string) =>
     name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  const effectivePrice = (name: string, basePrice: number) => {
+  // 🆕 2026-12-09 (owner — PEAK PRICE) — hike applies only to undiscounted
+  // lines, on server time; price locks into the cart at add time.
+  const peak = usePeakPricing();
+  const discountedPrice = (name: string, basePrice: number) => {
     const ov = menuOverrides[ovKey(name)];
     if (!ov) return basePrice;
     if (ov.discountPercent) return Math.max(0, Math.round((basePrice - basePrice * ov.discountPercent / 100) * 100) / 100);
     if (ov.discountAmount) return Math.max(0, Math.round((basePrice - ov.discountAmount) * 100) / 100);
     return basePrice;
   };
+  const effectivePrice = (name: string, basePrice: number) => peak.priceFor(name, discountedPrice(name, basePrice));
   const [activeGroup, setActiveGroup] = useState<string>("spirits");
   const [subCategory, setSubCategory] = useState<string>("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -2651,7 +2658,9 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
                     {/* 🔴 menu list shows RAW menu price (matches the printed bar
                         menu); tax-inclusive only kicks in once item enters the
                         cart. 🆕 Captain-match: 20px bold BLACK. */}
-                    {hasDisc ? (
+                    {eff > item.price ? (
+                      <>₹{eff} <span style={{ fontSize: 11, fontWeight: 900, background: "#000", color: "#fff", padding: "1px 5px", borderRadius: 3, verticalAlign: "middle" }}>PEAK</span></>
+                    ) : hasDisc ? (
                       <>
                         <span style={{ textDecoration: "line-through", color: "#000", marginRight: 6 }}>₹{item.price}</span>
                         <span style={{ color: "#23A094" }}>₹{eff}</span>
@@ -7115,6 +7124,8 @@ function NcReportsTab({
 
 export default function BarMode() {
   const { isLoggedIn, currentStaff, hasRole, activeMode, logout } = useStaff();
+  // 🆕 2026-12-09 — keep peak config + server clock warm for KOT/Bill markers.
+  useEffect(() => { ensurePeakPricingWarm(); startServerClock(); }, []);
   const [staffName, setStaffName] = useState<string | null>(() => sessionStorage.getItem("hod_bar_staff") || null);
 
   // 🔴 2026-05-25 (code review fix) — Force local logout when global session

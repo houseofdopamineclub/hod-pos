@@ -72,6 +72,10 @@ import FixPaymentModal from "@/components/FixPaymentModal";
 // including items Khushi adds or prices she changes in the Menu Editor. OOS /
 // discount overrides set by a manager apply on top, same as before.
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
+import { usePeakPricing } from "@/lib/use-peak-pricing";
+import { ensurePeakPricingWarm } from "@/lib/firestore";
+import { startServerClock } from "@/lib/server-clock";
+import { isAggregatorSourceForPeak } from "@/lib/peak-pricing";
 import type { MenuItem, MenuOverride } from "@/lib/types";
 import { formatINR, getOperationalNightStr, effectiveExpiryMs } from "@/lib/utils-pos";
 import { WaiterCallBanner } from "@/components/WaiterCallBanner";
@@ -837,7 +841,7 @@ function CaptainLogin({ onLogin }: { onLogin: (name: string) => void }) {
   return <StaffLogin allowedRoles={["captain", "bartender"]} title="CAPTAIN LOGIN" emoji="👨‍✈️" brutalist />;
 }
 
-function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tableId, floorLabel, customerName, onClose, voidApproved }: {
+function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tableId, floorLabel, customerName, onClose, voidApproved, noPeak }: {
   round: HodTabRound; roundIndex: number; docId: string; captainName: string;
   bookingRef?: string;
   /** V1 — passed through so the KOT VOID PRINT can route to the same destinations
@@ -848,6 +852,8 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
    *  WhatsApp manager OTP was already verified; skip the 2nd PIN in the void
    *  reason modal. */
   voidApproved?: boolean;
+  /** 🆕 2026-12-09 — aggregator table / past night → no peak price. */
+  noPeak?: boolean;
 }) {
   const [items, setItems] = useState<HodOrderItem[]>([...round.items]);
   // 🆕 2026-06-29 (Khushi / kitchen team) — ONE kitchen note for the whole round.
@@ -877,6 +883,7 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
   // live effective menu (out-of-stock hidden, live discount applied). Items
   // added on a printed KOT fire their own delta chit on Save (commitChanges).
   const MENU_ITEMS = useEffectiveMenu();
+  const peak = usePeakPricing(!!noPeak);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   type WalletTab = "food" | "liquor" | "nab" | "smoke";
@@ -886,13 +893,15 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
   const [liveCategories, setLiveCategories] = useState<MenuCategory[]>([]);
   useEffect(() => subscribeToLiveMenuCategories(setLiveCategories), []);
   const ovKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  const effPrice = (m: { name: string; price: number }) => {
+  const discPrice = (m: { name: string; price: number }) => {
     const ov = menuOverrides[ovKey(m.name)];
     if (!ov) return m.price;
     if (ov.discountPercent) return Math.max(0, Math.round((m.price - m.price * ov.discountPercent / 100) * 100) / 100);
     if (ov.discountAmount) return Math.max(0, Math.round((m.price - ov.discountAmount) * 100) / 100);
     return m.price;
   };
+  // 🆕 2026-12-09 (owner — PEAK PRICE) — items ADDED now take tonight's peak price.
+  const effPrice = (m: { name: string; price: number }) => peak.priceFor(m.name, discPrice(m));
   // Map each menu item to one of the 4 wallet tabs (same logic as AddOrderModal).
   const tabOf = (m: { group: string; isAlcohol?: boolean; category?: string }): WalletTab => {
     const g = (m.group || "").toLowerCase();
@@ -1227,7 +1236,9 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
                       {m.name}
                     </div>
                     <div style={{ fontSize: 18, color: "#000", marginTop: 4, fontWeight: 900 }}>
-                      {hasDisc ? (
+                      {eff > (m.price || 0) ? (
+                        <>₹{eff} <span style={{ fontSize: 11, fontWeight: 900, background: "#000", color: "#fff", padding: "1px 5px", borderRadius: 3, verticalAlign: "middle" }}>PEAK</span></>
+                      ) : hasDisc ? (
                         <>
                           <span style={{ textDecoration: "line-through", color: "#000", marginRight: 6 }}>₹{m.price || 0}</span>
                           <span style={{ color: "#23A094" }}>₹{eff}</span>
@@ -4450,10 +4461,12 @@ function WalkInModal({ captainName, existingTables, allReservations, isPastDate,
   );
 }
 
-function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
-  docId: string; tableId: string; captainName: string; isPastDate?: boolean; onClose: () => void;
+function AddOrderModal({ docId, tableId, captainName, isPastDate, noPeak, onClose }: {
+  docId: string; tableId: string; captainName: string; isPastDate?: boolean; noPeak?: boolean; onClose: () => void;
 }) {
   const MENU_ITEMS = useEffectiveMenu();
+  // 🆕 2026-12-09 (owner — PEAK PRICE) — never on aggregator tables or past nights.
+  const peak = usePeakPricing(!!noPeak || !!isPastDate);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   const [showAllCategories, setShowAllCategories] = useState(false);
@@ -4477,13 +4490,14 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
   useEffect(() => subscribeToLiveMenuCategories(setLiveCategories), []);
   const ovKey = (name: string) =>
     name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  const effectivePrice = (m: { name: string; price: number }) => {
+  const discountedPrice = (m: { name: string; price: number }) => {
     const ov = menuOverrides[ovKey(m.name)];
     if (!ov) return m.price;
     if (ov.discountPercent) return Math.max(0, Math.round((m.price - m.price * ov.discountPercent / 100) * 100) / 100);
     if (ov.discountAmount) return Math.max(0, Math.round((m.price - ov.discountAmount) * 100) / 100);
     return m.price;
   };
+  const effectivePrice = (m: { name: string; price: number }) => peak.priceFor(m.name, discountedPrice(m));
 
   // Map every menu item to one of the 4 wallet tabs.
   // 🔴 2026-05-12 — Defensive against an item slipping through with an
@@ -4741,7 +4755,9 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, onClose }: {
                       sees in their hand). Tax-inclusive only kicks in once
                       item enters the cart / bill — same as the customer site.
                       🆕 2026-06-03 v3.205 — price bumped to 20px bold BLACK. */}
-                  {hasDisc ? (
+                  {eff > (m.price || 0) ? (
+                    <>₹{eff} <span style={{ fontSize: 11, fontWeight: 900, background: "#000", color: "#fff", padding: "1px 5px", borderRadius: 3, verticalAlign: "middle" }}>PEAK</span></>
+                  ) : hasDisc ? (
                     <>
                       <span style={{ textDecoration: "line-through", color: "#000", marginRight: 6 }}>₹{m.price || 0}</span>
                       <span style={{ color: "#23A094" }}>₹{eff}</span>
@@ -6857,9 +6873,9 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
         </div>
       </div>
 
-      {editRound && <EditOrderModal round={editRound.round} roundIndex={editRound.index} docId={r._docId} captainName={captainName} bookingRef={r.bookingRef} tableId={r.tableId} floorLabel={r.floorLabel} customerName={r.customerName} voidApproved={editRound.voidApproved} onClose={() => setEditRound(null)} />}
+      {editRound && <EditOrderModal round={editRound.round} roundIndex={editRound.index} docId={r._docId} captainName={captainName} bookingRef={r.bookingRef} tableId={r.tableId} floorLabel={r.floorLabel} customerName={r.customerName} voidApproved={editRound.voidApproved} noPeak={!!isPastDate || isAggregatorSourceForPeak((r as any).aggregator || (r as any).source)} onClose={() => setEditRound(null)} />}
       {showPaid && <MarkPaidModal reservation={r} captainName={captainName} fullSettle={canSettle} onClose={() => setShowPaid(false)} />}
-      {showAddOrder && <AddOrderModal docId={r._docId} tableId={r.tableId} captainName={captainName} isPastDate={isPastDate} onClose={() => setShowAddOrder(false)} />}
+      {showAddOrder && <AddOrderModal docId={r._docId} tableId={r.tableId} captainName={captainName} isPastDate={isPastDate} noPeak={isAggregatorSourceForPeak((r as any).aggregator || (r as any).source)} onClose={() => setShowAddOrder(false)} />}
       {previewBill && (
         <BillPreviewModal
           r={r} captainName={captainName} snap={previewBill} busy={busy === "printbill"}
@@ -10414,6 +10430,8 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
 
 export default function CaptainMode() {
   const { isLoggedIn, currentStaff, hasRole, activeMode } = useStaff();
+  // 🆕 2026-12-09 — keep peak config + server clock warm for KOT/Bill markers.
+  useEffect(() => { ensurePeakPricingWarm(); startServerClock(); }, []);
   const [captainName, setCaptainName] = useState<string | null>(null);
 
   const handleLogin = (name: string) => {

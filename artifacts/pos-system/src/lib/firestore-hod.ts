@@ -23,7 +23,7 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 // 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — synchronous lookup against
 // the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
 // Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
-import { isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
+import { isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem, peakPrintNote } from "./firestore";
 import { drinkDestinationForFloor, parseBarPrintFloor, printerDestinationForFloor } from "./kot-routing";
 import { durableWritePosBill, mintPosKotDocId } from "./pos-bill-journal";
 import {
@@ -8082,7 +8082,12 @@ export async function printKOT(data: {
       prints,
       status: "pending",
       token: data.token || null,
-      roundNote: (data.printNonce ? "REPRINT — DO NOT PREPARE AGAIN. " + (data.roundNote || "") : (data.roundNote || "")).toString().trim().slice(0, 120) || null,
+      // 🆕 2026-12-09 (owner — PEAK PRICE) — display-only marker on the chit.
+      roundNote: (() => {
+        const base = (data.printNonce ? "REPRINT — DO NOT PREPARE AGAIN. " + (data.roundNote || "") : (data.roundNote || "")).toString().trim();
+        const pk = base.includes("PEAK PRICE") ? "" : peakPrintNote(data.items);
+        return (pk ? (base ? pk + " · " + base : pk) : base).slice(0, 120) || null;
+      })(),
       punchedBy: (data.punchedBy || "").toString().trim().slice(0, 60) || null,
       punchedAt: data.punchedAt || null,
       // createdAt added by the journal (Timestamp.fromDate(mint time)).
@@ -8478,7 +8483,12 @@ export async function printBill(data: {
       status: "pending",
       token: data.token || null,
       approvedBy: data.approvedBy || null,
-      notes: data.notes || null,
+      // 🆕 2026-12-09 (owner — PEAK PRICE) — display-only "Notes:" marker.
+      notes: (() => {
+        const n = String(data.notes || "");
+        const pk = n.includes("PEAK PRICE") ? "" : peakPrintNote(data.paperItems || data.items);
+        return (pk ? (n ? n + " · " + pk : pk) : n) || null;
+      })(),
       // createdAt is stamped inside durableWritePosBill (original mint time),
       // unless a reprint backdates it to the ORIGINAL bill's moment.
     }, undefined, data.createdAtIsoOverride);

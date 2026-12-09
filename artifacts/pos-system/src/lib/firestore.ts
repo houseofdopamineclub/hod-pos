@@ -39,6 +39,7 @@ import { buildEffectiveMenu } from "./effective-menu";
 import type { HodMenuItem } from "./hod-menu";
 import { HOD_MENU_ITEMS } from "./hod-menu";
 import { nanoid } from "./utils-pos";
+import { sanitizePeakConfig, validPeakPct, peakPrice, type PeakPricingConfig } from "./peak-pricing";
 
 const ORDERS_COL = "posOrders";
 const BILLS_COL = "posBills";
@@ -558,6 +559,7 @@ function _emRecompute() {
     _emItems = HOD_MENU_ITEMS; // fail-open
   }
   _vegBySlug = null; // 🆕 2026-07-02 — veg lookup rebuilds lazily off the new menu
+  _baseBySlug = null; // 🆕 2026-12-09 — peak base-price lookup too
   for (const cb of _emSubs) { try { cb(_emItems); } catch { /* ignore */ } }
 }
 
@@ -583,6 +585,118 @@ export function vegForMenuItem(itemName: string): boolean | undefined {
   } catch {
     return undefined; // fail-open — chit prints without a veg tag change
   }
+}
+
+// 🆕 2026-12-09 (owner — PEAK PRICE) — name → set of BASE menu prices from the
+// same effective menu the pickers render. A picker line is only hiked when its
+// price is still exactly a base price (i.e. no live-category / override
+// discount touched it), so peak never stacks with a discount. Also used by the
+// print markers to recognise hiked lines. Rebuilt lazily when the menu changes.
+let _baseBySlug: Map<string, number[]> | null = null;
+export function baseMenuPricesFor(itemName: string): number[] {
+  try {
+    if (!_baseBySlug) {
+      const m = new Map<string, number[]>();
+      for (const it of _emItems) {
+        const k = menuOverrideKey(it.name);
+        const p = Number(it.price);
+        if (!Number.isFinite(p)) continue;
+        const arr = m.get(k) || [];
+        if (!arr.includes(p)) arr.push(p);
+        m.set(k, arr);
+      }
+      _baseBySlug = m;
+    }
+    return _baseBySlug.get(menuOverrideKey(itemName)) || [];
+  } catch {
+    return [];
+  }
+}
+
+// ── Peak pricing config: venueMenu/peakPricing ───────────────────────────
+// Same collection as the menu tabs, so it inherits the existing rule (public
+// read for the customer wallet, write = menu managers). Nothing iterates the
+// venueMenu collection — every reader fetches tab docs by id — so this extra
+// doc is invisible to the menu itself. ONE shared listener for all screens.
+const PEAK_DOC_ID = "peakPricing";
+let _peakCfg: PeakPricingConfig | null = null;
+let _peakSubs: Array<(cfg: PeakPricingConfig | null) => void> = [];
+let _peakUnsub: Unsubscribe | null = null;
+export function getCachedPeakPricing(): PeakPricingConfig | null { return _peakCfg; }
+function _ensurePeakListener(): void {
+  if (_peakUnsub) return;
+  _peakUnsub = onSnapshot(doc(db, VENUE_MENU_COL, PEAK_DOC_ID), (snap) => {
+    _peakCfg = snap.exists() ? sanitizePeakConfig(snap.data()) : null;
+    for (const f of _peakSubs) { try { f(_peakCfg); } catch { /* ignore */ } }
+  }, () => {
+    // Read failure → treat as OFF (fail-safe: base prices). The dead
+    // listener is dropped; the next subscribe/warm call starts a new one.
+    _peakCfg = null;
+    _peakUnsub = null;
+    for (const f of _peakSubs) { try { f(null); } catch { /* ignore */ } }
+  });
+}
+export function subscribeToPeakPricing(cb: (cfg: PeakPricingConfig | null) => void): Unsubscribe {
+  _peakSubs.push(cb);
+  try { cb(_peakCfg); } catch { /* ignore */ }
+  _ensurePeakListener();
+  return () => {
+    _peakSubs = _peakSubs.filter((f) => f !== cb);
+    if (_peakSubs.length === 0 && _peakUnsub) {
+      try { _peakUnsub(); } catch { /* ignore */ }
+      _peakUnsub = null;
+    }
+  };
+}
+// Keeps ONE peak-config listener + the effective-menu listeners alive for the
+// whole session, so the KOT/Bill "PEAK PRICE" marker can recognise hiked
+// lines on any screen. Subscribes once; a listener that died on a read error
+// is restarted on the next call.
+let _peakWarm = false;
+export function ensurePeakPricingWarm(): void {
+  try {
+    if (!_peakWarm) {
+      _peakWarm = true;
+      subscribeToPeakPricing(() => { /* keep config current */ });
+      subscribeToEffectiveMenu(() => { /* keep base prices current */ });
+    } else {
+      _ensurePeakListener();
+    }
+  } catch { /* fail-safe: no peak markers */ }
+}
+
+/** "PEAK PRICE +X%" when any line was charged the hiked price, else "". */
+export function peakPrintNote(items: Array<{ n?: string; p?: number }> | undefined | null): string {
+  try {
+    ensurePeakPricingWarm();
+    const cfg = _peakCfg;
+    if (!cfg || cfg.enabled !== true || !validPeakPct(cfg.pct)) return "";
+    for (const it of items || []) {
+      const p = Number(it?.p);
+      if (!it?.n || !Number.isFinite(p) || p <= 0) continue;
+      const bases = baseMenuPricesFor(String(it.n));
+      if (bases.some((b) => Math.abs(b - p) < 0.005)) continue; // a normal menu price
+      if (bases.some((b) => p > b && Math.abs(peakPrice(b, cfg.pct) - p) < 0.005)) return `PEAK PRICE +${cfg.pct}%`;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+export async function savePeakPricing(cfg: PeakPricingConfig, updatedBy: string): Promise<void> {
+  const clean = sanitizePeakConfig(cfg);
+  if (!clean) throw new Error("Invalid peak price settings");
+  await setDoc(doc(db, VENUE_MENU_COL, PEAK_DOC_ID), {
+    enabled: clean.enabled,
+    days: clean.days,
+    dates: clean.dates,
+    pct: clean.pct,
+    from: clean.from,
+    till: clean.till,
+    updatedBy: updatedBy || "",
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 export function subscribeToEffectiveMenu(cb: (items: HodMenuItem[]) => void): Unsubscribe {
