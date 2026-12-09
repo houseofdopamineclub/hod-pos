@@ -133,6 +133,10 @@ export default function MetaEventCard({
   onTestGone: () => void;
 }) {
   const [busy, setBusy] = useState("");
+  // 🆕 2026-12-09 (owner) — every event is a SHORT card by default; the ▼
+  // dropdown opens ad text / where people go / creatives / budget. Settings
+  // live in the parent's options, so closing a card never loses them.
+  const [expanded, setExpanded] = useState(false);
   const [localMsg, setLocalMsg] = useState("");
   const ready = canPublish(e, options);
   const editable = e.status !== "finished";
@@ -222,12 +226,23 @@ export default function MetaEventCard({
           {e.warnings.map((w, i) => <div key={i} style={{ fontSize: 13, fontWeight: 700, color: C.amber, marginTop: 6 }}>⚠ {w}</div>)}
         </div>
         {editable && !live && (
-          <div style={{ background: C.pink, border: "2px solid #000", borderRadius: 10, padding: "10px 14px", boxShadow: shadow(3), textAlign: "right" }}>
-            <div style={{ fontSize: 11, fontWeight: 900 }}>SPENDS UP TO</div>
-            <div style={{ fontSize: 24, fontWeight: 900 }}>{rupees(cardTotal(e, options))}</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end" }}>
+            <div style={{ background: C.pink, border: "2px solid #000", borderRadius: 10, padding: "10px 14px", boxShadow: shadow(3), textAlign: "right" }}>
+              <div style={{ fontSize: 11, fontWeight: 900 }}>SPENDS UP TO</div>
+              <div style={{ fontSize: 24, fontWeight: 900 }}>{rupees(cardTotal(e, options))}</div>
+            </div>
+            <button type="button" aria-expanded={expanded} onClick={() => setExpanded(x => !x)} data-testid="button-toggle-event-card"
+              style={{ ...button(expanded ? C.yellow : "#fff", "sm"), boxShadow: shadow(2) }}>
+              {expanded ? "Close ▲" : "Ad text, creatives, budget ▼"}
+            </button>
           </div>
         )}
       </div>
+      {editable && !live && !expanded && problems.length > 0 && (
+        <div style={{ marginTop: 8, fontSize: 12, fontWeight: 800, color: C.red }}>
+          NEEDS SETUP: {problems[0]}{problems.length > 1 ? ` (+${problems.length - 1} more)` : ""}
+        </div>
+      )}
 
       {live ? (
         <div style={{ marginTop: 16, display: "grid", gap: 10 }}>
@@ -251,7 +266,7 @@ export default function MetaEventCard({
           </div>
           {live.warnings.map((w, i) => <div key={i} style={{ color: C.amber, fontWeight: 700, fontSize: 13 }}>⚠ {w}</div>)}
         </div>
-      ) : editable && (
+      ) : editable && expanded && (
         <div style={{ marginTop: 16, display: "grid", gap: 14 }}>
           <AdText e={e} options={options} onCommit={onCommit} />
 
