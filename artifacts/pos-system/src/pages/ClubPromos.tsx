@@ -1,9 +1,9 @@
 // Boss → Messaging → HOD Club → Promos. WhatsApp promo dashboard (from 96864 44906 only).
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addOptOuts, campaignDetail, firstName, FOOTER, getWorkspace, GROUP_LABEL, launch, launchPreview, pauseCampaign,
   previewAudience, refreshCustomers, refreshTemplates, resumeCampaign, saveTemplate, setPrice, STATE_LABEL, submitTemplate,
-  testTemplate, type AudienceFilter, type AudiencePreview, type ButtonType, type Group, type LaunchPreview, type Period,
+  testTemplate, uploadPromoMedia, MEDIA_RULES, type MediaKind, type AudienceFilter, type AudiencePreview, type ButtonType, type Group, type LaunchPreview, type Period,
   type PromoCampaign, type PromoDraft, type PromoTemplate, type PromoWorkspace,
 } from "@/lib/club-promo";
 
@@ -22,9 +22,13 @@ function StatusBadge({ status }: { status: string }) {
   return <span className={`border-2 border-black px-2 py-0.5 text-[10px] font-black uppercase ${colour}`}>{label}</span>;
 }
 
-function Bubble({ body, button, name = "Priya" }: { body: string; button?: PromoDraft["button"]; name?: string }) {
+function Bubble({ body, button, name = "Priya", mediaKind, mediaSrc }: { body: string; button?: PromoDraft["button"]; name?: string; mediaKind?: MediaKind; mediaSrc?: string }) {
   return (
     <div className="bg-[#E7FFDB] border-2 border-black p-3 text-sm whitespace-pre-wrap max-w-sm" data-testid="promo-preview-bubble">
+      {mediaKind && (mediaSrc
+        ? (mediaKind === "VIDEO" ? <video src={mediaSrc} className="w-full mb-2 border border-black/20" muted controls playsInline />
+          : <img src={mediaSrc} alt="" className="w-full mb-2 border border-black/20" />)
+        : <div className="mb-2 h-24 border border-dashed border-black/40 flex items-center justify-center text-xs font-bold">{mediaKind === "VIDEO" ? "VIDEO" : "PHOTO"}</div>)}
       {body.replace(/\{\{1\}\}/g, firstName(name)) || "Your message…"}
       <div className="mt-2 text-xs text-gray-600">{FOOTER}</div>
       {button && button.type !== "NONE" && <div className="mt-2 border-t border-black/20 pt-2 text-center text-[#027EB5] font-bold">{button.text || "Button"}</div>}
@@ -269,6 +273,24 @@ function TemplatesPanel({ ws, reload, onError }: { ws: PromoWorkspace; reload: (
     try { await fn(); } catch (e) { onError((e as Error).message); } finally { setBusy(""); }
   };
   const usesName = /\{\{1\}\}/.test(draft.body);
+  // Optional photo/video on top of the message (uploaded only when sending for approval).
+  const [mediaKind, setMediaKind] = useState<MediaKind | null>(null);
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [mediaSrc, setMediaSrc] = useState("");
+  const [progress, setProgress] = useState(0);
+  const fileRef = useRef<HTMLInputElement>(null);
+  useEffect(() => () => { if (mediaSrc) URL.revokeObjectURL(mediaSrc); }, [mediaSrc]);
+  const pickKind = (k: MediaKind | null) => {
+    setMediaKind(k); setMediaFile(null); setMediaSrc("");
+    if (k) setTimeout(() => fileRef.current?.click(), 0);
+  };
+  const pickFile = (f: File | undefined) => {
+    if (!f || !mediaKind) return;
+    const rule = MEDIA_RULES[mediaKind];
+    if (!rule.types.includes((f.type || "").toLowerCase())) { onError(mediaKind === "VIDEO" ? "Choose an MP4 video." : "Choose a JPG or PNG photo."); return; }
+    if (f.size > rule.maxBytes) { onError(`Too big. WhatsApp allows ${rule.hint}.`); return; }
+    onError(""); setMediaFile(f); setMediaSrc(URL.createObjectURL(f));
+  };
   const setButton = (patch: Partial<PromoDraft["button"]>) => setDraft(d => ({ ...d, button: { ...d.button, ...patch } }));
   return (
     <div className="grid gap-3 md:grid-cols-[1fr_1fr]">
@@ -287,10 +309,24 @@ function TemplatesPanel({ ws, reload, onError }: { ws: PromoWorkspace; reload: (
           {draft.button.type === "URL" && <input className={INPUT} value={draft.button.url || ""} placeholder="https://hodclub.in/" onChange={e => setButton({ url: e.target.value })} data-testid="input-button-url" />}
           {draft.button.type === "PHONE" && <input className={INPUT} value={draft.button.phone || ""} placeholder="9686444906" onChange={e => setButton({ phone: e.target.value })} data-testid="input-button-phone" />}
         </div>
-        <Bubble body={draft.body} button={draft.button} name={usesName ? "Priya" : ""} />
-        <button className={`${BTN} bg-[#FF90E8] w-full`} disabled={!!busy}
+        <div><label className={LABEL}>Photo / video on top (optional)</label>
+          <div className="flex gap-2 mb-2">
+            {([[null, "None"], ["IMAGE", "Photo"], ["VIDEO", "Video"]] as [MediaKind | null, string][]).map(([k, l]) => (
+              <button key={l} className={`${BTN} py-1 ${mediaKind === k ? "bg-black text-white" : "bg-white"}`} disabled={!!busy} onClick={() => pickKind(k)} data-testid={`button-media-${l.toLowerCase()}`}>{l}</button>))}
+          </div>
+          <input ref={fileRef} type="file" className="hidden" accept={mediaKind ? MEDIA_RULES[mediaKind].accept : ""} onChange={e => { pickFile(e.target.files?.[0]); e.target.value = ""; }} data-testid="input-media-file" />
+          {mediaKind && <div className="text-[11px] text-gray-600 flex items-center gap-2 flex-wrap">
+            <span>{mediaFile ? `${mediaFile.name} (${(mediaFile.size / 1048576).toFixed(1)} MB)` : MEDIA_RULES[mediaKind].hint}</span>
+            <button className="font-bold underline" disabled={!!busy} onClick={() => fileRef.current?.click()} data-testid="button-media-choose">{mediaFile ? "Change" : "Choose file"}</button>
+            {busy === "save" && mediaFile && progress < 100 && <span className="font-bold">Uploading {progress}%</span>}
+          </div>}
+        </div>
+        <Bubble body={draft.body} button={draft.button} name={usesName ? "Priya" : ""} mediaKind={mediaKind || undefined} mediaSrc={mediaSrc} />
+        <button className={`${BTN} bg-[#FF90E8] w-full`} disabled={!!busy || (!!mediaKind && !mediaFile)}
           onClick={() => act("save", async () => {
-            const t = await saveTemplate(draft);
+            setProgress(0);
+            const media = mediaKind && mediaFile ? await uploadPromoMedia(mediaFile, mediaKind, setProgress) : undefined;
+            const t = await saveTemplate({ ...draft, media });
             const sent = await submitTemplate(t.id);
             setNote(sent.status === "REJECTED" ? "Meta refused it. See the reason in the list." : "Sent to Meta for approval. Usually a few minutes to a few hours.");
             await reload();
@@ -305,6 +341,7 @@ function TemplatesPanel({ ws, reload, onError }: { ws: PromoWorkspace; reload: (
         {list.map(t => (
           <div key={t.id} className="border-2 border-black p-3 bg-[#F4F4F0]" data-testid={`card-template-${t.id}`}>
             <div className="flex items-center justify-between gap-2 mb-1"><div className="font-bold">{t.label}</div><StatusBadge status={t.status} /></div>
+            {t.media && <div className="text-[10px] font-black uppercase mb-1">{t.media.kind === "VIDEO" ? "With video" : "With photo"}{t.media.url && <> · <a className="underline" href={t.media.url} target="_blank" rel="noreferrer">view</a></>}</div>}
             <div className="text-xs whitespace-pre-wrap line-clamp-4">{t.body}</div>
             {t.reason && <div className="text-xs mt-1 text-[#B42318] font-bold">{t.reason}</div>}
             {t.status === "APPROVED" && t.actualCategory && t.actualCategory !== "MARKETING" && <div className="text-xs mt-1 font-bold">Meta changed the category to {t.actualCategory}; it cannot be used for promos.</div>}

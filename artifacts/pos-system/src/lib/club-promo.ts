@@ -5,9 +5,12 @@ import { auth } from "./firebase";
 const ENDPOINT = "https://asia-south1-hod-tickets.cloudfunctions.net/clubPromoAdmin";
 
 export type ButtonType = "NONE" | "URL" | "PHONE";
+export type MediaKind = "IMAGE" | "VIDEO";
+export interface PromoMedia { kind: MediaKind; storagePath: string; url?: string }
 export interface PromoDraft {
   label: string; body: string; examples: string[];
   button: { type: ButtonType; text: string; url?: string; phone?: string };
+  media?: PromoMedia;
 }
 export interface PromoTemplate extends PromoDraft {
   id: string; name: string; status: string; reason?: string; actualCategory?: string; matches?: boolean; createdAtMs: number;
@@ -106,6 +109,28 @@ export const pauseCampaign = (campaignId: string) => call("pause", { campaignId 
 export const resumeCampaign = (campaignId: string) => call("resume", { campaignId });
 export const addOptOuts = (numbers: string) => call<{ added: number }>("optout_add", { numbers });
 export const setPrice = (priceInr: number) => call("price_set", { priceInr });
+
+/** WhatsApp limits: photo JPG/PNG up to 5 MB, video MP4 up to 16 MB. */
+export const MEDIA_RULES: Record<MediaKind, { accept: string; types: string[]; maxBytes: number; hint: string }> = {
+  IMAGE: { accept: "image/jpeg,image/png", types: ["image/jpeg", "image/png"], maxBytes: 5 * 1024 * 1024, hint: "JPG or PNG, up to 5 MB" },
+  VIDEO: { accept: "video/mp4", types: ["video/mp4"], maxBytes: 16 * 1024 * 1024, hint: "MP4, up to 16 MB" },
+};
+export async function uploadPromoMedia(file: File, kind: MediaKind, onProgress: (percent: number) => void): Promise<PromoMedia> {
+  const rule = MEDIA_RULES[kind], type = (file.type || "").toLowerCase();
+  if (!rule.types.includes(type)) throw new PromoError("template_invalid", kind === "VIDEO" ? "Choose an MP4 video." : "Choose a JPG or PNG photo.");
+  if (!file.size || file.size > rule.maxBytes) throw new PromoError("template_invalid", `Too big. WhatsApp allows ${rule.hint}.`);
+  const s = await call<{ uploadUrl: string; storagePath: string }>("media_start", { mimeType: type, size: file.size, filename: file.name });
+  await new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", s.uploadUrl);
+    xhr.setRequestHeader("Content-Type", type);
+    xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
+    xhr.onload = () => xhr.status === 200 || xhr.status === 201 ? resolve() : reject(new PromoError("network", `Upload did not finish (${xhr.status}). Try again.`));
+    xhr.onerror = () => reject(new PromoError("network", "Upload interrupted. Check the connection and try again."));
+    xhr.send(file);
+  });
+  return { kind, storagePath: s.storagePath };
+}
 
 export const FOOTER = "Reply STOP to stop HOD offers";
 export const GROUP_LABEL: Record<Group, string> = {
