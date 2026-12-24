@@ -85,6 +85,8 @@ export type EventOptions = {
   websiteUrl: string;
   enablePost: boolean;
   postUpload?: CarouselImage | null;
+  enableStory?: boolean;
+  storyUpload?: CarouselImage | null;
   enableReels: boolean;
   enableCarousel: boolean;
   useDriveReel: boolean;
@@ -97,7 +99,7 @@ export const CAROUSEL_MAX_BYTES = 30 * 1024 * 1024;
 
 // Fixed, reviewed text only; backend responses never reach the screen verbatim.
 const MESSAGES: Record<string, string> = {
-  invalid_multi_event: "Check the campaign title, selected upcoming events, one reel, budget and schedule. Stop no later than the final event date.",
+  invalid_multi_event: "Check the campaign title, selected upcoming events, creative uploads, budget and schedule. Stop no later than the final event date.",
   group_already_published: "This campaign is already published or awaiting review. Reload to see its status; do not create a second copy.",
   group_title_taken: "Another campaign uses this title. Open that saved campaign or choose a different title.",
   forbidden: "Meta ads planning needs a signed-in Boss account.",
@@ -284,7 +286,7 @@ export type GroupPreview = {
   start: string; end: string; totalBudget: number;
 };
 export const groupList = (month: string) =>
-  post<{ groups: MultiEventGroup[]; live: GroupLiveRecord[]; upcoming: PlannedEvent[] }>({ action: "groupList", month });
+  post<{ groups: MultiEventGroup[]; live: GroupLiveRecord[]; groupCreatives?: boolean; upcoming: PlannedEvent[] }>({ action: "groupList", month });
 export const groupSave = (group: MultiEventGroup) => post<{ group: MultiEventGroup }>({ action: "groupSave", group });
 export const groupPreview = (group: MultiEventGroup) => post<{ preview: GroupPreview }>({ action: "groupPreview", group });
 export const groupPublish = (group: MultiEventGroup) =>

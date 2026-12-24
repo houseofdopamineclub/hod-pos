@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  adsManagerLink, groupList, groupPreview, groupPublish, groupSave, liveTotalOf, setLiveStatus, uploadMetaReel,
+  uploadCarouselImage, type CarouselImage, adsManagerLink, groupList, groupPreview, groupPublish, groupSave, liveTotalOf, setLiveStatus, uploadMetaReel,
   type EventOptions, type GroupLiveRecord, type MonthPlan, type MultiEventGroup, type PlannedEvent,
 } from "@/lib/meta-ads";
 import { defaultOptions, optionProblems, rupees } from "./meta-options";
 import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
 
-// One reel promoting 2–6 real events across calendar months. Nothing is sent to
+// One campaign promoting 2–6 real events across calendar months. Nothing is sent to
 // Meta until the owner saves, reviews the current server preview and confirms.
 
 const DEFAULT_TITLE = "HOD ANNIVERSARY WEEK";
@@ -24,21 +24,21 @@ const fmt = (iso: string) => {
   return Number.isFinite(t) ? new Date(t).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "(not set)";
 };
 
-/** Reel-only, campaign budget, messaging destination, exactly one uploaded reel. */
+/** Shared campaign budget and messaging destination; at most one uploaded reel. */
 function force(o: EventOptions): EventOptions {
   const reel = o.reelUploads.find(r => r.enabled) ?? o.reelUploads[0];
   const reelUploads = reel ? [{ ...reel, enabled: true }] : [];
   return {
-    ...o, destination: "messaging", budgetMode: "campaign", enablePost: false, postUpload: null,
+    ...o, destination: "messaging", budgetMode: "campaign",
     postBudget: Math.max(100, o.postBudget || 0), // Legacy validator; disabled post contributes zero.
-    enableCarousel: false, carouselCards: [], enableReels: true, useDriveReel: false, reelUploads,
+    useDriveReel: false, reelUploads,
     reelUpload: reel ? { storagePath: reel.storagePath, name: reel.name } : null, reelAllDays: true,
   };
 }
 
 function blankGroup(plan: MonthPlan, first?: PlannedEvent): MultiEventGroup {
   const base = first ? defaultOptions(first) : null;
-  const options = force(base ? { ...base, reelUploads: [], campaignBudget: Math.max(100, base.campaignBudget || 0) } : {
+  const options = force(base ? { ...base, enableCarousel: false, carouselCards: [], enablePost: false, postUpload: null, enableReels: true, reelUploads: [], campaignBudget: Math.max(100, base.campaignBudget || 0) } : {
     postBudget: 0, reelBudget: 0, startDaysBefore: 7, endTime: "23:00", reelAllDays: true,
     copy: { headline: DEFAULT_TITLE, primaryText: DEFAULT_INTRO, description: "" },
     budgetMode: "campaign", campaignBudget: 1000, carouselBudget: 0, destination: "messaging",
@@ -71,7 +71,7 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
   const openedInitial = useRef(false);
   // Local preview of the chosen file; revoke the object URL when replaced/unmounted.
   useEffect(() => () => { if (file) URL.revokeObjectURL(file.url); }, [file]);
-  const [busy, setBusy] = useState<"" | "save" | "preview" | "publish" | "status" | "upload">("");
+  const [busy, setBusy] = useState<"image" | "" | "save" | "preview" | "publish" | "status" | "upload">("");
   const [pct, setPct] = useState(0);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
@@ -80,7 +80,7 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
     setListState("loading"); setListError("");
     try {
       const r = await groupList(plan.monthKey);
-      if (!Array.isArray(r.upcoming)) throw Error("Update the Firebase Meta Ads function first, then reload.");
+      if (!r.groupCreatives || !Array.isArray(r.upcoming)) throw Error("Update the Firebase Meta Ads function first, then reload.");
       setUpcoming(r.upcoming);
       setGroups(r.groups); setLives(r.live); setListState("ok");
       if (!openedInitial.current && initialGroupId) {
@@ -95,7 +95,10 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
   const edit = (p: Partial<MultiEventGroup>) => {
     setG(prev => (prev ? { ...prev, ...p } : prev)); setDirty(true); setNote("");
   };
-  const editOpt = (p: Partial<EventOptions>) => g && edit({ options: force({ ...g.options, ...p }) });
+  const editOpt = (p: Partial<EventOptions>) => {
+    setG(prev => prev && ({ ...prev, options: force({ ...prev.options, ...p }) }));
+    setDirty(true); setNote("");
+  };
 
   const live = g?.id ? lives.find(l => l.groupId === g.id || l.eventId === g.id) ?? null : null;
   const readOnly = !!live;
@@ -113,9 +116,12 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
     else if (e <= s + 3600000) problems.push("Stop time must be at least an hour after start.");
     else if (e <= Date.now()) problems.push("Stop time is already over.");
     else if (lastDate && e > Date.parse(`${lastDate}T23:59:00+05:30`)) problems.push(`Stop by 11:59 PM IST on ${lastDate}.`);
-    if (!reel) problems.push("Upload the reel.");
+    const o = g.options;
+    if (o.enableReels && !reel) problems.push("Upload a reel or turn Reel off.");
+    if (o.enablePost && !o.postUpload) problems.push("Upload a feed image.");
+    if (o.enableStory && !o.storyUpload) problems.push("Upload a story image.");
     const first = g.eventIds.map(id => byId.get(id)).find(Boolean);
-    if (first) optionProblems({ ...first, reel: null }, g.options)
+    if (first) optionProblems({ ...first, reel: null }, { ...o, enablePost: !!(o.enablePost || o.enableStory), postUpload: o.enablePost ? o.postUpload : o.storyUpload })
       .filter(p => !/ad window/i.test(p)).forEach(p => problems.push(p));
     else if (!Number.isInteger(g.options.campaignBudget) || g.options.campaignBudget < 100) problems.push("Campaign budget must be a whole number of at least ₹100.");
   }
@@ -151,7 +157,7 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
       tone: "publish",
       title: `Publish "${g.title}" to Meta now?`,
       lines: [
-        `One reel for ${preview.events.length} events: ${preview.events.map(e => `${e.title} (${e.date})`).join(", ")}.`,
+        `${formats(g.options).join(" + ")} for ${preview.events.length} events: ${preview.events.map(e => `${e.title} (${e.date})`).join(", ")}.`,
         "Destination: WhatsApp + Instagram messages.",
         `Runs ${fmt(preview.start)} to ${fmt(preview.end)}.`,
         `Ads go LIVE immediately and can spend up to ${rupees(preview.totalBudget)} in total.`,
@@ -169,7 +175,7 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
   }
   async function changeStatus(status: "ACTIVE" | "PAUSED") {
     if (!live) return;
-    if (status === "PAUSED" && !(await metaConfirm({ tone: "neutral", title: `Pause "${g?.title}"?`, lines: ["The reel stops spending until you press Resume."], okLabel: "Pause ads" }))) return;
+    if (status === "PAUSED" && !(await metaConfirm({ tone: "neutral", title: `Pause "${g?.title}"?`, lines: ["The campaign stops spending until you press Resume."], okLabel: "Pause ads" }))) return;
     setBusy("status"); setErr(""); setNote("");
     try {
       const r = await setLiveStatus(live.eventId, live.date, status);
@@ -206,14 +212,14 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
 
   return (
     <div style={{ ...box(C.sky), marginTop: 20 }} data-testid="section-multi-event">
-      <button type="button" style={{ ...button("#fff"), marginBottom: 14 }} disabled={busy === "publish" || busy === "upload"} onClick={back} data-testid="button-back-meta">&larr; Back to Meta Ads</button>
+      <button type="button" style={{ ...button("#fff"), marginBottom: 14 }} disabled={!!busy} onClick={back} data-testid="button-back-meta">&larr; Back to Meta Ads</button>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
         <div>
           <h2 style={{ ...sectionTitle, fontSize: 24 }}>Multi-event campaign</h2>
-          <div style={{ fontSize: 13, fontWeight: 700 }}>One reel for 2–6 upcoming events across months. WhatsApp + Instagram messages.</div>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>One campaign for 2–6 upcoming events across months. WhatsApp + Instagram messages.</div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button type="button" style={button("#fff", "sm")} disabled={listState === "loading"} onClick={reload} data-testid="button-group-reload">{listState === "loading" ? "Loading…" : "Reload list"}</button>
+          <button type="button" style={button("#fff", "sm")} disabled={!!busy || listState === "loading"} onClick={reload} data-testid="button-group-reload">{listState === "loading" ? "Loading…" : "Reload list"}</button>
           <button type="button" style={button(C.yellow, "sm")} disabled={!!busy || listState !== "ok"} onClick={startNew} data-testid="button-group-new">New campaign</button>
         </div>
       </div>
@@ -298,7 +304,9 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
           </div>
           {lastDate && <div style={{ fontSize: 12, fontWeight: 700 }}>Last selected event: {lastDate} · Draft filed under {g.month}</div>}
 
-          <div style={{ border: "2px solid #000", borderRadius: 10, padding: 12, background: C.cream }}>
+          <GroupArtwork options={g.options} locked={readOnly} busy={!!busy} change={editOpt}
+            uploading={on => setBusy(on ? "image" : "")} error={setErr} />
+          {g.options.enableReels && <div style={{ border: "2px solid #000", borderRadius: 10, padding: 12, background: C.cream }}>
             <span style={fieldLabel}>Reel (uploaded once, used for all selected events)</span>
             <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
               {!readOnly && (
@@ -318,13 +326,13 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
                 <div style={{ height: "100%", width: "100%", background: C.green, transform: `scaleX(${pct / 100})`, transformOrigin: "left", transition: "transform .2s" }} />
               </div>
             )}
-            {readOnly && <div style={{ fontSize: 12, fontWeight: 700, marginTop: 6 }}>Published campaigns can't change their reel here.</div>}
+            {readOnly && <div style={{ fontSize: 12, fontWeight: 700, marginTop: 6 }}>Published creatives are read-only.</div>}
             {reelSrc && (
               <video key={reelSrc} src={reelSrc} controls playsInline preload="metadata" onError={() => setVideoErr(true)} onLoadedData={() => setVideoErr(false)}
                 style={{ display: "block", marginTop: 10, width: "100%", maxWidth: 260, aspectRatio: "9 / 16", background: "#111", border: "2px solid #000", borderRadius: 8 }} data-testid="video-group-reel" />
             )}
             {reelSrc && videoErr && <div style={{ fontSize: 12, fontWeight: 800, color: C.amber, marginTop: 6 }}>This browser can't play this video (common with some MOV/HEVC files). The upload is still fine for Meta.</div>}
-          </div>
+          </div>}
 
           <div style={{ display: "grid", gap: 10 }}>
             <label><span style={fieldLabel}>Headline ({g.options.copy.headline.length}/255)</span>
@@ -377,4 +385,83 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
       {note && !err && <div role="status" style={msgBox(C.mint)}>{note}</div>}
     </div>
   );
+}
+
+const choices = [
+  ["enableReels", "Reel", "MP4 / MOV"], ["enablePost", "Insta post", "1:1 or 4:5"],
+  ["enableStory", "Insta story", "9:16"], ["enableCarousel", "Carousel", "2–10 cards"],
+] as const;
+const formats = (o: EventOptions) => choices.filter(([key]) => o[key]).map(([key, name]) =>
+  key === "enableCarousel" ? `${name} (${o.carouselCards.length} cards)` : name);
+
+function GroupArtwork({options: o, locked, busy, change, uploading, error}: {
+  options: EventOptions; locked: boolean; busy: boolean; change: (patch: Partial<EventOptions>) => void;
+  uploading: (on: boolean) => void; error: (message: string) => void;
+}) {
+  const [progress, setProgress] = useState("");
+  const cards = o.carouselCards;
+  const disabled = locked || busy;
+  type Slot = "postUpload" | "storyUpload" | "carouselCards";
+  async function add(slot: Slot, files: File[]) {
+    if (!files.length || disabled) return;
+    const multi = slot === "carouselCards";
+    if (multi && files.length + cards.length > 10) return error(`You can add ${10 - cards.length} more cards.`);
+    uploading(true); error("");
+    try {
+      const images: CarouselImage[] = [];
+      for (const file of files) {
+        setProgress(`Uploading ${images.length + 1} of ${files.length} · ${file.name}`);
+        const img = new Image();
+        img.src = URL.createObjectURL(file);
+        try {
+          await img.decode();
+          const ratio = img.naturalWidth / img.naturalHeight;
+          const allowed = multi ? [1] : slot === "storyUpload" ? [9/16] : [1, 4/5];
+          if (!allowed.some(r => Math.abs(ratio - r) < 0.01)) throw Error(`${file.name}: use ${multi ? "square" : slot === "storyUpload" ? "9:16" : "square or 4:5"} artwork.`);
+        } finally { URL.revokeObjectURL(img.src); }
+        images.push(await uploadCarouselImage(file));
+      }
+      change(multi ? {carouselCards: [...cards, ...images]} : {[slot]: images[0]});
+    } catch (e: any) { error(`Upload failed. Previous artwork kept. ${e.message}`); }
+    finally { uploading(false); setProgress(""); }
+  }
+  function choose(slot: Slot, title: string) {
+    return !locked && <label style={{...button(C.yellow, "sm"), display:"inline-block", opacity:busy ? 0.5 : 1}}>
+      {title}<input hidden type="file" disabled={disabled} multiple={slot === "carouselCards"} accept="image/jpeg,image/png"
+        data-testid={`group-${slot}`} onChange={e => {const files = Array.from(e.target.files ?? []); e.target.value = ""; void add(slot, files);}} />
+    </label>;
+  }
+  function move(i: number, step: number) {
+    const next = [...cards];
+    next.splice(i + step, 0, ...next.splice(i, 1)); change({carouselCards: next});
+  }
+  return <section style={{...box("#fff", 2), marginBottom:0, display:"grid", gap:12, minWidth:0}}>
+    <div><div style={fieldLabel}>Ad formats</div><div style={{fontSize:13,fontWeight:700}}>Choose one or more. All formats share the campaign budget.</div></div>
+    <div style={{display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(min(145px,100%),1fr))", gap:8}}>
+      {choices.map(([key,title,hint]) => <label key={key} style={{background:o[key] ? C.mint : C.paper, padding:10, border:"2px solid", borderRadius:8, cursor:disabled ? "default" : "pointer"}}>
+        <input type="checkbox" disabled={disabled} checked={!!o[key]} onChange={e => change({[key]:e.target.checked})} data-testid={`group-${key}`} style={{accentColor:"black"}} /> <strong>{title}</strong>
+        <div style={{fontSize:12, marginTop:4, fontWeight:700}}>{hint}</div>
+      </label>)}
+    </div>
+    {(o.enablePost || o.enableStory || o.enableCarousel) && <div style={{fontSize:13}}>JPG or PNG · Up to 30 MB per image. Only checked formats will run.</div>}
+    <div style={{display:"flex",flexWrap:"wrap",gap:10}}>
+      {([['postUpload',o.enablePost,'Feed · 1080 × 1080 or 1080 × 1350'],['storyUpload',o.enableStory,'Story · 1080 × 1920']] as const).map(([key,show,title])=>show &&
+        <div key={key} style={{flex:"1 1 220px",minWidth:0,background:C.cream,border:"2px solid",padding:12,borderRadius:8}}>
+          <div style={{fontWeight:800,marginBottom:10,fontSize:13}}>{title}</div>
+          {o[key] && <div style={{overflowWrap:"anywhere",fontSize:13,marginBottom:10}}><img src={o[key]?.url} alt={title} style={{display:"block",maxWidth:"100%",maxHeight:190}}/>{o[key]?.name}</div>}
+          {choose(key, `${o[key] ? "Replace" : "Choose"} ${key === "postUpload" ? "post" : "story"}`)}
+        </div>)}
+    </div>
+    {o.enableCarousel && <div><div style={{fontWeight:800,fontSize:13,marginBottom:10}}>Carousel · {cards.length}/10 cards · 1080 × 1080 each</div>
+      <div style={{display:"flex",gap:12,flexWrap:"wrap"}}>{cards.map((card,i)=><div key={card.storagePath} style={{width:150, maxWidth:"100%", overflowWrap:"anywhere",fontSize:12,fontWeight:700, marginBottom:10}}>
+        <img src={card.url} alt={`Card ${i+1}`} style={{width:"100%",aspectRatio:"1",objectFit:"contain",border:"2px solid",borderRadius:6}}/>
+        <div>{i+1}. {card.name}</div>
+        {!locked && <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:6}}>
+          {[-1,1].map(step=><button key={step} type="button" style={button("#fff","sm")} disabled={busy || !cards[i+step]} aria-label={`Move card ${i+1} ${step<0?"earlier":"later"}`} onClick={()=>move(i,step)}>{step<0?"←":"→"}</button>)}
+          <button type="button" disabled={busy} style={button(C.pink,"sm")} onClick={()=>change({carouselCards:cards.filter((_,j)=>j!==i)})}>Remove</button>
+        </div>}
+      </div>)}</div>{cards.length<10 && choose("carouselCards","Add cards")}
+    </div>}
+    {progress && <div role="status" style={{overflowWrap:"anywhere"}}>{progress}</div>}
+  </section>;
 }
