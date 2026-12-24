@@ -7,7 +7,7 @@ import { defaultOptions, optionProblems, rupees } from "./meta-options";
 import { C, box, button, chip, fieldLabel, input, sectionTitle } from "./meta-ui";
 import { metaConfirm } from "./meta-confirm";
 
-// One reel promoting 2–6 real events of the selected month. Nothing is sent to
+// One reel promoting 2–6 real events across calendar months. Nothing is sent to
 // Meta until the owner saves, reviews the current server preview and confirms.
 
 const DEFAULT_TITLE = "HOD ANNIVERSARY WEEK";
@@ -51,8 +51,14 @@ function blankGroup(plan: MonthPlan, first?: PlannedEvent): MultiEventGroup {
 
 export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }: { plan: MonthPlan; initialGroupId?: string; onBack: () => void }) {
   const today = new Date(Date.now() + IST).toISOString().slice(0, 10);
-  const byId = useMemo(() => new Map(plan.events.map(e => [e.eventId, e])), [plan]);
-  const selectable = plan.events.filter(e => e.status !== "finished" && e.date >= today);
+  const [upcoming, setUpcoming] = useState<PlannedEvent[]>([]);
+  const [filter, setFilter] = useState<"all" | "this" | "next">("all");
+  const thisMonth = today.slice(0, 7);
+  const nextMonth = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 7);
+  const selectable = useMemo(() => upcoming.filter(e => e.status !== "finished" && e.date >= today)
+    .sort((a,b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title)), [upcoming, today]);
+  const byId = useMemo(() => new Map(selectable.map(e => [e.eventId, e])), [selectable]);
+  const visible = selectable.filter(e => filter === "all" || e.date.startsWith(filter === "this" ? thisMonth : nextMonth));
 
   const [groups, setGroups] = useState<MultiEventGroup[]>([]);
   const [lives, setLives] = useState<GroupLiveRecord[]>([]);
@@ -74,6 +80,8 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
     setListState("loading"); setListError("");
     try {
       const r = await groupList(plan.monthKey);
+      if (!Array.isArray(r.upcoming)) throw Error("Update the Firebase Meta Ads function first, then reload.");
+      setUpcoming(r.upcoming);
       setGroups(r.groups); setLives(r.live); setListState("ok");
       if (!openedInitial.current && initialGroupId) {
         openedInitial.current = true;
@@ -97,12 +105,14 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
   const problems: string[] = [];
   if (g) {
     if (g.eventIds.length < 2 || g.eventIds.length > 6) problems.push("Choose 2 to 6 events.");
+    if (g.eventIds.some(id => !byId.has(id))) problems.push("Remove unavailable events before saving.");
     if (!g.title.trim() || g.title.length > 40) problems.push("Title is required (max 40 characters).");
     if (!g.intro.trim() || g.intro.length > 300) problems.push("Intro is required (max 300 characters).");
     const s = Date.parse(g.startAt), e = Date.parse(g.endAt);
     if (!Number.isFinite(s) || !Number.isFinite(e)) problems.push("Set both start and stop times.");
     else if (e <= s + 3600000) problems.push("Stop time must be at least an hour after start.");
     else if (e <= Date.now()) problems.push("Stop time is already over.");
+    else if (lastDate && e > Date.parse(`${lastDate}T23:59:00+05:30`)) problems.push(`Stop by 11:59 PM IST on ${lastDate}.`);
     if (!reel) problems.push("Upload the reel.");
     const first = g.eventIds.map(id => byId.get(id)).find(Boolean);
     if (first) optionProblems({ ...first, reel: null }, g.options)
@@ -112,10 +122,12 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
 
   function startNew() {
     setFile(null); setVideoErr(false);
-    const first = selectable[0];
+    setFilter("all");
+    const first = plan.events.find(e => byId.has(e.eventId));
     setG(blankGroup(plan, first)); setDirty(true); setErr(""); setNote("");
   }
   function open(x: MultiEventGroup) {
+    setFilter("all");
     setFile(null); setVideoErr(false);
     setG({ ...x, options: force(x.options) }); setDirty(false); setErr(""); setNote("");
   }
@@ -198,11 +210,11 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
         <div>
           <h2 style={{ ...sectionTitle, fontSize: 24 }}>Multi-event campaign</h2>
-          <div style={{ fontSize: 13, fontWeight: 700 }}>One reel linked to 2–6 events of {plan.monthKey}. Destination: WhatsApp + Instagram messages.</div>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>One reel for 2–6 upcoming events across months. WhatsApp + Instagram messages.</div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button type="button" style={button("#fff", "sm")} disabled={listState === "loading"} onClick={reload} data-testid="button-group-reload">{listState === "loading" ? "Loading…" : "Reload list"}</button>
-          <button type="button" style={button(C.yellow, "sm")} disabled={!!busy} onClick={startNew} data-testid="button-group-new">New campaign</button>
+          <button type="button" style={button(C.yellow, "sm")} disabled={!!busy || listState !== "ok"} onClick={startNew} data-testid="button-group-new">New campaign</button>
         </div>
       </div>
 
@@ -211,7 +223,7 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
           <div role="alert" style={msgBox("#FFD6DC")}>Couldn't load saved multi-event campaigns: {listError}
             <button type="button" style={{ ...button("#fff", "sm"), marginLeft: 8 }} onClick={reload}>Retry</button></div>
         )}
-        {listState === "ok" && groups.length === 0 && <div style={{ fontSize: 13, fontWeight: 700 }}>No saved multi-event campaigns for this month yet.</div>}
+        {listState === "ok" && groups.length === 0 && <div style={{ fontSize: 13, fontWeight: 700 }}>No saved campaigns for {plan.monthKey} yet.</div>}
         {listState === "ok" && groups.length > 0 && (
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {groups.map(x => {
@@ -245,9 +257,18 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
 
           <div>
             <span style={fieldLabel}>Events ({g.eventIds.length} of 2–6 selected)</span>
-            {selectable.length === 0 && <div style={{ fontSize: 13, fontWeight: 700 }}>No upcoming events this month.</div>}
+            <div role="group" aria-label="Filter event dates" style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "8px 0 12px" }}>
+              {([ ["all", "All upcoming events"], ["this", "This month"], ["next", "Next month"] ] as const).map(([key, label]) => (
+                <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}
+                  style={button(filter === key ? C.yellow : "#fff", "sm")} data-testid={`filter-group-${key}`}>{label}</button>
+              ))}
+            </div>
+            {g.eventIds.length > 0 && <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+              Selected dates: {selectable.filter(e => g.eventIds.includes(e.eventId)).map(e => e.date).join(" · ") || "—"}
+            </div>}
+            {visible.length === 0 && <div style={{ fontSize: 13, fontWeight: 700 }}>No upcoming events in this view.</div>}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 8 }}>
-              {selectable.map(e => {
+              {visible.map(e => {
                 const on = g.eventIds.includes(e.eventId);
                 return (
                   <label key={e.eventId} style={{ display: "flex", gap: 8, alignItems: "center", padding: 8, border: "2px solid #000", borderRadius: 8, background: on ? C.mint : "#fff", fontWeight: 700, fontSize: 13, cursor: readOnly ? "default" : "pointer" }}>
@@ -260,7 +281,7 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
             </div>
             {g.eventIds.filter(id => !selectable.some(e => e.eventId === id)).map(id => (
               <div key={id} style={{ fontSize: 13, fontWeight: 700, marginTop: 6 }}>
-                Saved: {byId.get(id) ? `${byId.get(id)!.date} · ${byId.get(id)!.title} (past/finished)` : `event ${id} (not in this month's plan)`}
+                Unavailable: {id} (finished or no longer published)
                 {!readOnly && <button type="button" style={{ ...button("#fff", "sm"), marginLeft: 8 }} onClick={() => toggle(id, false)}>Remove</button>}
               </div>
             ))}
@@ -275,7 +296,7 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
               <input type="number" min={100} step={100} style={{ ...input, width: "100%", background: C.pink }} disabled={readOnly} value={g.options.campaignBudget}
                 onChange={e => editOpt({ campaignBudget: e.target.value === "" ? 0 : Math.trunc(Number(e.target.value)) })} data-testid="input-group-budget" /></label>
           </div>
-          {lastDate && <div style={{ fontSize: 12, fontWeight: 700 }}>Last selected event: {lastDate}</div>}
+          {lastDate && <div style={{ fontSize: 12, fontWeight: 700 }}>Last selected event: {lastDate} · Draft filed under {g.month}</div>}
 
           <div style={{ border: "2px solid #000", borderRadius: 10, padding: 12, background: C.cream }}>
             <span style={fieldLabel}>Reel (uploaded once, used for all selected events)</span>
@@ -325,8 +346,8 @@ export default function MetaMultiEventCampaign({ plan, initialGroupId, onBack }:
 
           {!readOnly && (
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <button type="button" style={button("#fff")} disabled={!!busy || !dirty} onClick={save} data-testid="button-group-save">{busy === "save" ? "Saving…" : dirty ? "Save draft" : "Saved"}</button>
-              <button type="button" style={button(C.green, "lg")} disabled={!!busy || dirty || !g.id || problems.length > 0} onClick={publish} data-testid="button-group-publish">
+              <button type="button" style={button("#fff")} disabled={!!busy || !dirty || listState !== "ok" || g.eventIds.some(id => !byId.has(id))} onClick={save} data-testid="button-group-save">{busy === "save" ? "Saving…" : dirty ? "Save draft" : "Saved"}</button>
+              <button type="button" style={button(C.green, "lg")} disabled={!!busy || dirty || listState !== "ok" || !g.id || problems.length > 0} onClick={publish} data-testid="button-group-publish">
                 {busy === "preview" ? "Checking…" : busy === "publish" ? "Publishing… (up to 3 min)" : `Publish · ${rupees(g.options.campaignBudget)}`}
               </button>
             </div>

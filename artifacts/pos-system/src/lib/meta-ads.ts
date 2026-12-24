@@ -284,7 +284,7 @@ export type GroupPreview = {
   start: string; end: string; totalBudget: number;
 };
 export const groupList = (month: string) =>
-  post<{ groups: MultiEventGroup[]; live: GroupLiveRecord[] }>({ action: "groupList", month });
+  post<{ groups: MultiEventGroup[]; live: GroupLiveRecord[]; upcoming: PlannedEvent[] }>({ action: "groupList", month });
 export const groupSave = (group: MultiEventGroup) => post<{ group: MultiEventGroup }>({ action: "groupSave", group });
 export const groupPreview = (group: MultiEventGroup) => post<{ preview: GroupPreview }>({ action: "groupPreview", group });
 export const groupPublish = (group: MultiEventGroup) =>
