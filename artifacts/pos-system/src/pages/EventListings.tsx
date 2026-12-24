@@ -189,6 +189,7 @@ export default function EventListings() {
   async function runPicked(e: ListingEvent, picked: Partial<Record<AnyPlatformKey, boolean>>) {
     const k = keyOf(e);
     const run = platformsToRun(e, picked);
+    if (e.date === "2026-12-31" && !window.confirm("NYE · Check venue capacity before submitting. 200 ladies ₹1,500, 200 stags ₹3,000 and 200 couples ₹5,000 = 800 guests per supported platform. Eventbrite, SkillBox and SortMyScene require manual paid listing. Proceed?")) return;
     if (!run.existing.length && !run.district) { say(k, { kind: "info", text: "Nothing to send: picked platforms are already live or under review." }); return; }
     setBusy("one");
     try {
@@ -315,6 +316,7 @@ export default function EventListings() {
     const ok = await metaConfirm({
       title: `Publish ${chosen.length} event${chosen.length > 1 ? "s" : ""}?`,
       lines: [
+        ...(chosen.some(e => e.date === "2026-12-31") ? ["NYE: 200 ladies ₹1,500, 200 stags ₹3,000, 200 couples ₹5,000 per platform. Allow 800 guests per platform plus website capacity. Confirm capacity before submission. Eventbrite, SkillBox and SortMyScene need manual paid setup."] : []),
         `Platforms: ${names.join(", ")}. LIVE and under-review platforms are skipped; their IDs and statuses are kept.`,
         ...(existingJobs.length ? [`${existingJobs.length} event(s) go to ${PLATFORMS.filter(p => platformsOn[p.key]).map(p => p.label).join(", ") || "-"}.`] : []),
         ...(districtJobs.length ? [`${districtJobs.length} event(s) go to District.`] : []),
@@ -405,7 +407,7 @@ export default function EventListings() {
             {busy === "drive" ? "Saving…" : "Save folder & load"}
           </button>
         </div>
-        {events && !driveFolder && <p style={{ color: C.amber, fontWeight: 800, fontSize: 13 }}>Paste this month's Drive artwork folder above to load platform images.</p>}
+        {events && !driveFolder && <p style={{ color: C.amber, fontWeight: 800, fontSize: 13 }}>31 Dec and 1–3 Jan have dedicated artwork. For other dates, paste the month’s Drive folder above.</p>}
         {events && driveFolder && <p style={{ fontSize: 13 }}>
           Artwork source: <a href={driveFolder} target="_blank" rel="noopener noreferrer">Open the configured Drive folder</a>.
           {scannedAt && <> Checked: {new Date(scannedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST.</>}

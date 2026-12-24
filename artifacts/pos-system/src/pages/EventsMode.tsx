@@ -1,3 +1,4 @@
+import NyeInventory from "./NyeInventory";
 import { useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
 import { useState } from "react";
@@ -61,6 +62,7 @@ export default function EventsMode() {
             ))}
           </div>
         )}
+        {isBoss && view === "events" && <NyeInventory />}
         {isBoss && view === "ads" ? <MetaAdsPlanner /> : isBoss && view === "listings" ? <EventListings /> : isBoss && view === "youtube" ? <YouTubeShorts /> : isBoss && view === "pinterest" ? <PinterestPins /> : isBoss && view === "gbp" ? <GoogleBusinessProfile onOpenListings={() => setView("listings")} /> : <EventsAdmin />}
       </div>
     </div>

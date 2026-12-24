@@ -1156,7 +1156,7 @@ export async function searchBookingsAndGuestlist(needle: string, tonightDate?: s
       if (!isTonight(b.date)) continue;
       if (matchText(b.name) || matchPhone(b.phone) || matchText(b.ref)) {
         out.push({
-          id: d.id, ref: b.ref || d.id, name: b.name || "", phone: b.phone || "",
+          ...(b.nye ? b : {}), id: d.id, ref: b.ref || d.id, name: b.name || "", phone: b.phone || "",
           source: "booking", eventId: b.eventId || "", eventTitle: b.eventTitle || "", type: b.entryType || b.type || "",
           total: b.total || 0, checkedIn: !!b.checkedIn, date: b.date || "",
         });
@@ -1386,7 +1386,12 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
     if (sum !== amount) throw new Error(`Split total ₹${sum} must equal cover amount ₹${amount}`);
   }
   if (!amount || amount < 1) throw new Error("Enter a valid cover amount");
-  if (amount > 50000) throw new Error("Cover amount cannot exceed ₹50,000");
+  if ((booking as any).nye) {
+    const receipt = await getDocFromServer(doc(db, "bookings", booking.ref || booking.id));
+    const b = receipt.data();
+    if (!b?.nye || b.status !== 'confirmed' || b.date !== '2026-12-31' || b.total !== amount || b.nyePaid !== (booking as any).nyePaid || (b.nyePaid && !b.paymentVerified) ||
+        (paymentMethod === 'paid_online') !== (b.nyePaid === amount) || (paymentMethod === 'split' && paymentSplit?.paid_online !== b.nyePaid)) throw new Error('Check NYE payment and amount before activation.');
+  } else if (amount > 50000) throw new Error("Cover amount cannot exceed ₹50,000");
   // 🔴 BUGFIX 2026-05-19 (Khushi LIVE-NIGHT) — PREFER booking.ref (HOD-XXX)
   // over booking.id (firestore auto-uid). Customer site saves bookings with
   // id=uid() and ref='HOD-XXX', and ALWAYS keys cover docs by ref. Wallet
@@ -1412,7 +1417,7 @@ export async function activateCoverForBooking(input: ActivateCoverInput): Promis
   }
 
   const isCash = booking.paymentId && booking.paymentId.startsWith("cash_");
-  const paidOnline = isCash ? 0 : (booking.total || 0);
+  const paidOnline = (booking as any).nye ? Number((booking as any).nyePaid) : isCash ? 0 : (booking.total || 0);
   const diff = Math.max(0, amount - paidOnline);
   const today = getOperationalNightStr();
   const expDate = getCoverExpiryFor(today);
@@ -7517,7 +7522,7 @@ export async function searchBookingsAndAggregators(
       const b = d.data() as any;
       if (matchText(b.name) || matchPhone(b.phone) || matchText(b.ref)) {
         results.push({
-          id: d.id, ref: b.ref || d.id, name: b.name || "", phone: b.phone || "",
+          ...(b.nye ? b : {}), id: d.id, ref: b.ref || d.id, name: b.name || "", phone: b.phone || "",
           guests: b.guests || 0, type: b.type || "", tier: b.tier || "",
           eventTitle: b.eventTitle || "", total: b.total || 0,
           paymentId: b.paymentId || "", checkedIn: !!b.checkedIn, date: b.date || "",
@@ -7620,7 +7625,7 @@ export async function lookupBooking(ref: string): Promise<HodBooking | null> {
       // `arrived` flag OR a non-empty `actualArrivalTime`. Pre-paid balance
       // alone proves nothing about whether the guest is on premises.
       const _arrived = !!(d.arrived || d.actualArrivalTime);
-      return { id: st.docs[0].id, ref: d.bookingRef || ref, name: d.customerName || "",
+      return { ...(d.nye ? d : {}), id: st.docs[0].id, ref: d.bookingRef || ref, name: d.customerName || "",
         phone: d.phone || "",
         email: d.email || "",
         eventTitle: "",

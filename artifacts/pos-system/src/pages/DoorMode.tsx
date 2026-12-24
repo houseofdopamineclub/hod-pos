@@ -291,10 +291,10 @@ function CoverActivationModal({ booking, agentName, onClose }: { booking: HodBoo
 
   // Activation form state
   const isCash = booking.paymentId && booking.paymentId.startsWith("cash_");
-  const paidOnline = isCash ? 0 : (booking.total || 0);
+  const paidOnline = (booking as any).nye ? Number((booking as any).nyePaid) : isCash ? 0 : (booking.total || 0);
   const [amount, setAmount] = useState<string>(String(booking.total || paidOnline || ""));
   const [method, setMethod] = useState<"cash" | "upi" | "card" | "paid_online" | "split" | "">(
-    paidOnline > 0 ? "paid_online" : (booking._isGuestList ? "cash" : "")
+    paidOnline > 0 && paidOnline === booking.total ? "paid_online" : (booking._isGuestList ? "cash" : "")
   );
   const [splitCash, setSplitCash] = useState("");
   const [splitUpi, setSplitUpi] = useState("");
@@ -423,7 +423,8 @@ function CoverActivationModal({ booking, agentName, onClose }: { booking: HodBoo
     setErr("");
     const amt = parseInt(amount, 10);
     if (!amt || amt < 1) { setErr("Enter a valid cover amount"); return; }
-    if (amt > 50000) { setErr("Max ₹50,000"); return; }
+    if ((booking as any).nye && (amt !== booking.total || (method === "paid_online") !== (paidOnline === amt))) { setErr("Use the exact NYE total and collect the outstanding balance."); return; }
+    if (!(booking as any).nye && amt > 50000) { setErr("Max ₹50,000"); return; }
     if (!method) { setErr("Select a payment method"); return; }
     let paymentSplit: { cash?: number; upi?: number; card?: number; paid_online?: number } | undefined;
     if (method === "split") {
@@ -668,7 +669,8 @@ function CoverActivationModal({ booking, agentName, onClose }: { booking: HodBoo
               ⚠️ <strong>Activate cover BEFORE the guest orders.</strong> If activated after orders are placed, the cover credit will NOT auto-apply to existing rounds — the captain must manually offset it at bill settlement.
             </div>
             <div style={{ fontSize: 13, fontWeight: 800, color: "#000", letterSpacing: 1.5, marginBottom: 8 }}>TONIGHT'S COVER (₹)</div>
-            <input type="number" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 1499" min={0} max={50000}
+            {(booking as any).nye && <p style={{fontWeight:900,marginBottom:10}}>{(booking as any).nyeLabel} · Collect ₹{(Number(booking.total)-paidOnline).toLocaleString('en-IN')} at venue</p>}
+            <input readOnly={!!(booking as any).nye} type="number" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="e.g. 1499" min={0} max={(booking as any).nye ? booking.total : 50000}
               style={{ width: "100%", padding: "16px 16px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 26, fontWeight: 900, outline: "none", marginBottom: 16, boxSizing: "border-box", fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" }} />
 
             <div style={{ fontSize: 13, fontWeight: 800, color: "#000", letterSpacing: 1.5, marginBottom: 10 }}>PAYMENT METHOD</div>
@@ -678,7 +680,7 @@ function CoverActivationModal({ booking, agentName, onClose }: { booking: HodBoo
                 { id: "upi" as const, label: "📱 UPI" },
                 { id: "card" as const, label: FEATURES.edc ? "💳 CARD (EDC)" : "💳 CARD" },
                 { id: "paid_online" as const, label: "✅ PAID ONLINE" },
-              ]).map((pm) => {
+              ]).filter(pm => !(booking as any).nye || (pm.id === "paid_online") === (paidOnline === booking.total)).map((pm) => {
                 const sel = method === pm.id;
                 return (
                   <button key={pm.id} onClick={() => setMethod(pm.id)}
@@ -1104,12 +1106,12 @@ function CheckInPaymentModal({
   const isExplicitlyUnpaid = (booking as any).payAtVenue === true
     || (booking as any).paymentVerified === false
     || !booking.paymentId;
-  const paidOnline = (!isCash && !isExplicitlyUnpaid) ? (booking.total || 0) : 0;
+  const paidOnline = (booking as any).nye ? Number((booking as any).nyePaid) : (!isCash && !isExplicitlyUnpaid) ? (booking.total || 0) : 0;
   const defaultAmt = isEntryOnly
     ? String(booking.total || 0)            // record entry-fee collected; wallet stays ₹0
     : String(booking.total || paidOnline || 0);
   const defaultMethod: "cash" | "upi" | "card" | "paid_online" | "split" =
-    paidOnline > 0 ? "paid_online" : (booking._isGuestList ? "cash" : "cash");
+    paidOnline > 0 && paidOnline === booking.total ? "paid_online" : (booking._isGuestList ? "cash" : "cash");
 
   const [amount, setAmount] = useState(defaultAmt);
   const [method, setMethod] = useState<"cash" | "upi" | "card" | "paid_online" | "split">(defaultMethod);
@@ -1126,6 +1128,7 @@ function CheckInPaymentModal({
     if (busy) return;
     setBusy(true); setErr("");
     try {
+      if ((booking as any).nye && (amt !== booking.total || (method === "paid_online") !== (paidOnline === amt))) throw Error("Use the exact NYE total and collect the outstanding balance.");
       // Validation
       if (method === "split" && !isEntryOnly && walletAmt > 0) {
         const c = parseInt(splitCash || "0", 10) || 0;
@@ -1346,7 +1349,8 @@ function CheckInPaymentModal({
         <div style={{ fontSize: 13, fontWeight: 800, color: "#000", letterSpacing: 1.5, marginBottom: 8 }}>
           {isEntryOnly ? "ENTRY FEE COLLECTED (₹)" : "WALLET AMOUNT (₹)"}
         </div>
-        <input type="number" inputMode="numeric" value={amount}
+        {(booking as any).nye && <p style={{fontWeight:900,marginBottom:10}}>{(booking as any).nyeLabel} · Collect ₹{(Number(booking.total)-paidOnline).toLocaleString('en-IN')} at venue</p>}
+            <input readOnly={!!(booking as any).nye} type="number" inputMode="numeric" value={amount}
           onChange={(e) => setAmount(e.target.value)}
           placeholder="0"
           style={{ width: "100%", padding: "16px 16px", borderRadius: 6, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 26, fontWeight: 900, outline: "none", marginBottom: 16, boxSizing: "border-box", fontFamily: "ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" }} />
@@ -1364,7 +1368,7 @@ function CheckInPaymentModal({
             { id: "upi" as const, label: "📱 UPI" },
             { id: "card" as const, label: "💳 CARD" },
             { id: "paid_online" as const, label: "✅ PAID ONLINE" },
-          ]).map((pm) => {
+          ]).filter(pm => !(booking as any).nye || (pm.id === "paid_online") === (paidOnline === booking.total)).map((pm) => {
             const sel = method === pm.id;
             return (
               <button key={pm.id} type="button" onClick={() => setMethod(pm.id)}
@@ -1495,8 +1499,8 @@ function LookupResult({ booking, agentName, onDone: _onDone, hideIdentity, cover
   const isExplicitlyUnpaid = (booking as any).payAtVenue === true
     || (booking as any).paymentVerified === false
     || !booking.paymentId;
-  const paidOnline = isGuestList || isCash || isExplicitlyUnpaid ? 0 : (booking.total || 0);
-  const payAtVenue = coupleGuestlistCoverDue
+  const paidOnline = (booking as any).nye ? Number((booking as any).nyePaid) : isGuestList || isCash || isExplicitlyUnpaid ? 0 : (booking.total || 0);
+  const payAtVenue = (booking as any).nye ? Number(booking.total) - paidOnline : coupleGuestlistCoverDue
     ? guestlistCoverAmount
     : ((isCash || isExplicitlyUnpaid) ? (booking.total || 0) : 0);
   const paymentBooking = coupleGuestlistCoverDue
@@ -2639,6 +2643,7 @@ function PaidBadge({ booking, cover }: { booking: HodBooking; cover?: HodCover |
   if (isGuestListBooking) {
     return <span style={bluePill}>🎁 FREE ENTRY</span>;
   }
+  if ((booking as any).nye) return <span style={dimGoldPill}>NYE · ₹{(booking as any).nyePaid} paid · ₹{(booking as any).amountDue} due</span>;
   // Pre-paid via Razorpay.
   if (paidOnline) {
     const amt = total > 0 ? ` ₹${total.toLocaleString("en-IN")}` : "";
@@ -2652,6 +2657,7 @@ function PaidBadge({ booking, cover }: { booking: HodBooking; cover?: HodCover |
 // LookupResult info card. Reads the same Firestore fields the customer
 // site writes (entryType, tableType, bookMode, qty, guests, partySize).
 function describeBooking(b: HodBooking): { category: string; categoryColor: string; breakdown: string } {
+  if ((b as any).nye) return { category: (b as any).nyeLabel, categoryColor: "#ff90e8", breakdown: `NYE · ₹${(b as any).nyePaid} paid · ₹${(b as any).amountDue} due` };
   const any = b as any;
   const entryType = String(any.entryType || "").toLowerCase();
   const tableType = String(any.tableType || "").toLowerCase();
@@ -5314,6 +5320,7 @@ function TablesTab({ query, agentName, eventId, eventDate, onShowQr, onCover, fo
                           date: r.date || "",
                           total: 0,
                           paymentId: "",
+                          ...((r as any).nye ? r : {}),
                           checkedIn: true,
                           _isTable: true,
                           _isGuestList: false,
