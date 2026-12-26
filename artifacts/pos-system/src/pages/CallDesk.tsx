@@ -1,15 +1,12 @@
 import { useState, useEffect, useRef } from "react";
 import { auth } from "@/lib/firebase";
-import { uploadPromoMedia, FOOTER } from "@/lib/club-promo";
+import { uploadPromoMedia } from "@/lib/club-promo";
 
-type Kind = "answered" | "missed";
+type DeliveryMode = "off" | "test" | "live";
 type Feature = {
   headline: string;
   full: string;
   compact: string;
-  buttons: string[];
-  bodies: Record<Kind, string>;
-  names: Record<Kind, string>;
   start: number;
   end: number;
   url: string;
@@ -54,12 +51,22 @@ type Data = {
   events: Night[];
   leads: Lead[];
   next: string;
-  optIn: string;
+  utility?: {
+    mode: DeliveryMode;
+    revision: number;
+    lastFour: string;
+    expires: number;
+    consent: string;
+    prompt: string;
+    button: string;
+    body: string;
+    reason: string;
+  };
 };
 type Check = {
   quality: string;
   ready: boolean;
-  templates: Record<Kind, string>;
+  verified: boolean;
 };
 const card = "border-2 border-black bg-white p-4 shadow-[3px_3px_0_black]";
 const button =
@@ -210,7 +217,7 @@ export default function CallDesk() {
   const [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
     [note, setNote] = useState(""),
-    [kind, setKind] = useState<Kind>("missed"),
+    [mobile, setMobile] = useState(""),
     [check, setCheck] = useState<Check | null>(null);
   const guard = useRef(false);
   const current = data?.config,
@@ -276,12 +283,68 @@ export default function CallDesk() {
       setNote(
         key === "enable"
           ? "Follow-ups enabled for eligible new calls only."
-          : "Sending paused.",
+          : "Event highlight disabled. Call mode is unchanged.",
       );
     });
   }
-  const active =
-    current?.calls && current.enabled && current.feature.end > Date.now();
+  const utility = data?.utility;
+  const [clock, tick] = useState(Date.now());
+  useEffect(() => {
+    if (!utility?.expires) return;
+    const timer = setInterval(() => tick(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [utility?.expires]);
+  const delivery =
+    utility?.mode === "test" && clock >= utility.expires
+      ? "off"
+      : utility?.mode;
+  const active = delivery === "live";
+  function changeMode(next: DeliveryMode) {
+    if (!utility) return;
+    if (
+      next === "test" &&
+      !confirm(
+        "Start a private test for your own number? Customer follow-ups will be off.",
+      )
+    )
+      return;
+    if (
+      next === "live" &&
+      !confirm(
+        "Go live for all eligible new calls with verified WhatsApp service permission? Meta charges may apply.",
+      )
+    )
+      return;
+    return run("Updating call replies", async () => {
+      const result = await api<Data>("utilityMode", {
+        mode: next,
+        revision: utility.revision,
+        phone: next === "test" ? mobile : undefined,
+        confirm: next === "live" ? "LIVE" : "",
+      });
+      setData(result);
+      setCheck(null);
+      setMobile("");
+      tick(Date.now());
+      setNote(
+        next === "off"
+          ? "Call replies are off."
+          : next === "test"
+            ? "Test started. Send the test request below before calling."
+            : "Live for eligible new calls.",
+      );
+    });
+  }
+  function copyRequest(text: string) {
+    return run("Copying", async () => {
+      await navigator.clipboard.writeText(
+        "https://wa.me/919686444906?text=" + encodeURIComponent(text),
+      );
+      setNote(
+        "WhatsApp link copied. The phone owner must send the prefilled message.",
+      );
+    });
+  }
   return (
     <main className="flex-1 overflow-y-auto min-h-0 text-black p-3 pb-24">
       <div className="max-w-5xl mx-auto space-y-4">
@@ -296,17 +359,21 @@ export default function CallDesk() {
             >
               {!data
                 ? "Checking status"
-                : active
-                  ? "Auto-send enabled"
-                  : "Auto-send off"}
+                : !utility
+                  ? "Update Firebase first"
+                  : active
+                    ? "Live · Utility"
+                    : delivery === "test"
+                      ? "Test only · " + utility.lastFour
+                      : "Auto-send off"}
             </b>
-            {current?.calls && (
+            {utility && delivery !== "off" && (
               <button
                 className={button + " bg-[#ffadac]"}
                 disabled={!!busy}
-                onClick={() => action("pause")}
+                onClick={() => changeMode("off")}
               >
-                Pause calls
+                Turn off
               </button>
             )}
             <button
@@ -464,15 +531,14 @@ export default function CallDesk() {
                   )}
                   <p className="text-xs">
                     Event prices, redemption terms and booking links come from
-                    the booking system. Automatic call offers require a poster.
+                    the booking system. These optional chat highlights do not
+                    change the Utility call message.
                   </p>
                   {(
                     [
                       ["enabled", "Publish featured event"],
                       ["whatsapp", "WhatsApp enquiry replies"],
                       ["instagram", "Instagram enquiry replies"],
-                      ["missed", "Prepare missed-call offers · 15 seconds"],
-                      ["answered", "Prepare answered-call offers · 60 seconds"],
                     ] as const
                   ).map(([key, text]) => (
                     <label
@@ -516,20 +582,13 @@ export default function CallDesk() {
                       disabled={!night}
                       className={button + " bg-[#f2c744]"}
                       onClick={() => {
-                        if (
-                          current?.calls &&
-                          !confirm(
-                            "Saving pauses automatic call messages. Continue?",
-                          )
-                        )
-                          return;
                         void run("Saving", async () => {
                           load(
                             await api<Data>("save", { edit: form, revision }),
                           );
                           setPhoto("");
                           setNote(
-                            "Settings saved. Automatic call messages are off.",
+                            "Chat settings saved. Call mode is unchanged.",
                           );
                         });
                       }}
@@ -551,20 +610,6 @@ export default function CallDesk() {
                   <p className="text-xs">
                     No messages are sent from this preview.
                   </p>
-                  <div className="flex gap-2">
-                    {(["missed", "answered"] as const).map((k) => (
-                      <button
-                        className={
-                          button +
-                          (kind === k ? " bg-black text-white" : " bg-white")
-                        }
-                        key={k}
-                        onClick={() => setKind(k)}
-                      >
-                        {k === "missed" ? "Missed call" : "Answered call"}
-                      </button>
-                    ))}
-                  </div>
                   {(preview?.posterUrl || photo) && (
                     <img
                       alt="Selected event poster"
@@ -576,17 +621,8 @@ export default function CallDesk() {
                     <>
                       <div className="rounded-lg bg-[#e7ffdb] border border-black p-3 text-sm break-words">
                         <p className="whitespace-pre-wrap">
-                          {preview.feature.bodies[kind]}
+                          {preview.feature.full}
                         </p>
-                        <p className="text-xs my-2">{FOOTER}</p>
-                        {preview.feature.buttons.map((t) => (
-                          <p
-                            className="border-t py-2 text-center font-bold text-[#086558]"
-                            key={t}
-                          >
-                            {t}
-                          </p>
-                        ))}
                       </div>
                       <strong className="text-xs">
                         Compact enquiry highlight
@@ -601,134 +637,139 @@ export default function CallDesk() {
                 </aside>
               </div>
             )}
-            {mode === "automation" && (
-              <>
-                <section className={card + " space-y-3"}>
-                  <h2 className="font-black text-lg">Customer permission</h2>
-                  <p className="text-sm">
-                    A call is not consent. Share this link on your website or at
-                    the venue. Guests must send the prefilled message themselves
-                    before their next call. STOP takes priority.
-                  </p>
-                  <p className="p-3 bg-[#f4f4f0] text-sm">{data.optIn}</p>
-                  <button
-                    className={button + " bg-white"}
-                    onClick={() =>
-                      run("Copying", async () => {
-                        await navigator.clipboard.writeText(
-                          "https://wa.me/919686444906?text=" +
-                            encodeURIComponent(data.optIn),
-                        );
-                        setNote("Opt-in link copied.");
-                      })
-                    }
-                  >
-                    Copy opt-in link
-                  </button>
+            {mode === "automation" &&
+              (!utility ? (
+                <section className={card}>
+                  Install the Firebase call update first, then refresh.
                 </section>
-                <section className={card + " space-y-4"}>
-                  <h2 className="font-black text-lg">
-                    Automatic call messages
-                  </h2>
-                  <p className="text-sm">
-                    11 AM–9 PM IST · One promotion per 72 hours · No backfill.
-                    Only for verified opt-ins on the HOD line. Bot takeover,
-                    active chats, exclusions and existing bookings block sends.
-                  </p>
-                  {!current || dirty ? (
-                    <p>Preview and save your featured event first.</p>
-                  ) : (
-                    <>
-                      <p className="text-sm font-bold">
-                        {current.feature.headline} ·{" "}
-                        {current.pauseReason && pretty(current.pauseReason)}
+              ) : (
+                <div className="grid gap-4 md:grid-cols-2 items-start">
+                  <section className={card + " space-y-4"}>
+                    <h2 className="font-black text-lg">Call replies</h2>
+                    <p className="text-sm">
+                      All departments · Missed after 15 seconds · Answered after
+                      60 seconds. Timing starts at the final call summary.
+                    </p>
+                    <div className="rounded-lg border border-black bg-[#e7ffdb] p-3 text-sm">
+                      <p className="whitespace-pre-wrap">{utility.body}</p>
+                      <p className="mt-3 border-t border-black/25 pt-2 text-center font-bold text-[#086558]">
+                        {utility.button}
                       </p>
-                      {(["missed", "answered"] as const)
-                        .filter((k) => current[k])
-                        .map((k) => (
-                          <div
-                            key={k}
-                            className="border-t pt-3 flex flex-wrap gap-3 justify-between items-center"
-                          >
-                            <div>
-                              <b className="capitalize">{k}</b>
-                              <p className="text-xs">
-                                {check?.templates[k] || "Approval not checked"}
-                              </p>
-                            </div>
-                            <button
-                              className={button + " bg-white"}
-                              disabled={
-                                !current.poster ||
-                                current.calls ||
-                                (!!check && check.templates[k] !== "NOT_FOUND")
-                              }
-                              onClick={() => {
-                                if (
-                                  confirm(
-                                    `Submit the saved ${k} poster and template to Meta for approval? No customers will be messaged.`,
-                                  )
-                                )
-                                  void run("Submitting", async () => {
-                                    const r = await api<{ submission: string }>(
-                                      "submit",
-                                      {
-                                        revision,
-                                        kind: k,
-                                        confirm: current.feature.names[k],
-                                      },
-                                    );
-                                    setCheck(null);
-                                    setNote("Meta: " + r.submission);
-                                  });
-                              }}
-                            >
-                              Submit to Meta
-                            </button>
-                          </div>
-                        ))}
-                      {!current.poster && (
-                        <p>Add a poster before submitting templates.</p>
-                      )}
-                      <div className="flex gap-2 flex-wrap">
+                    </div>
+                    <p className="text-xs">
+                      Utility only. No event or poster required. The chatbot
+                      answers when guests reply.
+                    </p>
+                    {utility.reason && (
+                      <p role="alert">Paused: {pretty(utility.reason)}</p>
+                    )}
+                    <button
+                      className={button + " bg-white"}
+                      onClick={() =>
+                        run("Checking Meta", async () =>
+                          setCheck(await api<Check>("utilityCheck")),
+                        )
+                      }
+                    >
+                      Check approval & sender
+                    </button>
+                    {check && (
+                      <p role="status" className="font-bold text-sm">
+                        {check.verified
+                          ? "Utility approved"
+                          : "Template unavailable"}{" "}
+                        · {check.quality} ·{" "}
+                        {check.ready ? "Ready" : "Sending blocked"}
+                      </p>
+                    )}
+                    <hr />
+                    <label className={label}>
+                      Your mobile number for a private test
+                      <input
+                        className={input}
+                        type="tel"
+                        inputMode="tel"
+                        autoComplete="off"
+                        value={mobile}
+                        onChange={(e) => setMobile(e.target.value)}
+                        placeholder="10-digit Indian mobile"
+                      />
+                    </label>
+                    <button
+                      className={button + " bg-[#ffe181]"}
+                      disabled={!mobile.trim()}
+                      onClick={() => changeMode("test")}
+                    >
+                      Test my number
+                    </button>
+                    <p className="text-xs">
+                      Test lasts one hour. One message per call type, only to
+                      your verified phone. It never switches to Live
+                      automatically.
+                    </p>
+                    {delivery === "test" && (
+                      <div className="bg-[#fff3bd] p-3 text-sm space-y-3">
+                        <b>
+                          Testing •••• {utility.lastFour} until{" "}
+                          {format(utility.expires)} IST
+                        </b>
+                        <p>
+                          From that phone, send this exact text to +91 96864
+                          44906 before calling:
+                        </p>
+                        <p className="font-bold">{utility.prompt}</p>
                         <button
                           className={button + " bg-white"}
-                          onClick={() =>
-                            run("Checking", async () =>
-                              setCheck(await api<Check>("check", { revision })),
-                            )
-                          }
+                          onClick={() => copyRequest(utility.prompt)}
                         >
-                          Check approval & sender
+                          Copy test link
                         </button>
-                        <button
-                          disabled={!check?.ready || current.calls}
-                          className={button + " bg-[#94e5c1]"}
-                          onClick={() => {
-                            if (
-                              confirm(
-                                "Enable paid WhatsApp marketing messages for eligible new calls? Meta charges may apply.",
-                              )
-                            )
-                              void action("enable");
-                          }}
-                        >
-                          Enable auto-send
-                        </button>
-                      </div>
-                      {check && (
-                        <p className="text-sm">
-                          Sender quality: {check.quality}.{" "}
-                          {check.ready
-                            ? "Ready for eligible calls."
-                            : "Not ready. Check poster, selected templates, publication, dates, stock and sender quality."}
+                        <p>
+                          Wait for the reply. Let one call ring out, then have
+                          staff answer the next one. Refresh Incoming calls to
+                          see results.
                         </p>
-                      )}
-                    </>
-                  )}
-                </section>
-              </>
-            )}
+                      </div>
+                    )}
+                  </section>
+                  <section className={card + " space-y-4"}>
+                    <h2 className="font-black text-lg">
+                      Live for eligible callers
+                    </h2>
+                    <p className="text-sm">
+                      The caller must request WhatsApp follow-ups before
+                      calling. A call or test request alone does not qualify.
+                      Share this link on your site or at the venue.
+                    </p>
+                    <p className="bg-[#f4f4f0] p-3 text-sm">
+                      {utility.consent}
+                    </p>
+                    <button
+                      className={button + " bg-white"}
+                      onClick={() => copyRequest(utility.consent)}
+                    >
+                      Copy customer permission link
+                    </button>
+                    <p className="text-sm">
+                      One follow-up per number per 24 hours. STOP, staff
+                      takeover, active bookings and exclusions take priority. No
+                      earlier calls are replayed.
+                    </p>
+                    <button
+                      className={button + " bg-[#94e5c1]"}
+                      disabled={active || !check?.ready}
+                      onClick={() => changeMode("live")}
+                    >
+                      {active ? "Live for eligible callers" : "Go live"}
+                    </button>
+                    {!active && !check?.ready && (
+                      <p className="text-xs">
+                        Check approval & sender before going live.
+                      </p>
+                    )}
+                  </section>
+                </div>
+              ))}
           </fieldset>
         )}
       </div>
