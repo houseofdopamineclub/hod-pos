@@ -6933,7 +6933,7 @@ function UnifiedWalkInModal({
     setAmenities((rows) => [...rows, { name: n, price: Math.max(0, customAmPrice || 0), qty: 1, included: true }]);
     setCustomAmName(""); setCustomAmPrice(0);
   };
-  const localIncludedAmenities: BookingAmenity[] = amenities
+  const localIncludedAmenities: BookingAmenity[] = express && kind === "guestlist" ? [] : amenities
     .filter((a) => a.included && a.name.trim())
     .map((a) => ({ name: a.name.trim(), price: Math.max(0, a.price || 0), qty: Math.max(1, a.qty || 1) }));
   const localAmenitiesTotal = localIncludedAmenities.reduce((s, a) => s + a.price * a.qty, 0);
@@ -7083,6 +7083,7 @@ function UnifiedWalkInModal({
 
       if (express) {
         if (!(numBoys + numGirls)) throw Error("Enter the guest count");
+        if (kind === "guestlist") return await express({kind, guests, cover:0, entry:0, total:0, notes:noteStr, eventId, eventTitle});
         if (!coverAmount && !entryTicket) throw Error("Enter the amount before confirming payment");
         return await express({kind, table:draft, guests, cover:coverAmount, entry:entryTicket, total, method:payMethod,
           split:{cash:splitCash,upi:splitUpi,card:splitCard}, notes:noteStr, eventId,eventTitle,localAmenities:localIncludedAmenities});
@@ -7690,11 +7691,11 @@ function UnifiedWalkInModal({
         {/* THREE TABS: GUEST LIST · ENTRY ONLY · BUY COVERS.
             Hidden in COVER+TABLE flow (locked to "cover" by design). */}
         {!linkToTable && (
-        <div style={{ display: "grid", gridTemplateColumns: express ? "1fr 1fr" : "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
-          {!express && <button onClick={() => setKind("guestlist")} style={catCard(kind === "guestlist", true)}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
+          <button onClick={() => setKind("guestlist")} style={catCard(kind === "guestlist", true)}>
             <div style={{ fontWeight: 900, fontSize: 11, letterSpacing: .5, color: "#000" }}>GUEST LIST</div>
             <div style={{ fontSize: 9, marginTop: 4, color: "#23A094", fontWeight: 800, letterSpacing: .5 }}>FREE ENTRY</div>
-          </button>}
+          </button>
           <button onClick={() => setKind("onlyentry")} style={catCard(kind === "onlyentry", true)}>
             <div style={{ fontWeight: 900, fontSize: 11, letterSpacing: .5, color: "#000" }}>ENTRY ONLY</div>
             <div style={{ fontSize: 9, marginTop: 4, color: "#FF5733", fontWeight: 800, letterSpacing: .5 }}>NON-REDEEMABLE</div>
@@ -7710,7 +7711,7 @@ function UnifiedWalkInModal({
             above already explains what's happening). */}
         {!linkToTable && kind === "guestlist" && (
         <div style={{ fontSize: 11.5, color: "#23A094", marginBottom: 16, fontWeight: 700 }}>
-          ✅ Free entry · Entry is logged only — no wallet, no WhatsApp (guest can buy a cover or pay at the bar)
+          {express ? "Free entry · ₹0 wallet sent on WhatsApp after scan and Send" : "✅ Free entry · Entry is logged only — no wallet, no WhatsApp (guest can buy a cover or pay at the bar)"}
         </div>
         )}
 
@@ -7808,7 +7809,7 @@ function UnifiedWalkInModal({
             custom) for the plain walk-in flows. Hidden in the cover+table flow —
             those amenities are chosen on the table screen and arrive via
             linkToTable. Collapsed by default to keep the modal short. */}
-        {!linkToTable && (
+        {!linkToTable && !(express && kind === "guestlist") && (
           <div style={{ marginBottom: 14, border: "2px solid #000", borderRadius: 8, padding: 10, background: "#fff" }}>
             <button type="button" onClick={() => setAmenitiesOpen((v) => !v)}
               style={{ ...lbl, marginBottom: 0, display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", background: "transparent", border: "none", padding: 0, cursor: "pointer" }}>
