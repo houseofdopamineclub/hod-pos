@@ -17,8 +17,9 @@ export interface PromoTemplate extends PromoDraft {
 }
 export type Group = "ladies" | "couples" | "stags" | "tables" | "covers" | "chats";
 export type Period = "all" | "30" | "90" | "range";
+export type Loyalty={visits?:number;one?:boolean;total?:number;average?:number;single?:number;table?:number;tableGuest?:boolean;top?:number;inactive?:number;nye?:boolean;any?:boolean;allowed?:string};
 export type AudienceFilter =
-  | { mode: "customers"; groups: Group[]; period: Period; from?: string; to?: string; eventId?: string }
+  | { mode: "customers"; loyalty?:Loyalty; groups: Group[]; period: Period; from?: string; to?: string; eventId?: string }
   | { mode: "list"; numbers: string };
 export interface PromoCampaign {
   id: string; name: string; state: string; templateLabel: string; total: number; sent: number; delivered: number; read: number;
@@ -28,11 +29,12 @@ export interface SenderHealth { phoneNumber?: string; quality?: string; status?:
 export interface PromoEvent { id: string; title: string; date: string; guests: number }
 export interface PromoWorkspace {
   templates: PromoTemplate[]; campaigns: PromoCampaign[]; sender: SenderHealth;
-  index: { count: number; builtAtMs: number; building: boolean; groups: Partial<Record<Group, number>>; events: PromoEvent[] };
+  index: { loyaltyVersion?:number;coverage?:{status:string;attended:number;restored:number;conflicts:number;duplicates:number};count: number; builtAtMs: number; building: boolean; groups: Partial<Record<Group, number>>; events: PromoEvent[] };
   daily: { cap: number; sentToday: number }; priceInr: number; defaultDraft: PromoDraft;
   rules: { sendHours: string; skipRecentHours: number };
 }
 export interface AudiencePreview {
+  stats?:{booked:number;recent:number;invalid:number;permission:number;capacity:number};
   matched: number; optedOut: number; invalid: number; duplicates: number; willSend: number; priceInr: number; approxCostInr: number;
   sample: { phone: string; name: string }[]; dailyCap: number;
 }
@@ -57,6 +59,7 @@ const REASONS: Record<string, string> = {
   rate_limited: "Too many test messages today.",
   test_confirmation_required: "Enter your own number and tick the box.",
   recipient_opted_out: "That number replied STOP. Nothing was sent.",
+  permission_required:"Confirm permission before sending.", archive_unavailable:"Check HOD Archive sharing and Sheets access. The previous index has not changed.", nye_expired:"The 2026 NYE campaign has ended.",
   index_busy: "Customer list is already refreshing. Wait a few minutes.",
   index_missing: "Tap “Refresh customer list” first.",
   event_not_found: "That event is not in the customer list. Refresh the list.",
@@ -100,8 +103,8 @@ export const saveTemplate = (draft: PromoDraft) => call<{ template: PromoTemplat
 export const submitTemplate = (templateId: string) => call<{ template: PromoTemplate }>("template_submit", { templateId }).then(r => r.template);
 export const testTemplate = (templateId: string, phone: string) => call<{ sent: boolean }>("template_test", { templateId, phone, confirmOwnNumber: true });
 export const refreshCustomers = () => call<{ count: number }>("index_refresh", {}, 540000);
-export const previewAudience = (filter: AudienceFilter) => call<AudiencePreview>("audience_preview", { filter });
-export const launchPreview = (name: string, templateId: string, filter: AudienceFilter) => call<LaunchPreview>("launch_preview", { name, templateId, filter });
+export const previewAudience = (filter: AudienceFilter) => call<AudiencePreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_preview":"audience_preview", { filter });
+export const launchPreview = (name: string, templateId: string, filter: AudienceFilter,confirmPermission=false) => call<LaunchPreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_launch_preview":"launch_preview", { name, templateId, filter,confirmPermission });
 export const launch = (previewId: string) => call<{ campaignId: string }>("launch", { previewId, confirm: true }, 300000);
 export const campaignDetail = (campaignId: string) =>
   call<{ campaign: PromoCampaign; failures: { phone: string; name: string; code: string }[] }>("campaign", { campaignId });

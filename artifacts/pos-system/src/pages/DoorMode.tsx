@@ -1,3 +1,4 @@
+import { useExpress, type ExpressSubmit, type TableDraft } from "./ExpressDoor";
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "wouter";
@@ -5495,7 +5496,8 @@ function doorTo12h(s: string): string {
 
 type TableBookingTab = "tables" | "aggregator" | "corporate";
 
-function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events: evList = [], selectedEventId: selEvId = "" }: {
+function NewTableBookingModal({ express, onDraft, agentName, onClose, onActivateCoverTable, events: evList = [], selectedEventId: selEvId = "" }: {
+  express?: ExpressSubmit; onDraft?: (draft: TableDraft)=>void;
   agentName: string;
   onClose: () => void;
   // 🆕 2026-06-23 (Khushi) — pass through the currently-selected event so the
@@ -5686,10 +5688,11 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
     return arrMin <= doorNowMinutesIST() + UNLOCK_GRACE_MIN;
   };
 
+  const draft = (): TableDraft => ({date:bookingDate,arrivalTime:arrival.trim(),tableId:tableId||'',floor:floor||'',floorLabel:floorOpt?.label||'',notes:notes.trim(),unlock:shouldUnlockNow(),amenities:includedAmenities,amenitiesPaymentMode:amenitiesPayMode||'',girls:Number(girls),boys:Number(boys),amenitiesTotal,amenitiesLabel:includedAmenities.map(a=>a.name).join(', ')});
   const submit = async () => {
     setErr("");
-    if (!name.trim())  { setErr(tab === "corporate" ? "Enter contact name" : "Enter guest name"); return; }
-    if (!phone.trim() || phone.replace(/\D/g, "").length < 10) { setErr("Enter valid 10-digit phone"); return; }
+    if (!express && !name.trim())  { setErr(tab === "corporate" ? "Enter contact name" : "Enter guest name"); return; }
+    if (!express && (!phone.trim() || phone.replace(/\D/g, "").length < 10)) { setErr("Enter valid 10-digit phone"); return; }
     if (!bookingDate) { setErr("Pick a booking date"); return; }
     { const pd = pastBookingDateErr(); if (pd) { setErr(pd); return; } }
     if (!arrival.trim()) { setErr("Enter arrival time"); return; }
@@ -5727,6 +5730,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
       };
       if (tab === "tables") {
         const unlockNow = shouldUnlockNow();
+        if(express) return await express({kind:'table',guests:pax,table:draft()});
         const _tblResult = await createWalkInTableReservation({
           customerName: name.trim(), phone: phone.trim(), partySize: pax,
           date: bookingDate, arrivalTime: arrival.trim(),
@@ -6109,6 +6113,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           background: "#FFFFFF", borderRadius: 8,
           border: "2px solid #000",
         }}>
+{express?<strong className="p-2">EXPRESS TABLE · WhatsApp check-in</strong>:<>
           <button onClick={() => switchTab("tables")}     style={tabBtn(tab === "tables")}>Tables</button>
           <button onClick={async () => {
             // 🆕 2026-06-23 (Khushi) — Manager PIN gate for AGGREGATOR tab.
@@ -6121,6 +6126,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
             switchTab("aggregator");
           }} style={tabBtn(tab === "aggregator")}>Aggregator</button>
           <button onClick={() => switchTab("corporate")}  style={tabBtn(tab === "corporate")}>Corporate</button>
+</>}
         </div>
         <div style={{ fontSize: 11.5, color: "#6B6B6B", marginBottom: 18, textAlign: "center", fontWeight: 600, letterSpacing: 0.3 }}>
           {subtitle}
@@ -6356,6 +6362,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           </>
         )}
 
+{!express && <>
         <div style={{ marginBottom: 10 }}>
           <div style={labelStyle}>{nameLabel}</div>
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" style={inputStyle} />
@@ -6379,6 +6386,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           </div>
         </div>
 
+</>}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
           <div>
             <div style={labelStyle}>No. of Girls</div>
@@ -6393,6 +6401,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           Total party: {pax} {pax === 1 ? "guest" : "guests"}
         </div>
 
+{!express && <>
         <div style={{ marginBottom: 10 }}>
           <div style={labelStyle}>{tab === "corporate" ? "Contact Email" : "Email (optional)"}</div>
           {tab === "corporate" && (
@@ -6402,6 +6411,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           )}
           <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder={tab === "corporate" ? "client@company.com" : "guest@example.com"} style={inputStyle} />
         </div>
+</>}
 
         <div style={{ marginBottom: 10 }}>
           <div style={{ ...labelStyle, display: "flex", justifyContent: "space-between" }}>
@@ -6565,12 +6575,13 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           <button
             onClick={async () => {
               setErr("");
-              if (!name.trim())  { setErr("Enter guest name"); return; }
-              if (!phone.trim() || phone.replace(/\D/g, "").length < 10) { setErr("Enter valid 10-digit phone"); return; }
+              if (!express && !name.trim())  { setErr("Enter guest name"); return; }
+              if (!express && (!phone.trim() || phone.replace(/\D/g, "").length < 10)) { setErr("Enter valid 10-digit phone"); return; }
               if (!bookingDate) { setErr("Pick a booking date"); return; }
               { const pd = pastBookingDateErr(); if (pd) { setErr(pd); return; } }
               setBusy(true);
               try {
+                if(express) return await express({kind:'wait',guests:pax,table:draft()});
                 const { ref } = await addToWaitlist({
                   customerName: name.trim(), phone: phone.trim(), partySize: pax,
                   notes: notes.trim() || undefined,
@@ -6715,8 +6726,8 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
           <button
             onClick={async () => {
               setErr("");
-              if (!name.trim())  { setErr("Enter guest name"); return; }
-              if (!phone.trim() || phone.replace(/\D/g, "").length < 10) { setErr("Enter valid 10-digit phone"); return; }
+              if (!express && !name.trim())  { setErr("Enter guest name"); return; }
+              if (!express && (!phone.trim() || phone.replace(/\D/g, "").length < 10)) { setErr("Enter valid 10-digit phone"); return; }
               if (!bookingDate) { setErr("Pick a booking date"); return; }
               { const pd = pastBookingDateErr(); if (pd) { setErr(pd); return; } }
               if (!arrival.trim()) { setErr("Enter arrival time"); return; }
@@ -6724,6 +6735,7 @@ function NewTableBookingModal({ agentName, onClose, onActivateCoverTable, events
               if (amenitiesTotal > 0 && !amenitiesPayMode) { setErr("Select how add-ons were paid (Cash / UPI / Card / Split)"); return; }
               setBusy(true);
               try {
+                if(express){if(!tableId)throw Error('Select a table');onDraft?.(draft());return;}
                 const _covTblResult = await createWalkInTableReservation({
                   customerName: name.trim(), phone: phone.trim(), partySize: pax,
                   date: bookingDate, arrivalTime: arrival.trim(),
@@ -6830,9 +6842,10 @@ function QrPopup({ url, title, onClose }: { url: string; title: string; onClose:
 type WalkInPayMethod = "cash" | "upi" | "card" | "split";
 
 function UnifiedWalkInModal({
-  agentName, onClose, onAggregator, onActivateCover,
+  express, draft, agentName, onClose, onAggregator, onActivateCover,
   prefill, linkToTable,
 }: {
+  express?: ExpressSubmit; draft?:TableDraft;
   agentName: string;
   onClose: () => void;
   onAggregator: () => void;
@@ -7005,9 +7018,9 @@ function UnifiedWalkInModal({
   // → success popup: "COVER ACTIVATION OF ₹X IS SUCCESSFUL".
   const submit = async () => {
     setErr("");
-    if (!name.trim()) { setErr("Enter guest name"); return; }
+    if (!express && !name.trim()) { setErr("Enter guest name"); return; }
     const cleanPhone = phone.replace(/\D/g, "").slice(-10);
-    if (cleanPhone.length < 10) { setErr("Enter a 10-digit phone number"); return; }
+    if (!express && cleanPhone.length < 10) { setErr("Enter a 10-digit phone number"); return; }
     // For WhatsApp: the helper auto-prepends "91" to 10-digit numbers, so
     // only build a full international number when a non-+91 code is chosen.
     const ccDigits = (countryCode || "+91").replace(/\D/g, "");
@@ -7068,6 +7081,12 @@ function UnifiedWalkInModal({
       noteBits.push(`by ${agentName}`);
       const noteStr = noteBits.join(" · ");
 
+      if (express) {
+        if (!(numBoys + numGirls)) throw Error("Enter the guest count");
+        if (!coverAmount && !entryTicket) throw Error("Enter the amount before confirming payment");
+        return await express({kind, table:draft, guests, cover:coverAmount, entry:entryTicket, total, method:payMethod,
+          split:{cash:splitCash,upi:splitUpi,card:splitCard}, notes:noteStr, eventId,eventTitle,localAmenities:localIncludedAmenities});
+      }
       let savedRef = "";
       if (kind === "guestlist") {
         const r = await createWalkInGuestlistEntry({
@@ -7644,6 +7663,7 @@ function UnifiedWalkInModal({
           <BackBtn onClick={onClose} />
           <button onClick={onClose} style={{ background: "transparent", border: "none", color: "#000", fontSize: 22, cursor: "pointer", lineHeight: 1, padding: 4 }}>✕</button>
         </div>
+{express && <div className="font-black p-2">EXPRESS WALK-IN · WhatsApp check-in</div>}
 
         {/* 🔴 2026-05-20 (Khushi) — COVER+TABLE flow: gold banner showing
             the linked table at the top. Replaces the 2×2 category grid so
@@ -7670,11 +7690,11 @@ function UnifiedWalkInModal({
         {/* THREE TABS: GUEST LIST · ENTRY ONLY · BUY COVERS.
             Hidden in COVER+TABLE flow (locked to "cover" by design). */}
         {!linkToTable && (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
-          <button onClick={() => setKind("guestlist")} style={catCard(kind === "guestlist", true)}>
+        <div style={{ display: "grid", gridTemplateColumns: express ? "1fr 1fr" : "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
+          {!express && <button onClick={() => setKind("guestlist")} style={catCard(kind === "guestlist", true)}>
             <div style={{ fontWeight: 900, fontSize: 11, letterSpacing: .5, color: "#000" }}>GUEST LIST</div>
             <div style={{ fontSize: 9, marginTop: 4, color: "#23A094", fontWeight: 800, letterSpacing: .5 }}>FREE ENTRY</div>
-          </button>
+          </button>}
           <button onClick={() => setKind("onlyentry")} style={catCard(kind === "onlyentry", true)}>
             <div style={{ fontWeight: 900, fontSize: 11, letterSpacing: .5, color: "#000" }}>ENTRY ONLY</div>
             <div style={{ fontSize: 9, marginTop: 4, color: "#FF5733", fontWeight: 800, letterSpacing: .5 }}>NON-REDEEMABLE</div>
@@ -7695,6 +7715,7 @@ function UnifiedWalkInModal({
         )}
 
         {/* ── ENTER YOUR DETAILS ─────────────────────────────────────────── */}
+{!express && <>
         <div style={lbl}>ENTER YOUR DETAILS</div>
 
         <div style={{ marginBottom: 12 }}>
@@ -7725,6 +7746,7 @@ function UnifiedWalkInModal({
           <div style={{ ...lbl, fontSize: 9.5, marginBottom: 6 }}>EMAIL ADDRESS <span style={{ color: "#B0B0B0", fontWeight: 600 }}>(optional)</span></div>
           <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="your@email.com" type="email" style={inp} />
         </div>
+</>}
 
         {/* ── ENTRY FEE — dedicated input for ENTRY ONLY kind ────────────────── */}
         {kind === "onlyentry" && (
@@ -7942,7 +7964,7 @@ function UnifiedWalkInModal({
           cursor: busy ? "wait" : "pointer", letterSpacing: .3,
           boxShadow: "none",
         }}>
-          {busy ? "Saving…" : ctaLabel}
+          {busy ? "Saving…" : express ? `CONFIRM ₹${total} & GENERATE QR` : ctaLabel}
         </button>
 
         <div style={{ marginTop: 12, textAlign: "center", fontSize: 10, color: "#6B6B6B" }}>
@@ -8345,6 +8367,7 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
   // subscription was both wasteful AND broken for past-night rewind.
   const [qrModal, setQrModal] = useState<{ bookingRef: string; walletUrl: string; customerName: string; reason: string } | null>(null);
   const [scanning, setScanning] = useState(false);
+  const ex = useExpress();
   const [walkInOpen, setWalkInOpen] = useState(false);
   const [tableBookingOpen, setTableBookingOpen] = useState(false);
   const [lookupResult, setLookupResult] = useState<HodBooking | null>(null);
@@ -8817,6 +8840,7 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
               style={{ width: "100%", padding: 14, borderRadius: 8, background: "#fff", border: "2px solid #000", color: "#000", fontSize: 13, fontWeight: 900, textTransform: "uppercase", letterSpacing: "0.5px", cursor: "pointer", marginBottom: 14 }}>
               🍽 New Table Booking
             </button>
+{ex.buttons}
           </>
         )}
 
@@ -9229,6 +9253,9 @@ function DoorDashboard({ agentName, onLogout }: { agentName: string; onLogout: (
           eventDateById={eventDateById}
         />
       )}
+      {keepOpenOperations && ex.dialog}
+      {keepOpenOperations && ex.mode==='table' && !ex.draft && <NewTableBookingModal express={ex.submit} onDraft={ex.setDraft} agentName={agentName} onClose={ex.close} onActivateCoverTable={()=>{}} events={events} selectedEventId={selectedEventId}/>}
+      {keepOpenOperations && (ex.mode==='walk'||ex.draft && ex.mode==='table') && <UnifiedWalkInModal express={ex.submit} draft={ex.draft} agentName={agentName} onClose={ex.close} onAggregator={()=>{}} onActivateCover={()=>{}} prefill={ex.draft?{name:'',phone:'',email:'',girls:ex.draft.girls,boys:ex.draft.boys}:undefined} linkToTable={ex.draft?{...ex.draft,tableResRef:''}:undefined}/>}
       {keepOpenOperations && walkInOpen && <NewWalkInModal agentName={agentName} onClose={() => setWalkInOpen(false)} onActivateCover={(b) => setCoverFor(b)} />}
       {keepOpenOperations && tableBookingOpen && <NewTableBookingModal
         agentName={agentName}

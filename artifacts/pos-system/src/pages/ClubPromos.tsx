@@ -1,3 +1,5 @@
+import {LoyaltyPanel} from "./Loyalty";
+import type {Loyalty} from "@/lib/club-promo";
 // Boss → Messaging → HOD Club → Promos. WhatsApp promo dashboard (from 96864 44906 only).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -97,9 +99,12 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
   const [count, setCount] = useState<AudiencePreview | null>(null);
   const [confirm, setConfirm] = useState<LaunchPreview | null>(null);
   const [busy, setBusy] = useState("");
+  const [loyalty,setLoyalty]=useState<Loyalty>();
+  const [permission,attest]=useState(false);
+  const targeted=mode==='customers'&&!!loyalty;
   const filter: AudienceFilter = useMemo(() => mode === "list" ? { mode, numbers }
-    : { mode, groups, period, ...(period === "range" ? { from, to } : {}), ...(eventId ? { eventId } : {}) }, [mode, numbers, groups, period, from, to, eventId]);
-  useEffect(() => { setCount(null); }, [filter]);
+    : { mode, groups, period,loyalty, ...(period === "range" ? { from, to } : {}), ...(eventId ? { eventId } : {}) }, [mode, numbers, groups, period, from, to, eventId,loyalty]);
+  useEffect(() => { setCount(null);attest(false); }, [filter]);
   useEffect(() => { if (!approved.some(t => t.id === templateId) && approved[0]) setTemplateId(approved[0].id); }, [approved, templateId]);
   const template = approved.find(t => t.id === templateId);
   const act = async (key: string, fn: () => Promise<void>) => {
@@ -109,16 +114,13 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
   const toggle = (g: Group) => setGroups(gs => gs.includes(g) ? gs.filter(x => x !== g) : [...gs, g]);
   const readFile = async (f: File | undefined) => { if (f) setNumbers(await f.text()); };
 
-  if (!approved.length) return <div className={`${CARD} p-4 text-sm`}>
-    <div className="font-black uppercase mb-1">No approved template yet</div>
-    Go to <b>Templates</b>, write the message and tap <b>Send for approval</b>. Meta usually approves in a few minutes to a few hours.</div>;
-
   return (
     <div className="grid gap-3 md:grid-cols-[1fr_340px]">
       <div className={`${CARD} p-4 space-y-4`}>
         <div><label className={LABEL}>Promo name (only you see this)</label>
           <input className={INPUT} value={name} onChange={e => setName(e.target.value)} placeholder="Example: Saturday ladies night" maxLength={80} data-testid="input-promo-name" /></div>
         <div><label className={LABEL}>Message</label>
+          {!approved.length&&<p className="text-sm">You can preview your audience now. Approve a Marketing template in Templates before sending.</p>}
           <select className={INPUT} value={templateId} onChange={e => setTemplateId(e.target.value)} data-testid="select-promo-template">
             {approved.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select></div>
@@ -129,6 +131,7 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
               <button key={id} className={`${BTN} ${mode === id ? "bg-black text-white" : "bg-white"}`} onClick={() => setMode(id)} data-testid={`button-mode-${id}`}>{l}</button>))}
           </div>
           {mode === "customers" ? <div className="space-y-3">
+            <fieldset disabled={!!busy}><LoyaltyPanel ws={ws} value={loyalty} set={v=>{setLoyalty(v);if(v?.nye&&!loyalty?.nye){setGroups([]);setPeriod('all');setEventId('')}}}/></fieldset>
             <div>
               <div className="text-[11px] font-black uppercase mb-1">Who (none ticked = everyone)</div>
               <div className="flex flex-wrap gap-2">
@@ -167,13 +170,15 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
           {count.willSend > count.dailyCap && <div className="font-bold">Safe limit today is {count.dailyCap}. The rest go out automatically over the next days.</div>}
           {count.sample.length > 0 && <div className="text-xs text-gray-600">e.g. {count.sample.slice(0, 4).map(p => `${p.name || "—"} ${p.phone}`).join(" · ")}</div>}
         </div>}
-        <button className={`${BTN} bg-[#FF90E8] w-full py-3 text-sm`} disabled={!!busy || name.trim().length < 2 || !templateId}
-          onClick={() => act("review", async () => setConfirm(await launchPreview(name.trim(), templateId, filter)))} data-testid="button-review-send">
+        {targeted&&count?.stats&&<div className="text-xs">{count.matched} matches · Excluded: {count.stats.booked} NYE booked, {count.stats.recent} recent, {count.stats.invalid} undeliverable, {count.stats.permission} without recorded permission. {loyalty?.nye&&<>Estimated capacity through Dec 31: {count.stats.capacity} at current cap, before other campaigns.</>}</div>}
+        {targeted&&<label className="block text-sm font-bold"><input type="checkbox" checked={permission} onChange={e=>attest(e.target.checked)}/> I verified that this audience opted into HOD WhatsApp promotions.</label>}
+        <button className={`${BTN} bg-[#FF90E8] w-full py-3 text-sm`} disabled={!!busy || name.trim().length < 2 || !templateId || (targeted&&(!permission||!count?.willSend||!ws.index.coverage))}
+          onClick={() => act("review", async () => setConfirm(await launchPreview(name.trim(), templateId, filter,permission)))} data-testid="button-review-send">
           {busy === "review" ? "Checking…" : "Review & send"}</button>
         {name.trim().length < 2 && <div className="text-xs text-gray-600 -mt-2">Give the promo a name first.</div>}
       </div>
       <div className="space-y-3">
-        <div className={`${CARD} p-4`}><div className={LABEL}>Preview</div>{template && <Bubble body={template.body} button={template.button} />}</div>
+        <div className={`${CARD} p-4`}><div className={LABEL}>Preview</div>{template && <Bubble body={template.body} button={template.button} mediaKind={template.media?.kind} mediaSrc={template.media?.url} />}</div>
         <div className={`${CARD} p-4 text-xs space-y-1`}>
           <div className="font-black uppercase">Safety rules (always on)</div>
           <div>• People who replied STOP are never sent to.</div>
@@ -185,7 +190,7 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
       {confirm && <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3" role="dialog" aria-modal="true">
         <div className={`${CARD} p-4 w-full max-w-md max-h-[90vh] overflow-y-auto space-y-3`}>
           <div className="text-lg font-black uppercase">Send “{confirm.name}”?</div>
-          <Bubble body={confirm.body.split("\n\n" + FOOTER)[0]} />
+          <Bubble mediaKind={template?.media?.kind} mediaSrc={template?.media?.url} body={confirm.body.split("\n\n" + FOOTER)[0]} />
           <div className="text-sm space-y-1">
             <div><b>{confirm.willSend.toLocaleString("en-IN")}</b> people · approx. <b>{inr(confirm.approxCostInr)}</b></div>
             <div>{confirm.optedOut} opted-out numbers skipped · quality {confirm.quality}</div>
