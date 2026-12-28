@@ -9,6 +9,7 @@ type Row = {
   total: number;
   balance?: number;
   code?: string;
+  sameChat?: boolean;
   expires: number;
   claimed: boolean;
   name?: string;
@@ -45,7 +46,7 @@ async function api(op: string, id = "", params = {}): Promise<Row> {
         "Content-Type": "application/json",
         Authorization: `Bearer ${await user.getIdToken()}`,
       },
-      body: JSON.stringify({ op, id, ...params }),
+      body: JSON.stringify({ op, id, format: 2, ...params }),
       signal: AbortSignal.timeout(25000),
     },
   );
@@ -121,6 +122,27 @@ export function useExpress() {
 const button =
   "border-2 rounded-md border-black px-3 py-2 font-bold text-sm disabled:opacity-50";
 function Claim({ initial, close }: { initial?: Row; close: () => void }) {
+  const [route, setRoute] = useState<boolean>();
+  const [probe, setProbe] = useState<{ url: string; expires: number }>();
+  async function verifyRoute() {
+    lock(true);
+    err("");
+    try {
+      const challenge = await api("probe");
+      if (!challenge.code) throw Error("Update the Express backend first.");
+      const link =
+        "https://wa.me/919353687198?text=" + encodeURIComponent(challenge.code);
+      const q = await import("qrcode");
+      setProbe({
+        url: await q.toDataURL(link, { width: 280, margin: 3 }),
+        expires: challenge.expires,
+      });
+    } catch (e) {
+      err((e as Error).message);
+    } finally {
+      lock(false);
+    }
+  }
   const [r, set] = useState(initial),
     [list, setList] = useState<Row[]>([]),
     [error, err] = useState(""),
@@ -137,7 +159,10 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
       import("qrcode")
         .then((q) =>
           q.toDataURL(
-            "https://wa.me/919686444906?text=" + encodeURIComponent(r.code!),
+            (r.sameChat
+              ? "https://wa.me/919353687198?text="
+              : "https://wa.me/919686444906?text=") +
+              encodeURIComponent(r.code!),
             { width: 360, margin: 3 },
           ),
         )
@@ -157,10 +182,22 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
       try {
         const next = await api(r ? "status" : "pending", r?.id);
         if (!active) return;
-        if (!r) setList(next.items || []);
-        else if (next.claimed !== r.claimed || next.delivery !== r.delivery || next.expires !== r.expires) set(next);
-        err(old=>old.startsWith("Unable to refresh")?"":old);
-        if (active) timer = window.setTimeout(poll, r ? 2500 : 12000);
+        if (!r) {
+          setList(next.items || []);
+          setRoute(next.sameChat);
+          if (next.sameChat) setProbe(undefined);
+        } else if (
+          next.claimed !== r.claimed ||
+          next.delivery !== r.delivery ||
+          next.expires !== r.expires
+        )
+          set(next);
+        err((old) => (old.startsWith("Unable to refresh") ? "" : old));
+        if (active)
+          timer = window.setTimeout(
+            poll,
+            r || (probe && probe.expires > Date.now()) ? 2500 : 12000,
+          );
       } catch {
         if (active) {
           err("Unable to refresh. Check the connection.");
@@ -175,8 +212,8 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
       clearTimeout(timer);
       clearInterval(clock);
     };
-  }, [r, busy]);
-  async function run(op: string, id: string) {
+  }, [r, busy, probe]);
+  async function run(op: string, id: string, usePrevious = false) {
     if (busy) return;
     lock(true);
     err("");
@@ -184,6 +221,7 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
       const digits = phone.replace(/\D/g, "");
       set(
         await api(op, id, {
+          usePrevious,
           name,
           phone: digits.length === 10 ? "91" + digits : digits,
         }),
@@ -215,6 +253,44 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
         )}
         {!r ? (
           <>
+            <div
+              className="rounded-md border-2 border-black bg-white p-3 text-sm"
+              role="status"
+            >
+              {route ? (
+                <b>Verified · Express QR → 93536 87198</b>
+              ) : route === false ? (
+                <>
+                  <p>Express QR currently uses 96864 44906.</p>
+                  {probe && probe.expires > now ? (
+                    <>
+                      <img
+                        className="mx-auto w-48"
+                        src={probe.url}
+                        alt="Test incoming WhatsApp on 93536 87198"
+                      />
+                      <p>
+                        Staff test: scan and press Send to 93536 87198. Wait
+                        here for Verified. No cover or payment.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      {probe && <p>Not verified. Previous route retained.</p>}
+                      <button
+                        disabled={busy}
+                        onClick={verifyRoute}
+                        className={button + " mt-2 bg-[#A8EAD9]"}
+                      >
+                        Test 93536 87198
+                      </button>
+                    </>
+                  )}
+                </>
+              ) : (
+                "Checking Express number…"
+              )}
+            </div>
             <b>Pending claims & delivery issues</b>
             {!list.length && !error && <p>No records shown</p>}
             {list.map((x) => (
@@ -269,7 +345,15 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
               <>
                 {image && r.expires > now ? (
                   <>
-                    <b>Scan and press Send on WhatsApp</b><p className="text-sm">HOD uses your WhatsApp name and number for this visit and will send your confirmation on WhatsApp. This does not subscribe you to promotions.</p>
+                    <b>
+                      Scan and press Send on WhatsApp ·{" "}
+                      {r.sameChat ? "93536 87198" : "96864 44906"}
+                    </b>
+                    <p className="text-sm">
+                      HOD uses your WhatsApp name and number for this visit and
+                      will send your confirmation on WhatsApp. This does not
+                      subscribe you to promotions.
+                    </p>
                     <img
                       src={image}
                       className="mx-auto w-64"
@@ -293,6 +377,15 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
                 >
                   Regenerate QR
                 </button>{" "}
+                {r.sameChat && (
+                  <button
+                    disabled={busy}
+                    className={button}
+                    onClick={() => run("rotate", r.id, true)}
+                  >
+                    New QR via 96864 44906
+                  </button>
+                )}
                 <button className={button} onClick={() => show(!manual)}>
                   Complete manually
                 </button>
