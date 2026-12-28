@@ -17,7 +17,7 @@ export interface PromoTemplate extends PromoDraft {
 }
 export type Group = "ladies" | "couples" | "stags" | "tables" | "covers" | "chats";
 export type Period = "all" | "30" | "90" | "range";
-export type Loyalty={visits?:number;one?:boolean;total?:number;average?:number;single?:number;table?:number;tableGuest?:boolean;top?:number;inactive?:number;nye?:boolean;any?:boolean;allowed?:string};
+export type Loyalty={visits?:number;one?:boolean;total?:number;average?:number;single?:number;table?:number;tableGuest?:boolean;top?:number;inactive?:number;nye?:boolean;any?:boolean};
 export type AudienceFilter =
   | { mode: "customers"; loyalty?:Loyalty; groups: Group[]; period: Period; from?: string; to?: string; eventId?: string }
   | { mode: "list"; numbers: string };
@@ -59,7 +59,7 @@ const REASONS: Record<string, string> = {
   rate_limited: "Too many test messages today.",
   test_confirmation_required: "Enter your own number and tick the box.",
   recipient_opted_out: "That number replied STOP. Nothing was sent.",
-  permission_required:"Confirm permission before sending.", archive_unavailable:"Check HOD Archive sharing and Sheets access. The previous index has not changed.", nye_expired:"The 2026 NYE campaign has ended.",
+  permission_required:"Confirm permission before sending.", nye_expired:"The 2026 NYE campaign has ended.",
   index_busy: "Customer list is already refreshing. Wait a few minutes.",
   index_missing: "Tap “Refresh customer list” first.",
   event_not_found: "That event is not in the customer list. Refresh the list.",

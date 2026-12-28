@@ -34,7 +34,7 @@ export function LoyaltyPanel({
       ) : (
         <p className="text-xs">
           {h.status} · {h.attended.toLocaleString("en-IN")} guests with
-          attendance · {h.restored} archived rows · {h.duplicates} overlapping
+          attendance · {h.duplicates} overlapping
           records · {h.conflicts} differences (venue records preferred). Totals
           reflect available history only.
         </p>
@@ -161,15 +161,6 @@ export function LoyaltyPanel({
             below narrow this audience. Only guests with marketing permission
             are eligible.
           </p>
-          <label className="text-xs block">
-            Additional verified WhatsApp marketing opt-ins (optional, one phone
-            per line)
-            <textarea
-              className="block w-full bg-white border border-black p-2 mt-1"
-              value={v.allowed || ""}
-              onChange={(e) => update({ allowed: e.target.value })}
-            />
-          </label>
         </>
       )}
     </section>

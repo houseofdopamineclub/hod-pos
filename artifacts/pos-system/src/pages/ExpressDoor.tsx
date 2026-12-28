@@ -269,7 +269,7 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
               <>
                 {image && r.expires > now ? (
                   <>
-                    <b>Scan and press Send on WhatsApp</b>
+                    <b>Scan and press Send on WhatsApp</b><p className="text-sm">HOD uses your WhatsApp name and number for this visit and will send your confirmation on WhatsApp. This does not subscribe you to promotions.</p>
                     <img
                       src={image}
                       className="mx-auto w-64"

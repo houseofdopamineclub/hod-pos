@@ -101,7 +101,6 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
   const [busy, setBusy] = useState("");
   const [loyalty,setLoyalty]=useState<Loyalty>();
   const [permission,attest]=useState(false);
-  const targeted=mode==='customers'&&!!loyalty;
   const filter: AudienceFilter = useMemo(() => mode === "list" ? { mode, numbers }
     : { mode, groups, period,loyalty, ...(period === "range" ? { from, to } : {}), ...(eventId ? { eventId } : {}) }, [mode, numbers, groups, period, from, to, eventId,loyalty]);
   useEffect(() => { setCount(null);attest(false); }, [filter]);
@@ -125,6 +124,7 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
             {approved.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select></div>
         <div>
+          <p className="text-sm mb-3">Only customers who sent <b>JOIN HOD OFFERS</b> to 96864 44906 can receive promotions. STOP overrides this. Check-in and pasted lists never give permission. Use venue records only, not Sheets exports.</p>
           <label className={LABEL}>Send to</label>
           <div className="flex gap-2 mb-3">
             {([["customers", "Our customers"], ["list", "Paste / upload numbers"]] as const).map(([id, l]) => (
@@ -170,9 +170,9 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
           {count.willSend > count.dailyCap && <div className="font-bold">Safe limit today is {count.dailyCap}. The rest go out automatically over the next days.</div>}
           {count.sample.length > 0 && <div className="text-xs text-gray-600">e.g. {count.sample.slice(0, 4).map(p => `${p.name || "—"} ${p.phone}`).join(" · ")}</div>}
         </div>}
-        {targeted&&count?.stats&&<div className="text-xs">{count.matched} matches · Excluded: {count.stats.booked} NYE booked, {count.stats.recent} recent, {count.stats.invalid} undeliverable, {count.stats.permission} without recorded permission. {loyalty?.nye&&<>Estimated capacity through Dec 31: {count.stats.capacity} at current cap, before other campaigns.</>}</div>}
-        {targeted&&<label className="block text-sm font-bold"><input type="checkbox" checked={permission} onChange={e=>attest(e.target.checked)}/> I verified that this audience opted into HOD WhatsApp promotions.</label>}
-        <button className={`${BTN} bg-[#FF90E8] w-full py-3 text-sm`} disabled={!!busy || name.trim().length < 2 || !templateId || (targeted&&(!permission||!count?.willSend||!ws.index.coverage))}
+        {count?.stats&&<div className="text-xs">{count.matched} matches · Excluded: {count.stats.booked} NYE booked, {count.stats.recent} recent, {count.stats.invalid} undeliverable, {count.stats.permission} without recorded permission. {loyalty?.nye&&<>Estimated capacity through Dec 31: {count.stats.capacity} at current cap, before other campaigns.</>}</div>}
+        {<label className="block text-sm font-bold"><input type="checkbox" checked={permission} onChange={e=>attest(e.target.checked)}/> I verified that this audience opted into HOD WhatsApp promotions.</label>}
+        <button className={`${BTN} bg-[#FF90E8] w-full py-3 text-sm`} disabled={!!busy || name.trim().length < 2 || !templateId || (!permission||!count?.willSend||!ws.index.coverage)}
           onClick={() => act("review", async () => setConfirm(await launchPreview(name.trim(), templateId, filter,permission)))} data-testid="button-review-send">
           {busy === "review" ? "Checking…" : "Review & send"}</button>
         {name.trim().length < 2 && <div className="text-xs text-gray-600 -mt-2">Give the promo a name first.</div>}
