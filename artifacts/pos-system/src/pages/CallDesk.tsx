@@ -57,6 +57,8 @@ type Data = {
     lastFour: string;
     expires: number;
     consent: string;
+    supportsTeamManaged?: boolean;
+    teamManaged?: boolean;
     prompt: string;
     button: string;
     body: string;
@@ -311,7 +313,7 @@ export default function CallDesk() {
     if (
       next === "live" &&
       !confirm(
-        "Go live for all eligible new calls with verified WhatsApp service permission? Meta charges may apply.",
+        "Enable automatic replies? Your team handles verbal permission. Every eligible answered call will trigger a message without an agent check. Missed calls require prior WhatsApp permission. Meta charges may apply.",
       )
     )
       return;
@@ -319,6 +321,7 @@ export default function CallDesk() {
       const result = await api<Data>("utilityMode", {
         mode: next,
         revision: utility.revision,
+        teamManaged: next === "live",
         phone: next === "test" ? mobile : undefined,
         confirm: next === "live" ? "LIVE" : "",
       });
@@ -647,8 +650,9 @@ export default function CallDesk() {
                   <section className={card + " space-y-4"}>
                     <h2 className="font-black text-lg">Call replies</h2>
                     <p className="text-sm">
-                      All departments · Missed after 15 seconds · Answered after
-                      60 seconds. Timing starts at the final call summary.
+                      All departments · Eligible calls queue as soon as the final
+                      call summary arrives. Event details follow only when the
+                      caller chooses Continue Enquiry.
                     </p>
                     <div className="rounded-lg border border-black bg-[#e7ffdb] p-3 text-sm">
                       <p className="whitespace-pre-wrap">{utility.body}</p>
@@ -737,9 +741,18 @@ export default function CallDesk() {
                       Live for eligible callers
                     </h2>
                     <p className="text-sm">
-                      The caller must request WhatsApp follow-ups before
-                      calling. A call or test request alone does not qualify.
-                      Share this link on your site or at the venue.
+                      <b>Answered:</b> Your team handles verbal permission. No agent
+                      click or prior chat is required in team-managed mode.
+                    </p>
+                    {!utility.supportsTeamManaged ? (
+                      <p role="alert">Update Call Desk Functions before enabling team-managed replies.</p>
+                    ) : active && !utility.teamManaged ? (
+                      <p role="alert">Currently using prior permission for all calls. Turn off and go live again to switch to team-managed replies.</p>
+                    ) : null}
+                    <p className="text-sm">
+                      <b>Missed:</b> Only callers who already requested WhatsApp
+                      follow-ups receive this message. Share this optional link
+                      before a call:
                     </p>
                     <p className="bg-[#f4f4f0] p-3 text-sm">
                       {utility.consent}
@@ -757,7 +770,7 @@ export default function CallDesk() {
                     </p>
                     <button
                       className={button + " bg-[#94e5c1]"}
-                      disabled={active || !check?.ready}
+                      disabled={active || !check?.ready || !utility.supportsTeamManaged}
                       onClick={() => changeMode("live")}
                     >
                       {active ? "Live for eligible callers" : "Go live"}
