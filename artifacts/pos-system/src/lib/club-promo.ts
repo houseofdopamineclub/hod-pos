@@ -36,11 +36,11 @@ export interface PromoWorkspace {
 export interface AudiencePreview {
   stats?:{booked:number;recent:number;invalid:number;permission:number;capacity:number};
   matched: number; optedOut: number; invalid: number; duplicates: number; willSend: number; priceInr: number; approxCostInr: number;
-  sample: { phone: string; name: string }[]; dailyCap: number;
+  sample: { phone: string; name: string }[]; dailyCap: number; remaining:number; todayCount:number; queuedCount:number;
 }
 export interface LaunchPreview {
-  previewId: string; name: string; templateLabel: string; body: string; willSend: number; optedOut: number;
-  approxCostInr: number; priceInr: number; quality: string; dailyCap: number;
+  previewId: string; cutoff?:string|null; name: string; templateLabel: string; body: string; willSend: number; optedOut: number;
+  approxCostInr: number; priceInr: number; quality: string; dailyCap: number; remaining:number; todayCount:number; queuedCount:number;
 }
 
 const REASONS: Record<string, string> = {
@@ -59,7 +59,7 @@ const REASONS: Record<string, string> = {
   rate_limited: "Too many test messages today.",
   test_confirmation_required: "Enter your own number and tick the box.",
   recipient_opted_out: "That number replied STOP. Nothing was sent.",
-  permission_required:"Confirm permission before sending.", nye_expired:"The 2026 NYE campaign has ended.",
+  permission_required:"Please review the eligible audience again.", nye_expired:"The 2026 NYE campaign has ended.",
   index_busy: "Customer list is already refreshing. Wait a few minutes.",
   index_missing: "Tap “Refresh customer list” first.",
   event_not_found: "That event is not in the customer list. Refresh the list.",
@@ -104,7 +104,7 @@ export const submitTemplate = (templateId: string) => call<{ template: PromoTemp
 export const testTemplate = (templateId: string, phone: string) => call<{ sent: boolean }>("template_test", { templateId, phone, confirmOwnNumber: true });
 export const refreshCustomers = () => call<{ count: number }>("index_refresh", {}, 540000);
 export const previewAudience = (filter: AudienceFilter) => call<AudiencePreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_preview":"audience_preview", { filter });
-export const launchPreview = (name: string, templateId: string, filter: AudienceFilter,confirmPermission=false) => call<LaunchPreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_launch_preview":"launch_preview", { name, templateId, filter,confirmPermission });
+export const launchPreview = (name: string, templateId: string, filter: AudienceFilter) => call<LaunchPreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_launch_preview":"launch_preview", { name, templateId, filter });
 export const launch = (previewId: string) => call<{ campaignId: string }>("launch", { previewId, confirm: true }, 300000);
 export const campaignDetail = (campaignId: string) =>
   call<{ campaign: PromoCampaign; failures: { phone: string; name: string; code: string }[] }>("campaign", { campaignId });

@@ -60,7 +60,7 @@ export default function ClubPromos() {
         <div className="flex items-center gap-1"><span className="font-black uppercase">Quality</span>
           <span className={`border-2 border-black px-2 py-0.5 font-black ${s?.quality === "GREEN" ? "bg-[#23A094] text-white" : s?.quality ? "bg-[#E5484D] text-white" : "bg-white"}`} data-testid="text-sender-quality">
             {s?.error ? "Not set up" : s?.quality || "…"}</span></div>
-        <div><span className="font-black uppercase">Today</span> {ws ? `${ws.daily.sentToday} / ${ws.daily.cap} safe limit` : "…"}</div>
+        <div><span className="font-black uppercase">Today</span> {ws ? `${ws.daily.sentToday.toLocaleString("en-IN")} / ${ws.daily.cap.toLocaleString("en-IN")} daily limit` : "…"}</div>
         <div><span className="font-black uppercase">Customers</span> {ws ? ws.index.count.toLocaleString("en-IN") : "…"}
           <span className="text-gray-500"> · updated {ws?.index.builtAtMs ? when(ws.index.builtAtMs) : "never"}</span></div>
         <button className={`${BTN} bg-[#FF90E8] py-1`} disabled={!!busy || ws?.index.building}
@@ -100,10 +100,9 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
   const [confirm, setConfirm] = useState<LaunchPreview | null>(null);
   const [busy, setBusy] = useState("");
   const [loyalty,setLoyalty]=useState<Loyalty>();
-  const [permission,attest]=useState(false);
   const filter: AudienceFilter = useMemo(() => mode === "list" ? { mode, numbers }
     : { mode, groups, period,loyalty, ...(period === "range" ? { from, to } : {}), ...(eventId ? { eventId } : {}) }, [mode, numbers, groups, period, from, to, eventId,loyalty]);
-  useEffect(() => { setCount(null);attest(false); }, [filter]);
+  useEffect(() => { setCount(null);setConfirm(null); }, [filter]);
   useEffect(() => { if (!approved.some(t => t.id === templateId) && approved[0]) setTemplateId(approved[0].id); }, [approved, templateId]);
   const template = approved.find(t => t.id === templateId);
   const act = async (key: string, fn: () => Promise<void>) => {
@@ -124,14 +123,15 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
             {approved.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select></div>
         <div>
-          <p className="text-sm mb-3">Only customers who sent <b>JOIN HOD OFFERS</b> to 96864 44906 can receive promotions. STOP overrides this. Check-in and pasted lists never give permission. Use venue records only, not Sheets exports.</p>
+          <p className="text-sm mb-3">Only customers who opted into HOD offers are eligible. STOP is always respected.</p>
+          <fieldset disabled={!!busy}>
           <label className={LABEL}>Send to</label>
           <div className="flex gap-2 mb-3">
             {([["customers", "Our customers"], ["list", "Paste / upload numbers"]] as const).map(([id, l]) => (
               <button key={id} className={`${BTN} ${mode === id ? "bg-black text-white" : "bg-white"}`} onClick={() => setMode(id)} data-testid={`button-mode-${id}`}>{l}</button>))}
           </div>
           {mode === "customers" ? <div className="space-y-3">
-            <fieldset disabled={!!busy}><LoyaltyPanel ws={ws} value={loyalty} set={v=>{setLoyalty(v);if(v?.nye&&!loyalty?.nye){setGroups([]);setPeriod('all');setEventId('')}}}/></fieldset>
+            <fieldset disabled={!!busy}><LoyaltyPanel ws={ws} value={loyalty} set={setLoyalty}/></fieldset>
             <div>
               <div className="text-[11px] font-black uppercase mb-1">Who (none ticked = everyone)</div>
               <div className="flex flex-wrap gap-2">
@@ -160,20 +160,23 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
               placeholder={"One number per line, or comma separated\n98765 43210\n+91 91234 56789"} data-testid="input-numbers" />
             <input type="file" accept=".txt,.csv" onChange={e => void readFile(e.target.files?.[0])} className="text-xs" data-testid="input-numbers-file" />
           </div>}
+          </fieldset>
         </div>
         <button className={`${BTN} bg-white w-full`} disabled={!!busy} onClick={() => act("count", async () => setCount(await previewAudience(filter)))} data-testid="button-check-count">
           {busy === "count" ? "Counting…" : "Check count & cost"}</button>
         {count && <div className="border-2 border-black bg-[#F4F4F0] p-3 text-sm space-y-1" data-testid="text-audience-count">
-          <div className="text-2xl font-black">{count.willSend.toLocaleString("en-IN")} people</div>
+          <div className="text-2xl font-black">{count.willSend.toLocaleString("en-IN")} eligible customers</div>
           <div>Approx. cost <b>{inr(count.approxCostInr)}</b> <span className="text-gray-600">(≈₹{count.priceInr} each, Meta bills the exact amount)</span></div>
           <div className="text-gray-700">{count.optedOut} skipped (replied STOP){count.invalid ? ` · ${count.invalid} invalid numbers` : ""}{count.duplicates ? ` · ${count.duplicates} duplicates` : ""}</div>
-          {count.willSend > count.dailyCap && <div className="font-bold">Safe limit today is {count.dailyCap}. The rest go out automatically over the next days.</div>}
+          <div className="font-bold">Up to {count.todayCount.toLocaleString("en-IN")} today · {count.queuedCount.toLocaleString("en-IN")} queued for later</div>
+          <div className="text-xs">{count.remaining.toLocaleString("en-IN")} of {count.dailyCap.toLocaleString("en-IN")} daily sends left. Confirm once; sending continues with POS closed.</div>
           {count.sample.length > 0 && <div className="text-xs text-gray-600">e.g. {count.sample.slice(0, 4).map(p => `${p.name || "—"} ${p.phone}`).join(" · ")}</div>}
         </div>}
-        {count?.stats&&<div className="text-xs">{count.matched} matches · Excluded: {count.stats.booked} NYE booked, {count.stats.recent} recent, {count.stats.invalid} undeliverable, {count.stats.permission} without recorded permission. {loyalty?.nye&&<>Estimated capacity through Dec 31: {count.stats.capacity} at current cap, before other campaigns.</>}</div>}
-        {<label className="block text-sm font-bold"><input type="checkbox" checked={permission} onChange={e=>attest(e.target.checked)}/> I verified that this audience opted into HOD WhatsApp promotions.</label>}
-        <button className={`${BTN} bg-[#FF90E8] w-full py-3 text-sm`} disabled={!!busy || name.trim().length < 2 || !templateId || (!permission||!count?.willSend||!ws.index.coverage)}
-          onClick={() => act("review", async () => setConfirm(await launchPreview(name.trim(), templateId, filter,permission)))} data-testid="button-review-send">
+        {count?.stats && <div className="text-xs">{count.matched} matched · {count.stats.permission} without opt-in · {count.stats.recent} recently contacted · {count.stats.invalid} undeliverable
+          {mode === "customers" && loyalty?.nye && <div>{count.stats.booked} already booked · Estimated capacity through Dec 31: {count.stats.capacity} at current limit, before other campaigns.</div>}
+        </div>}
+        <button className={`${BTN} bg-[#FF90E8] w-full py-3 text-sm`} disabled={!!busy || name.trim().length < 2 || !templateId || (!count?.willSend || (mode === "customers" && !!loyalty && !ws.index.coverage))}
+          onClick={() => act("review", async () => setConfirm(await launchPreview(name.trim(), templateId, filter)))} data-testid="button-review-send">
           {busy === "review" ? "Checking…" : "Review & send"}</button>
         {name.trim().length < 2 && <div className="text-xs text-gray-600 -mt-2">Give the promo a name first.</div>}
       </div>
@@ -183,7 +186,7 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
           <div className="font-black uppercase">Safety rules (always on)</div>
           <div>• People who replied STOP are never sent to.</div>
           <div>• Nobody gets more than one promo in {ws.rules.skipRecentHours} hours.</div>
-          <div>• Sends only {ws.rules.sendHours} IST, in small batches.</div>
+          <div>• Sends around the clock in batches of up to 100. Daily allowance resets at midnight IST.</div>
           <div>• Auto-pauses if quality drops, many fail, or many reply STOP.</div>
         </div>
       </div>
@@ -194,8 +197,9 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
           <div className="text-sm space-y-1">
             <div><b>{confirm.willSend.toLocaleString("en-IN")}</b> people · approx. <b>{inr(confirm.approxCostInr)}</b></div>
             <div>{confirm.optedOut} opted-out numbers skipped · quality {confirm.quality}</div>
-            <div>From 96864 44906 · up to {confirm.dailyCap} today</div>
+            <div>From 96864 44906 · up to {confirm.todayCount.toLocaleString("en-IN")} today · {confirm.queuedCount.toLocaleString("en-IN")} queued for later</div>
           </div>
+          {confirm.cutoff && <p className="text-xs font-bold">Ends 31 Dec 2026 (IST). Any unsent messages expire then.</p>}
           <div className="flex gap-2">
             <button className={`${BTN} bg-white flex-1`} onClick={() => setConfirm(null)} disabled={!!busy} data-testid="button-cancel-send">Cancel</button>
             <button className={`${BTN} bg-[#FF90E8] flex-1`} disabled={!!busy} data-testid="button-confirm-send"
@@ -212,7 +216,7 @@ function CampaignsPanel({ ws, reload, onError }: { ws: PromoWorkspace; reload: (
   const [open, setOpen] = useState<string | null>(null);
   const [failures, setFailures] = useState<{ phone: string; name: string; code: string }[]>([]);
   const [busy, setBusy] = useState("");
-  const active = ws.campaigns.some(c => ["running", "preparing"].includes(c.state));
+  const active = ws.campaigns.some(c => ["running", "preparing", "waiting"].includes(c.state));
   useEffect(() => {
     if (!active) return;
     const t = window.setInterval(() => void reload(), 20000);
