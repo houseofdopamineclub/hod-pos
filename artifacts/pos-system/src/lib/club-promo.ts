@@ -15,7 +15,7 @@ export interface PromoDraft {
 export interface PromoTemplate extends PromoDraft {
   id: string; name: string; status: string; reason?: string; actualCategory?: string; matches?: boolean; createdAtMs: number;
 }
-export type Group = "ladies" | "couples" | "stags" | "tables" | "covers" | "chats";
+export type Group = "ladies" | "couples" | "stags" | "tables" | "covers" | "chats" | "tickets" | "guestlist" | "entry" | "aggregators" | "walkins" | "waitlist" | "answered" | "missed" | "archive" | "corporate" | "express" | "billing";
 export type Period = "all" | "30" | "90" | "range";
 export type Loyalty={visits?:number;one?:boolean;total?:number;average?:number;single?:number;table?:number;tableGuest?:boolean;top?:number;inactive?:number;nye?:boolean;any?:boolean};
 export type AudienceFilter =
@@ -29,7 +29,7 @@ export interface SenderHealth { phoneNumber?: string; quality?: string; status?:
 export interface PromoEvent { id: string; title: string; date: string; guests: number }
 export interface PromoWorkspace {
   templates: PromoTemplate[]; campaigns: PromoCampaign[]; sender: SenderHealth;
-  index: { loyaltyVersion?:number;coverage?:{status:string;attended:number;restored:number;conflicts:number;duplicates:number};count: number; builtAtMs: number; building: boolean; groups: Partial<Record<Group, number>>; events: PromoEvent[] };
+  index: { directoryVersion?:number; loyaltyVersion?:number;coverage?:{status:string;attended:number;restored:number;conflicts:number;duplicates:number};count: number; builtAtMs: number; building: boolean; groups: Partial<Record<Group, number>>; events: PromoEvent[] };
   daily: { cap: number; sentToday: number }; priceInr: number; defaultDraft: PromoDraft;
   rules: { sendHours: string; skipRecentHours: number };
 }
@@ -137,6 +137,7 @@ export async function uploadPromoMedia(file: File, kind: MediaKind, onProgress: 
 
 export const FOOTER = "Reply STOP to stop HOD offers";
 export const GROUP_LABEL: Record<Group, string> = {
+  answered: "Answered calls", missed: "Missed calls", tickets: "Tickets", guestlist: "Guestlist", entry: "Entry only", aggregators: "Aggregators", walkins: "Walk-ins", waitlist: "Waitlist", archive: "Historical", corporate: "Corporate", express: "Express", billing: "Bill contacts",
   ladies: "Ladies", couples: "Couples", stags: "Stags", tables: "Table bookers", covers: "Walk-in covers", chats: "WhatsApp chats",
 };
 export const STATE_LABEL: Record<string, string> = {
@@ -146,3 +147,14 @@ export function firstName(name: string) {
   const n = name.replace(/[^\p{L}\p{M} .'-]/gu, " ").replace(/\s+/g, " ").trim().split(" ")[0] || "";
   return n.length >= 2 && n.length <= 30 ? n[0].toUpperCase() + n.slice(1).toLowerCase() : "there";
 }
+
+export interface GuestReport {scanned:Record<string,number>; missing:Record<string,number>; conflicts:Record<string,number>; gaps:number; unique:number; calls:number}
+export interface DirectoryRow {phone:string;name:string;sources:Group[];last:number;first:number;status:string}
+export interface GuestPage {total:number;count:number;counts:Record<string,number>;rows:DirectoryRow[];report:GuestReport|null;synced:number}
+export type ArchiveContact = {phone:string;name:string};
+export interface ArchiveReview {revision:string;added:number;existing:number;invalid:number;duplicates:number;conflicts:number}
+export const guestList=(source:string,search:string,offset:number)=>call<GuestPage>('guest_list',{source,search,offset});
+export const guestCalls=(phone:string)=>call<{total:number;calls:{at:number;result:string}[]}>('guest_calls',{phone});
+export const guestImport=(rows:ArchiveContact[],revision?:string)=>call<ArchiveReview>('guest_import',{rows,confirm:!!revision,revision},300000);
+
+export const guestAudit=()=>call<GuestReport>('guest_audit',{},540000);

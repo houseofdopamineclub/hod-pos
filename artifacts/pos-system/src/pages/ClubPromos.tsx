@@ -62,7 +62,7 @@ export default function ClubPromos() {
             {s?.error ? "Not set up" : s?.quality || "…"}</span></div>
         <div><span className="font-black uppercase">Today</span> {ws ? `${ws.daily.sentToday.toLocaleString("en-IN")} / ${ws.daily.cap.toLocaleString("en-IN")} daily limit` : "…"}</div>
         <div><span className="font-black uppercase">Customers</span> {ws ? ws.index.count.toLocaleString("en-IN") : "…"}
-          <span className="text-gray-500"> · updated {ws?.index.builtAtMs ? when(ws.index.builtAtMs) : "never"}</span></div>
+          <span className="text-gray-500"> · visits updated {ws?.index.builtAtMs ? when(ws.index.builtAtMs) : "never"}</span></div>
         <button className={`${BTN} bg-[#FF90E8] py-1`} disabled={!!busy || ws?.index.building}
           onClick={() => run("index", async () => { await refreshCustomers(); await load(); })} data-testid="button-refresh-customers">
           {busy === "index" || ws?.index.building ? "Refreshing… (2–5 min)" : "Refresh customer list"}</button>
@@ -123,7 +123,7 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
             {approved.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select></div>
         <div>
-          <p className="text-sm mb-3">Select only customers who agreed to HOD WhatsApp offers. STOP is always respected.</p>
+          <p className="text-sm mb-3">Use only numbers with permission for HOD WhatsApp offers. Calls do not grant marketing permission. STOP always applies.</p>
           <fieldset disabled={!!busy}>
           <label className={LABEL}>Send to</label>
           <div className="flex gap-2 mb-3">
@@ -135,13 +135,13 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
             <div>
               <div className="text-[11px] font-black uppercase mb-1">Who (none ticked = everyone)</div>
               <div className="flex flex-wrap gap-2">
-                {(Object.keys(GROUP_LABEL) as Group[]).map(g => (
+                {(Object.keys(GROUP_LABEL) as Group[]).filter(g=>ws.index.directoryVersion || ["ladies","couples","stags","tables","covers","chats"].includes(g)).map(g => (
                   <button key={g} onClick={() => toggle(g)} className={`${BTN} py-1 ${groups.includes(g) ? "bg-[#FF90E8]" : "bg-white"}`} data-testid={`button-group-${g}`}>
                     {groups.includes(g) ? "✓ " : ""}{GROUP_LABEL[g]} <span className="font-normal">({(ws.index.groups[g] || 0).toLocaleString("en-IN")})</span></button>))}
               </div>
             </div>
             <div>
-              <div className="text-[11px] font-black uppercase mb-1">Last visit or booking</div>
+              <div className="text-[11px] font-black uppercase mb-1">{groups.some(g=>g==="answered"||g==="missed") ? "Latest call by selected type" : "Visit, booking or contact date"}</div>
               <div className="flex flex-wrap gap-2">
                 {([["all", "Any time"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["range", "Pick dates"]] as [Period, string][]).map(([p, l]) => (
                   <button key={p} onClick={() => setPeriod(p)} className={`${BTN} py-1 ${period === p ? "bg-black text-white" : "bg-white"}`} data-testid={`button-period-${p}`}>{l}</button>))}

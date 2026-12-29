@@ -16,6 +16,7 @@ import { collection, query, where, getDocsFromServer, orderBy, limit, startAfter
 import { db } from "@/lib/firebase";
 import { fetchEntryOnlyBookingsForRange } from "@/lib/firestore-hod";
 import { getOperationalNightStr } from "@/lib/utils-pos";
+import GuestDirectory from "./GuestDirectory";
 import ReviewRequestsPanel from "./ReviewRequestsPanel";
 
 const SHADOW = "3px 3px 0px #000";
@@ -261,6 +262,17 @@ async function loadRegulars(endNight: string): Promise<GuestRow[]> {
 }
 
 export default function GuestRelationPage() {
+  const [directory, setDirectory] = useState(true);
+  return <div className="max-w-5xl">
+    <div className="mb-4 flex flex-wrap items-center gap-2">
+      <h1 className="font-black text-xl mr-auto">GUEST RELATION</h1>
+      {['All contacts','Night reports'].map((title,i)=><button key={title} aria-pressed={directory===(i===0)} onClick={()=>setDirectory(i===0)} className="px-4 py-2 font-black uppercase text-xs" style={{...BOX,boxShadow:SHADOW,background:directory===(i===0)?'#FF90E8':'white'}}>{title}</button>)}
+    </div>
+    {directory ? <GuestDirectory/> : <NightReports/>}
+  </div>;
+}
+
+function NightReports() {
   const tonight = getOperationalNightStr();
   const [night, setNight] = useState(tonight);
   const [sub, setSub] = useState<SubTab>("tables");
