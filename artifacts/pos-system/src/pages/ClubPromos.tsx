@@ -123,7 +123,7 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
             {approved.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select></div>
         <div>
-          <p className="text-sm mb-3">Only customers who opted into HOD offers are eligible. STOP is always respected.</p>
+          <p className="text-sm mb-3">Select only customers who agreed to HOD WhatsApp offers. STOP is always respected.</p>
           <fieldset disabled={!!busy}>
           <label className={LABEL}>Send to</label>
           <div className="flex gap-2 mb-3">
@@ -165,14 +165,15 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
         <button className={`${BTN} bg-white w-full`} disabled={!!busy} onClick={() => act("count", async () => setCount(await previewAudience(filter)))} data-testid="button-check-count">
           {busy === "count" ? "Counting…" : "Check count & cost"}</button>
         {count && <div className="border-2 border-black bg-[#F4F4F0] p-3 text-sm space-y-1" data-testid="text-audience-count">
-          <div className="text-2xl font-black">{count.willSend.toLocaleString("en-IN")} eligible customers</div>
+          <div className="text-2xl font-black">{count.willSend.toLocaleString("en-IN")} customers in preview</div>
           <div>Approx. cost <b>{inr(count.approxCostInr)}</b> <span className="text-gray-600">(≈₹{count.priceInr} each, Meta bills the exact amount)</span></div>
           <div className="text-gray-700">{count.optedOut} skipped (replied STOP){count.invalid ? ` · ${count.invalid} invalid numbers` : ""}{count.duplicates ? ` · ${count.duplicates} duplicates` : ""}</div>
           <div className="font-bold">Up to {count.todayCount.toLocaleString("en-IN")} today · {count.queuedCount.toLocaleString("en-IN")} queued for later</div>
           <div className="text-xs">{count.remaining.toLocaleString("en-IN")} of {count.dailyCap.toLocaleString("en-IN")} daily sends left. Confirm once; sending continues with POS closed.</div>
           {count.sample.length > 0 && <div className="text-xs text-gray-600">e.g. {count.sample.slice(0, 4).map(p => `${p.name || "—"} ${p.phone}`).join(" · ")}</div>}
         </div>}
-        {count?.stats && <div className="text-xs">{count.matched} matched · {count.stats.permission} without opt-in · {count.stats.recent} recently contacted · {count.stats.invalid} undeliverable
+        {count?.stats && <div className="text-xs">{count.matched} matched · {count.stats.permission > 0 && <>{count.stats.permission} inactive or invalid permissions · </>}{count.stats.recent} recently contacted · {count.stats.invalid} undeliverable
+          {!!count.stats.venueCount && <div className="mt-1 font-bold">{count.stats.venueCount.toLocaleString("en-IN")} rely on permission collected outside WhatsApp signup. Confirm at Send.</div>}
           {mode === "customers" && loyalty?.nye && <div>{count.stats.booked} already booked · Estimated capacity through Dec 31: {count.stats.capacity} at current limit, before other campaigns.</div>}
         </div>}
         <button className={`${BTN} bg-[#FF90E8] w-full py-3 text-sm`} disabled={!!busy || name.trim().length < 2 || !templateId || (!count?.willSend || (mode === "customers" && !!loyalty && !ws.index.coverage))}
@@ -199,12 +200,15 @@ function SendPanel({ ws, onSent, onError }: { ws: PromoWorkspace; onSent: () => 
             <div>{confirm.optedOut} opted-out numbers skipped · quality {confirm.quality}</div>
             <div>From 96864 44906 · up to {confirm.todayCount.toLocaleString("en-IN")} today · {confirm.queuedCount.toLocaleString("en-IN")} queued for later</div>
           </div>
+          {!!confirm.venueCount && <p className="rounded border-2 border-black bg-[#FFF2C4] p-2 text-sm">
+            <b>{confirm.venueCount.toLocaleString("en-IN")} without a WhatsApp signup.</b> By sending, I confirm HOD already obtained permission from these customers for WhatsApp offers. This applies only to this campaign.
+          </p>}
           {confirm.cutoff && <p className="text-xs font-bold">Ends 31 Dec 2026 (IST). Any unsent messages expire then.</p>}
           <div className="flex gap-2">
             <button className={`${BTN} bg-white flex-1`} onClick={() => setConfirm(null)} disabled={!!busy} data-testid="button-cancel-send">Cancel</button>
             <button className={`${BTN} bg-[#FF90E8] flex-1`} disabled={!!busy} data-testid="button-confirm-send"
-              onClick={() => act("send", async () => { await launch(confirm.previewId); setConfirm(null); onSent(); })}>
-              {busy === "send" ? "Starting…" : "Send now"}</button>
+              onClick={() => act("send", async () => { await launch(confirm.previewId, !!confirm.venueCount); setConfirm(null); onSent(); })}>
+              {busy === "send" ? "Starting…" : confirm.venueCount ? "Confirm permission & send" : "Send now"}</button>
           </div>
         </div>
       </div>}

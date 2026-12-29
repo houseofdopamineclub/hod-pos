@@ -34,12 +34,12 @@ export interface PromoWorkspace {
   rules: { sendHours: string; skipRecentHours: number };
 }
 export interface AudiencePreview {
-  stats?:{booked:number;recent:number;invalid:number;permission:number;capacity:number};
+  stats?:{booked:number;recent:number;invalid:number;permission:number;venueCount?:number;capacity:number};
   matched: number; optedOut: number; invalid: number; duplicates: number; willSend: number; priceInr: number; approxCostInr: number;
   sample: { phone: string; name: string }[]; dailyCap: number; remaining:number; todayCount:number; queuedCount:number;
 }
 export interface LaunchPreview {
-  previewId: string; cutoff?:string|null; name: string; templateLabel: string; body: string; willSend: number; optedOut: number;
+  previewId: string; venueCount?:number; cutoff?:string|null; name: string; templateLabel: string; body: string; willSend: number; optedOut: number;
   approxCostInr: number; priceInr: number; quality: string; dailyCap: number; remaining:number; todayCount:number; queuedCount:number;
 }
 
@@ -103,9 +103,9 @@ export const saveTemplate = (draft: PromoDraft) => call<{ template: PromoTemplat
 export const submitTemplate = (templateId: string) => call<{ template: PromoTemplate }>("template_submit", { templateId }).then(r => r.template);
 export const testTemplate = (templateId: string, phone: string) => call<{ sent: boolean }>("template_test", { templateId, phone, confirmOwnNumber: true });
 export const refreshCustomers = () => call<{ count: number }>("index_refresh", {}, 540000);
-export const previewAudience = (filter: AudienceFilter) => call<AudiencePreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_preview":"audience_preview", { filter });
-export const launchPreview = (name: string, templateId: string, filter: AudienceFilter) => call<LaunchPreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_launch_preview":"launch_preview", { name, templateId, filter });
-export const launch = (previewId: string) => call<{ campaignId: string }>("launch", { previewId, confirm: true }, 300000);
+export const previewAudience = (filter: AudienceFilter) => call<AudiencePreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_preview":"audience_preview", { filter, includeVenue:true });
+export const launchPreview = (name: string, templateId: string, filter: AudienceFilter) => call<LaunchPreview>(filter.mode==="customers"&&filter.loyalty?"loyalty_launch_preview":"launch_preview", { name, templateId, filter, includeVenue:true });
+export const launch = (previewId: string, confirmVenuePermission=false) => call<{ campaignId: string }>("launch", { previewId, confirm: true, confirmVenuePermission }, 300000);
 export const campaignDetail = (campaignId: string) =>
   call<{ campaign: PromoCampaign; failures: { phone: string; name: string; code: string }[] }>("campaign", { campaignId });
 export const pauseCampaign = (campaignId: string) => call("pause", { campaignId });
