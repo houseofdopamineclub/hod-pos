@@ -378,6 +378,27 @@ const invNos = (r: { invoices: any[] }) => r.invoices.map((b) => b.billNumber).s
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// A duplicate stamped on its printing date used to pass the range-wide serial
+// check but acquire a second night key. Month and single-night runs must agree.
+{
+  const cases = [[11800,10567.56],[22977,22977],[19745,17500.50]];
+  const originals = cases.map(([total],i)=>bill({billNumber:`HOD123${i}`,total,at:T('20:00',i)}));
+  const copies = cases.map(([total,subtotal],i)=>bill({billNumber:`HOD123${i}`,total,subtotal,
+    at:T('21:00',i+5),origAt:T('21:00',i+5),isDuplicate:true}));
+  for(const rows of [[...originals,...copies],[...copies,...originals]]){
+    const result=buildGstInvoices(rows,[]).invoices;
+    check('December: monthly range counts originals only',result.length===3 && result.every(b=>!b.isDuplicate),result.length,3);
+    const gross=result.reduce((s,b)=>s+b.total,0);
+    check('December: no extra ₹54,522',gross===54522,gross,54522);
+  }
+  const unnumbered=buildGstInvoices([bill({isDuplicate:true,billNumber:""})],[]).invoices;
+  check('A serial-less reprint cannot create a sale',unnumbered.length===0,unnumbered.length,0);
+  const orphan=buildGstInvoices(copies,[]).invoices;
+  check('December: reprint nights alone stay empty',orphan.length===0,orphan.length,0);
+  const reused = buildGstInvoices([originals[0],bill({...copies[0],isDuplicate:false})],[]).invoices;
+  check('Two genuine originals on different nights are preserved',reused.length===2,reused.length,2);
+}
+
 // Recorded settlements must win over stale/mislabelled copies in either order.
 {
   const paid = bill({billNumber:"HOD262749822", total:6931,serviceCharge:0,cgst:26.7,sgst:26.7,

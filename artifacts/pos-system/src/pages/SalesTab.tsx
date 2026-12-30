@@ -17,7 +17,7 @@ import { getOperationalNightStr, zeroTenderMix, addCoverTender, tenderMixTotal, 
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
 import { targetRequest } from "@/lib/target-report-client";
 import {
-  getVenueSalesCached, peekVenueSalesLocal, fetchVenueRange, buildSalesTickets,
+  getVenueSalesCached, fetchVenueRange, buildSalesTickets,
   buildRunningTickets, buildAccountSummary,
   type VenueSalesResult, type VenueSales, type PaymentMix,
 } from "@/lib/venue-sales";
@@ -38,7 +38,7 @@ import { BarReportsModal } from "./BarMode";
 // 🆕 2026-07-16 — the headline money tiles + the payment-mode table now come
 // from the SAME engine as the accountant-tested GST report (AuditPage CSV):
 // noon→noon club nights, reprint-dedup, NC exclusion, HODENT Prepaid cap.
-import { fetchGstRange, fetchGstRangeCached, nightSettledAtMs, GST_NIGHT_SCHEMA, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
+import { fetchGstRange, fetchGstRangeCached, compareVenueSummaries, BILL_MODE_COLS, type GstSummary, type GstNightSummary } from "@/lib/gst-engine";
 import { resolveItemwiseBillFloor } from "@/lib/itemwise-floor";
 import {
   buildNcItemRows, ncItemwiseCsv, fetchCompTablesForRange, dueRowsForRange, duePaymentsCsv,
@@ -90,6 +90,16 @@ const ITEM_CAT_META: Array<{ id: ItemCat; label: string; file: string }> = [
   { id: "nab", label: "🥤 NAB", file: "NAB" },
   { id: "smoke", label: "🚬 SMOKES", file: "Smokes" },
 ];
+
+function SalesWarning({lines,rebuilt=false}:{lines:string[];rebuilt?:boolean}) {
+  if(!lines.length)return null;
+  return <div role="alert" style={{padding:14,border:"2px solid #B91C1C",borderRadius:8,background:"#FEF2F2",color:"#7F1D1D",marginBottom:14,fontSize:13,lineHeight:1.5}}>
+    <strong>{rebuilt ? "Previous Venue Sales snapshot changed or could not be verified" : "Sales reconciliation — review required"}</strong>
+    <div>Saved Venue Sales vs Sales Report · amounts before rounding</div>
+    <ul style={{paddingLeft:18,maxHeight:220,overflowY:"auto",margin:"8px 0"}}>{lines.map((line,i)=><li key={i}>{line}</li>)}</ul>
+    <b>{rebuilt ? "Fresh invoice totals shown. Reload Sales Report for the same dates before closing." : "In Venue Sales, select the same dates and use VERIFY & REBUILD. Reload both reports before closing."}</b>
+  </div>;
+}
 
 function rangeForPreset(p: Preset, today: string): { start: string; end: string } {
   const dt = parse(today);
@@ -180,12 +190,12 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
   // Prepaid cap), so the money tiles + payment-mode table tie to the GST
   // report CSV to the rupee. Display-only — changes no report.
   const [reconBusy, setReconBusy] = useState(false);
-  const reconSeq = useRef(0); // request token — only the LATEST reconcile may write state
   const [recon, setRecon] = useState<null | {
     sum: GstSummary; invoiceCount: number; food: number; drink: number;
     // 🆕 2026-07-16 — per-night GST summaries (same engine) so the Daily
     // Breakdown table + CSV read the SAME numbers as the headline tiles.
     perNight: Record<string, GstNightSummary>;
+    differences: string[];
   }>(null);
   // norm-name → menu info, for classifying stored round items whose t/alc tags
   // are missing (old rows). Fail-open: unknown name → billing defaults.
@@ -205,41 +215,24 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
     if (p !== "custom") { const r = rangeForPreset(p, today); setStart(r.start); setEnd(r.end); }
   };
 
-  const load = async () => {
+  const load = async (forceVerify = false) => {
     if (loading) return;
     autoLoaded.current = true; // any load (auto, manual, or refresh) cancels the pending auto-load fallback
     let s = start, e = end;
     if (s > e) { const t = s; s = e; e = t; setStart(s); setEnd(e); }
-    const sameRange = loadedBounds?.s === s && loadedBounds?.e === e;
     const requestSequence = ++venueLoadSequence.current;
     // Only the damaged archival period is overlaid. Current-month reads,
     // invoices, GST caches and all payment/billing paths stay unchanged.
     const recoverWallets = s >= "2026-09-01" && e <= "2026-10-31";
     setWalletHistory(recoverWallets ? "pending" : "none");
-    let paintedNewRange = false;
-    setLoading(true); setErr("");
-    // A refresh of the SAME range keeps the verified tiles on screen while the
-    // compact summaries are checked. A genuinely different range must not mix
-    // its venue rows with the previous range's GST totals.
-    if (!sameRange) setRecon(null);
+    // Publish both sides together. Never mix an old range with a new response.
+    setLoading(true); setReconBusy(true); setErr(""); setResult(null); setRecon(null);
+    setLoadedBounds(null); setCacheNote("");
     try {
-      // 🆕 2026-07-16 — start the GST-engine compute IN PARALLEL with the
-      // venue engine (it only needs the date bounds). Before, it started only
-      // AFTER the venue fetch finished, so total wall time was engine A +
-      // engine B; now it's max(A, B). Errors still surface via setErr inside.
-      void loadReconcile({ s, e });
-      // ⚡ 2026-08-08 (owner: "instant") — if every night in the range is a
-      // past night already saved on THIS tablet, paint those numbers NOW
-      // (zero network), then let the real load below verify + replace them.
-      const peek = recoverWallets ? null : peekVenueSalesLocal(s, e, today);
-      if (peek) {
-        paintedNewRange = true;
-        setResult(peek);
-        setLoadedRange(s === e ? s : `${s} → ${e}`);
-        setLoadedBounds({ s, e });
-        setCacheNote("Saved on this device — double-checking…");
-      }
-      const res = await getVenueSalesCached(s, e, today, foodNames);
+      const [res,g] = await Promise.all([
+        getVenueSalesCached(s,e,today,foodNames,forceVerify),
+        loadReconcile({s,e},true),
+      ]);
       if (requestSequence !== venueLoadSequence.current) return;
       if (recoverWallets) {
         try {
@@ -263,6 +256,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
           setWalletHistory("incomplete");
         }
       }
+      setRecon(g);
       setResult(res);
       setLoadedRange(s === e ? s : `${s} → ${e}`);
       setLoadedBounds({ s, e });
@@ -273,19 +267,12 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
       if (saved) bits.push(`${saved} saved`);
       if (fresh) bits.push(`${fresh} newly saved`);
       if (liveN) bits.push(`${liveN} live`);
-      setCacheNote(bits.length ? `Nights: ${bits.join(" · ")}. Past nights load almost free next time.` : "");
-    } catch {
+      setCacheNote(`${forceVerify ? "Rebuilt from server records. " : ""}Nights: ${bits.join(" · ")}.`);
+    } catch (error) {
       if (requestSequence !== venueLoadSequence.current) return;
-      setErr("Could not load sales. Please try again.");
-      // Never blank a previously rendered same-range dashboard because a
-      // background verification failed. For a new range, retain only a valid
-      // local-cache paint; otherwise clear the stale old-range result.
-      if (!sameRange && !paintedNewRange) {
-        setResult(null);
-        setCacheNote("");
-      }
+      setErr(error instanceof Error && error.message.startsWith("Sales mismatch") ? error.message : "Sales could not be verified or saved. No totals shown. Reconnect and press LOAD.");
     } finally {
-      if (requestSequence === venueLoadSequence.current) setLoading(false);
+      if (requestSequence === venueLoadSequence.current) {setLoading(false);setReconBusy(false);}
     }
   };
 
@@ -403,7 +390,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
     if (s > e) { const tmp = s; s = e; e = tmp; }
     setTicketBusy(true); setErr("");
     try {
-      const raw = await fetchVenueRange(s, e);
+      const raw = await fetchVenueRange(s, e, true);
       const tickets = buildSalesTickets(raw);
 
       // ── posKOTs FALLBACK ────────────────────────────────────────────────────
@@ -425,7 +412,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         };
         // 🆕 2026-07-25 — PRE-PAYMENT view copies are not money; skip them here
         // (same exclusion as the GST register) so the fallback never books them.
-        const { bills: kotBillsRaw } = await getBillKotPrintsByRange(nightToMs(s), nightToMs(e) + 86_400_000);
+        const { bills: kotBillsRaw } = await getBillKotPrintsByRange(nightToMs(s), nightToMs(e) + 86_400_000, true);
         const kotBills = kotBillsRaw.filter((b) => !b.prePayment);
         const seenInv = new Set(tickets.map((t) => t.ticketNo));
         // 🆕 2026-07-12 (owner — "T3 KAVYA TEST ₹263 phantom Cash") — NC
@@ -505,10 +492,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
           }
           tickets.push(row);
         }
-      } catch {
-        // posKOTs fallback is best-effort: if the fetch fails, the main
-        // tickets still download correctly (never block the primary report).
-      }
+      } catch (error) { throw error; }
       // ── end posKOTs fallback ────────────────────────────────────────────────
 
       const esc = (v: unknown) => { const str = v == null ? "" : String(v); return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str; };
@@ -679,22 +663,10 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
   // exclusion, HODENT Prepaid cap). FAIL-CLOSED: if any fetch inside fails,
   // the tiles show a red error instead of silently-lower numbers.
   // One extra range fetch per LOAD; display-only, changes no report.
-  const loadReconcile = async (bounds?: { s: string; e: string }) => {
-    const b = bounds ?? loadedBounds;
-    if (!b) return;
-    // Latest-wins: a rapid second LOAD bumps the token, so an in-flight compute
-    // for the OLD range can never overwrite the new range's tiles (and never
-    // blocks the new range from computing — no busy-flag early return).
-    const seq = ++reconSeq.current;
-    setReconBusy(true);
-    try {
-      // 🆕 2026-07-16 — cached per-night engine ("make it load in a second"):
-      // finished nights come from tiny gst_night_summaries docs; only tonight
-      // (+ any never-cached night) runs the full pipeline. Food/Drink split
-      // classifier: stored t/alc tags first, menu-name lookup fallback, then
-      // "drink" (billing default) — same rule as before, now applied per night.
+  const loadReconcile = async (b: {s:string;e:string}, forceVerify:boolean) => {
       const g = await fetchGstRangeCached(b.s, b.e, (it) =>
         it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim()), {
+        forceVerify,
         classifyDepartment: (it) => {
           const name = it.n || "";
           const norm = name.toLowerCase().replace(/\s+/g, " ").trim();
@@ -705,16 +677,7 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
           return "LIQUOR";
         },
       });
-      if (seq !== reconSeq.current) return; // stale response for an old range — drop it
-      setRecon({ sum: g.sum, invoiceCount: g.invoiceCount, food: g.food, drink: g.drink, perNight: g.perNight });
-      setErr("");
-    } catch {
-      if (seq === reconSeq.current) {
-        setErr("⚠️ Couldn't load the GST-report numbers for the money tiles — DO NOT read these figures yet. Tap LOAD to retry.");
-      }
-    } finally {
-      if (seq === reconSeq.current) setReconBusy(false);
-    }
+      return g;
   };
 
   // ── 🆕 2026-07-03 (Khushi) — ITEM-WISE SALES REPORT (Digitory "MenuItem
@@ -983,10 +946,12 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         <input type="date" value={end} max={today}
           onChange={(e) => { setPreset("custom"); setEnd(e.target.value); }}
           style={{ padding: "9px 12px", borderRadius: 8, background: C.card, border: `2px solid ${C.ink}`, color: C.ink, fontSize: 13, fontWeight: 700 }} />
-        <button onClick={load} disabled={loading}
+        <button onClick={()=>void load()} disabled={loading}
           style={{ padding: "10px 22px", borderRadius: 8, background: loading ? C.grey : C.pink, border: `2px solid ${C.ink}`, color: C.ink, fontSize: 14, fontWeight: 900, letterSpacing: 0.6, cursor: loading ? "default" : "pointer", boxShadow: SHADOW_SM }}>
           {loading ? "LOADING…" : "LOAD"}
         </button>
+        {subTab === "venue" && <button disabled={loading} onClick={()=>void load(true)}
+          style={{padding:"10px 14px",borderRadius:8,border:`2px solid ${C.ink}`,fontSize:13,fontWeight:800,background:C.card,cursor:"pointer"}}>VERIFY & REBUILD</button>}
         {result ? <span style={{ fontSize: 12, fontWeight: 700, color: C.grey }}>{loadedRange} · {result.perNight.length} night{result.perNight.length === 1 ? "" : "s"}</span> : null}
       </div>
     </>
@@ -1047,11 +1012,12 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
         Bar + tables + NC, all floors combined. Opens on tonight's live numbers — pick a range + LOAD for other days.
         {/* 🆕 2026-08-05 — visible build stamp so "which version is live?" is
             never a guessing game after a deploy. Bump on every money change. */}
-        {" "}<span style={{ opacity: 0.55 }}>· build 09-Aug B</span>
+        {" "}<span style={{ opacity: 0.55 }}>· build 30-Dec B</span>
       </div>
 
       {/* date controls (shared with the NC tab) */}
       {dateControls}
+      {recon && <SalesWarning lines={recon.differences} rebuilt />}
       {result && cacheNote ? <div style={{ fontSize: 11, fontWeight: 700, color: C.grey, marginTop: -4, marginBottom: 14 }}>💾 {cacheNote}</div> : null}
 
       {err ? <div style={{ padding: "10px 14px", borderRadius: 8, background: "#FEE2E2", border: "2px solid #B91C1C", color: "#7F1D1D", fontWeight: 800, fontSize: 13, marginBottom: 16 }}>{err}</div> : null}
@@ -1069,8 +1035,9 @@ export default function SalesTab({ ownerView = false }: { ownerView?: boolean } 
               records instead of GST bill prints (prints missing for old
               nights). Amber, not red — the numbers ARE real collected money. */}
           {eff && eff.fallbackNights > 0 ? (
-            <div style={{ padding: "10px 14px", borderRadius: 8, background: "#FFF8E1", border: "2px solid #B45309", color: "#78350F", fontWeight: 800, fontSize: 13, marginBottom: 16 }}>
-              🛟 {eff.fallbackNights} night{eff.fallbackNights === 1 ? "" : "s"} in this range no longer ha{eff.fallbackNights === 1 ? "s" : "ve"} bill-print records, so those nights show the settled-bill numbers instead (same records as the Sales Report). They're marked 🛟 in the Daily Breakdown.
+            <div role="alert" style={{ padding: "10px 14px", borderRadius: 8, background: "#FEF2F2", border: "2px solid #B91C1C", color: "#7F1D1D", fontWeight: 800, fontSize: 13, marginBottom: 16 }}>
+              Sales mismatch: Venue Sales includes settlement records where Sales Report has no invoices. Do not close until checked.
+              {Object.entries(eff.perNight).filter(([,n])=>n.fallback).map(([date,n])=><div key={date}>{date} — Net ₹{n.net.toFixed(2)} vs ₹0 · Gross ₹{n.gross.toFixed(2)} vs ₹0 · {n.orders} vs 0 invoices</div>)}
             </div>
           ) : null}
           {/* TILES */}
@@ -2865,32 +2832,7 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
     if (p !== "custom") { const r = rangeForPreset(p, today); setStart(r.start); setEnd(r.end); }
   };
 
-  // ⚡ 2026-08-08 (owner: "instant") — device cache for the WHOLE report,
-  // keyed by exact date range. Once a range's LAST night has fully settled
-  // (noon close + 24h grace, same rule as the GST night cache) its numbers
-  // can never change again, so a saved copy is final: render it with ZERO
-  // network and skip the fetch entirely. Schema-guarded by GST_NIGHT_SCHEMA
-  // (the engine whose math produced it). Accelerator only — any parse/quota
-  // error falls through to the normal live load.
-  const REP_LS_KEY = (s: string, e: string) => `hod.salesRep.${s}_${e}`;
-  const rangeSettled = (e: string) => Date.now() >= nightSettledAtMs(e);
-  const readRepCache = (s: string, e: string): null | { sum: GstSummary; orders: number; guests: number | null; dept: Record<string, Dept> } => {
-    try {
-      if (!rangeSettled(e)) return null;
-      const raw = localStorage.getItem(REP_LS_KEY(s, e));
-      if (!raw) return null;
-      const d = JSON.parse(raw) as { _schema?: number; rep?: { sum: GstSummary; orders: number; guests: number | null; dept: Record<string, Dept> } };
-      if (Number(d._schema) !== GST_NIGHT_SCHEMA || !d.rep) return null;
-      return d.rep;
-    } catch { return null; }
-  };
-  const writeRepCache = (s: string, e: string, rep: { sum: GstSummary; orders: number; guests: number | null; dept: Record<string, Dept> }) => {
-    try {
-      if (!rangeSettled(e)) return; // still-moving range — never freeze it
-      localStorage.setItem(REP_LS_KEY(s, e), JSON.stringify({ _schema: GST_NIGHT_SCHEMA, _at: new Date().toISOString(), rep }));
-    } catch { /* quota / private mode — ignore */ }
-  };
-
+  const [comparison,setComparison] = useState<string[]>([]);
   const load = async () => {
     if (loading) return;
     let s = start, e = end;
@@ -2898,48 +2840,19 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
     const seq = ++seqRef.current;
     setLoading(true); setErr("");
     try {
-      // ⚡ settled range already saved on this tablet → paint it INSTANTLY,
-      // then keep going: the live fetch below re-verifies and replaces it
-      // (a correction made on another tablet, or a menu re-classification,
-      // must never stay hidden behind a frozen local copy).
-      const cachedRep = readRepCache(s, e);
-      if (cachedRep) {
-        setRep(cachedRep);
-        setLoadedRange(s === e ? s : `${s} → ${e}`);
-      }
-      // guests fetch runs in PARALLEL and FAILS OPEN (guest count is context,
-      // never money) — the GST fetch failing fails the whole load (fail-closed).
-      // It no longer BLOCKS the report either: money renders as soon as the
-      // GST engine answers; the guest count fills in when it arrives.
+      setRep(null); setComparison([]); setLoadedRange("");
       const guestsP: Promise<number | null> = (async () => {
         try {
-          const raw = await fetchVenueRange(s, e);
+          const raw = await fetchVenueRange(s, e,true);
           const tickets = buildSalesTickets(raw);
           return tickets.reduce((a, tk) => a + (Number(tk.guests) || 0), 0);
         } catch { return null; }
       })();
-      // Historical ranges first paint from compact per-night summaries in one
-      // bounded query. The detailed department rows continue verifying from
-      // the accountant-tested invoice engine in the background.
-      if (rangeSettled(e)) {
-        const compact = await fetchGstRangeCached(s, e, (it) =>
-          it.t ? it.t === "food" : foodNames.has((it.n || "").toLowerCase().replace(/\s+/g, " ").trim()), {
-          classifyDepartment: (it) => {
-            const name = it.n || "";
-            const norm = name.toLowerCase().replace(/\s+/g, " ").trim();
-            const menu = menuInfo.get(norm);
-            if (it.t === "food" || (it.t == null && (menu?.group === "food" || foodNames.has(norm)))) return "FOOD";
-            if (isHodItemTobacco({ n: name })) return "SMOKE";
-            if (it.alc === false || (it.alc == null && menu && !menu.isAlcohol)) return "NAB";
-            return "LIQUOR";
-          },
-        });
-        if (seq !== seqRef.current) return;
-        setRep({ sum: compact.sum, orders: compact.invoiceCount, guests: null, dept: compact.dept });
-        setLoadedRange(s === e ? s : `${s} → ${e}`);
-      }
       const g = await fetchGstRange(s, e);
       if (seq !== seqRef.current) return;
+      const comparison = await compareVenueSummaries(s,e,g).catch(()=>["Could not check saved Venue Sales. Reconnect and reload."]);
+      if(seq!==seqRef.current)return;
+      setComparison(comparison);
       // DEPARTMENT SUMMARY — same per-line classification + proportional
       // discount distribution as the item-wise CSV (GST-truth pipeline).
       const normName = (n: string) => n.toLowerCase().replace(/\s+/g, " ").trim();
@@ -2978,10 +2891,9 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
         if (seq !== seqRef.current) return;
         const full = { sum: g.sum, orders: g.invoices.length, guests, dept };
         setRep(full);
-        writeRepCache(s, e, full); // save only the complete report (with guests)
       });
     } catch {
-      if (seq === seqRef.current) setErr("Could not finish verifying the sales report. The last displayed summary is still visible; tap LOAD to retry.");
+      if (seq === seqRef.current) setErr("Could not verify sales from the server. Reconnect and tap LOAD to retry.");
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }
@@ -3041,6 +2953,7 @@ function SalesReportTab({ today, menuInfo, foodNames }: {
         {loadedRange ? <span style={{ fontSize: 12, fontWeight: 800, color: C.grey }}>Date: {loadedRange}</span> : null}
       </div>
       {err ? <div style={{ padding: 14, borderRadius: 10, border: `2px solid ${C.ink}`, background: "#FFD6D6", fontWeight: 800, marginBottom: 16 }}>{err}</div> : null}
+      <SalesWarning lines={comparison} />
       {!rep && !err ? <div style={{ color: C.grey, fontWeight: 700, padding: 30, textAlign: "center" }}>{loading ? "Loading…" : "Pick a range and tap LOAD."}</div> : null}
       {rep && s ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16, alignItems: "start" }}>

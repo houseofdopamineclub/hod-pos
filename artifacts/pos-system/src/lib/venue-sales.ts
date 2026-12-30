@@ -1,3 +1,4 @@
+import { hasVenueProof, REPORT_PROOF, requireServerRows } from "./report-integrity";
 // ─────────────────────────────────────────────────────────────────────────
 //  VENUE SALES  —  Boss Mode "💰 Sales" tab data layer
 // ─────────────────────────────────────────────────────────────────────────
@@ -72,7 +73,7 @@ export async function fetchVenueRange(
         where(field, ">=", startNight),
         where(field, "<=", endNight),
       );
-      const snap = await (strict ? getDocsFromServer(q) : getDocs(q));
+      const snap = await (strict ? getDocsFromServer(q).then(requireServerRows) : getDocs(q));
       return snap.docs.map((d) => ({ id: d.id, _docId: d.id, ...(d.data() as object) })) as T[];
     } catch (error) {
       if (strict) throw error;
@@ -99,7 +100,7 @@ export async function fetchVenueRange(
           jobs.push((async () => {
             try {
               const q = query(collection(db, "billDue"), where(field, "array-contains-any", ch));
-              const snap = await (strict ? getDocsFromServer(q) : getDocs(q));
+              const snap = await (strict ? getDocsFromServer(q).then(requireServerRows) : getDocs(q));
               snap.docs.forEach((d) =>
                 byId.set(d.id, { id: d.id, ...(d.data() as object) } as unknown as BillDueDoc));
             } catch (error) { if (strict) throw error; /* legacy fail-open */ }
@@ -1702,7 +1703,7 @@ function readLocalVenue(night: string, requireSettled: boolean): VenueSales | nu
     const raw = localStorage.getItem(VENUE_LS_KEY(night));
     if (!raw) return null;
     const data = JSON.parse(raw) as Record<string, unknown>;
-    if (num(data._schema) !== SUMMARY_SCHEMA) return null; // stale math → miss
+    if (!hasVenueProof(night,data) || num(data._schema) !== SUMMARY_SCHEMA) return null; // stale math → miss
     if (requireSettled) {
       const at = Date.parse(String(data._at || ""));
       if (!Number.isFinite(at) || at < venueNightSettledAtMs(night)) return null;
@@ -1712,7 +1713,7 @@ function readLocalVenue(night: string, requireSettled: boolean): VenueSales | nu
 }
 function writeLocalVenue(night: string, s: VenueSales): void {
   try {
-    localStorage.setItem(VENUE_LS_KEY(night), JSON.stringify({ ...s, night, _schema: SUMMARY_SCHEMA, _at: new Date().toISOString() }));
+    localStorage.setItem(VENUE_LS_KEY(night), JSON.stringify({ ...s, night, _schema: SUMMARY_SCHEMA, _reportProof: REPORT_PROOF, _at: new Date().toISOString() }));
   } catch { /* quota / private mode — ignore */ }
 }
 
@@ -1836,7 +1837,7 @@ function aggByPlatformFromDoc(raw: unknown): AggByPlatform {
 }
 
 /** Read cached summaries for [start,end] whose schema matches. Fail-open → {}. */
-async function readSummaryCache(start: string, end: string, today: string): Promise<Map<string, VenueSales>> {
+async function readSummaryCache(start: string, end: string, today: string, populated:Set<string>): Promise<Map<string, VenueSales>> {
   const m = new Map<string, VenueSales>();
   try {
     const q = query(
@@ -1844,22 +1845,24 @@ async function readSummaryCache(start: string, end: string, today: string): Prom
       where("night", ">=", start),
       where("night", "<=", end),
     );
-    const snap = await getDocs(q);
+    const snap = requireServerRows(await getDocsFromServer(q));
     for (const d of snap.docs) {
       const data = d.data() as Record<string, unknown>;
+      if (Number(data.orders)>0 || Number(data.settledTotal)>0) populated.add(d.id);
       if (num(data._schema) !== SUMMARY_SCHEMA) continue; // stale → treat as miss
       const night = typeof data.night === "string" ? data.night : d.id;
       // A historical night is authoritative only when the snapshot itself was
       // produced after noon-close + 24h grace. Earlier provisional snapshots
       // exist solely so the private viewer can show recent figures.
+      if (night !== d.id || !hasVenueProof(night,data)) continue;
       if (night < today) {
         const computedAt = summaryTimestampMs(data._computedAt);
-        if (computedAt < venueNightSettledAtMs(night)) continue;
+        if (!Number.isFinite(computedAt) || computedAt < venueNightSettledAtMs(night)) continue;
       }
       m.set(night, summaryFromDoc(night, data));
     }
   } catch {
-    /* 🛟 denied / offline → empty cache → falls back to live compute */
+    throw Error("Cannot verify Venue summaries");
   }
   return m;
 }
@@ -1880,18 +1883,19 @@ export async function invalidateNightSummary(night: string): Promise<void> {
   }
 }
 
-/** Write one night's summary (fire-and-forget, fail-open). */
+/** A failed write must not be presented as a successful rebuild. */
 async function writeSummaryCache(night: string, s: VenueSales, provisional = false): Promise<void> {
   try {
     await setDoc(doc(db, SUMMARY_COL, night), {
       ...s,
       night,
       _schema: SUMMARY_SCHEMA,
+      _reportProof: REPORT_PROOF,
       _computedAt: serverTimestamp(),
       _provisional: provisional,
     });
   } catch {
-    /* 🛟 rules not published yet / offline → silently skip, recompute next time */
+    throw Error("Venue summary was not saved. Retry after reconnecting.");
   }
 }
 
@@ -1910,6 +1914,7 @@ export async function getVenueSalesCached(
   end: string,
   today: string,
   foodNames?: Set<string>,
+  forceVerify = false,
 ): Promise<CachedVenueSalesResult> {
   let s = start, e = end;
   if (s > e) { const t = s; s = e; e = t; }
@@ -1920,7 +1925,8 @@ export async function getVenueSalesCached(
   // (invalidateNightSummary → schema-0 doc → recompute), and this read is how
   // every device picks it up. LS entries are refreshed from the shared answer
   // below, so a corrected night self-heals on all tablets on the next load.
-  const cache = await readSummaryCache(s, e, today);
+  const populated=new Set<string>();
+  const cache = await readSummaryCache(s, e, today, populated);
 
   const perNight: VenueSales[] = [];
   const closedMissing: string[] = [];
@@ -1930,7 +1936,7 @@ export async function getVenueSalesCached(
 
   for (const n of nights) {
     if (n >= today) { liveNights.push(n); continue; } // current/future → live
-    const c = cache.get(n);
+    const c = forceVerify && n > "2026-11-05" ? undefined : cache.get(n);
     if (c) {
       perNight.push(c); fromCache++;
       if (Date.now() >= venueNightSettledAtMs(n)) writeLocalVenue(n, c); // keep the instant-paint copy in sync
@@ -1942,9 +1948,12 @@ export async function getVenueSalesCached(
   if (closedMissing.length) {
     const lo = closedMissing[0];
     const hi = closedMissing[closedMissing.length - 1];
-    const raw = await fetchVenueRange(lo, hi);
+    const raw = await fetchVenueRange(lo, hi, true);
     const agg = aggregateVenueSales(raw, foodNames);
     const byNight = new Map(agg.perNight.map((p) => [p.night, p]));
+    for (const n of closedMissing) {
+      if (populated.has(n) && isEmptyNight(byNight.get(n) || zeroSales(n))) throw Error(`Unexpected empty Venue night: ${n}`);
+    }
     for (const n of closedMissing) {
       const summ = byNight.get(n) || zeroSales(n);
       perNight.push(summ);
@@ -1959,7 +1968,7 @@ export async function getVenueSalesCached(
   if (liveNights.length) {
     const lo = liveNights[0];
     const hi = liveNights[liveNights.length - 1];
-    const raw = await fetchVenueRange(lo, hi);
+    const raw = await fetchVenueRange(lo, hi, true);
     const agg = aggregateVenueSales(raw, foodNames);
     const byNight = new Map(agg.perNight.map((p) => [p.night, p]));
     for (const n of liveNights) {
@@ -1971,7 +1980,7 @@ export async function getVenueSalesCached(
       publishWrites.push(writeSummaryCache(n, summ, true));
     }
   }
-  // A normal report still fails open because writeSummaryCache swallows cache
+  // Wait for confirmations before reporting that the summaries were saved.
   // failures, but awaiting completion lets the owner-history repair verify the
   // documents immediately instead of racing fire-and-forget writes.
   await Promise.all(publishWrites);

@@ -1,3 +1,4 @@
+import { requireServerRows } from "./report-integrity";
 // 💸 BILL DUE — Bar Mode helper for "pay later" / NC (No Charge with overage)
 // orders. When the bartender uses the NC button, the FIRST food + FIRST drink
 // item are comped; the rest get logged here, WhatsApp goes out to the guest,
@@ -17,7 +18,7 @@
 // Khushi UX: ALL-CAPS labels. ONE STEP AT A TIME.
 
 import {
-  addDoc, arrayUnion, collection, doc, getDocs, onSnapshot, orderBy, query,
+  addDoc, arrayUnion, collection, doc, getDocs, getDocsFromServer, onSnapshot, orderBy, query,
   runTransaction, serverTimestamp, updateDoc, where,
 } from "firebase/firestore";
 import { db } from "./firebase";
@@ -778,7 +779,8 @@ export function subscribeOpenNc(cb: (rows: BillDueDoc[]) => void) {
  *  operationalNight== per night, deduped by id). On-demand only (the dashboard
  *  taps LOAD) so idle Boss Mode pays zero reads. Used for the NC COMP list +
  *  range-scoped owner/billdue history. FAIL-OPEN → []. */
-export async function fetchNcForRange(start: string, end: string): Promise<BillDueDoc[]> {
+export async function fetchNcForRange(start: string, end: string, strict = false): Promise<BillDueDoc[]> {
+  const read = async (q: ReturnType<typeof query>) => strict ? requireServerRows(await getDocsFromServer(q)) : getDocs(q);
   try {
     const parse = (s: string) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, (m || 1) - 1, d || 1); };
     const fmt = (dt: Date) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
@@ -790,7 +792,7 @@ export async function fetchNcForRange(start: string, end: string): Promise<BillD
     const jobs: Promise<void>[] = [];
     // Creation-night rows (legacy/comp/owner) fit one ordinary range query.
     jobs.push((async () => {
-      const snap = await getDocs(query(
+      const snap = await read(query(
         collection(db, COL),
         where("operationalNight", ">=", nights[0]),
         where("operationalNight", "<=", nights[nights.length - 1]),
@@ -805,15 +807,16 @@ export async function fetchNcForRange(start: string, end: string): Promise<BillD
       for (const field of ["roundNights", "paymentNights"] as const) {
         jobs.push((async () => {
           try {
-            const snap = await getDocs(query(collection(db, COL), where(field, "array-contains-any", chunk)));
+            const snap = await read(query(collection(db, COL), where(field, "array-contains-any", chunk)));
             snap.forEach((d) => byId.set(d.id, { id: d.id, ...(d.data() as Omit<BillDueDoc, "id">) }));
-          } catch { /* legacy docs may not carry this field — creation query still wins */ }
+          } catch (error) { if (strict) throw error; }
         })());
       }
     }
     await Promise.all(jobs);
     return Array.from(byId.values());
   } catch (e) {
+    if (strict) throw e;
     console.warn("[billDue.fetchForRange] failed", e);
     return [];
   }

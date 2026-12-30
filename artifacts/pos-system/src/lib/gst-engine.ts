@@ -1,3 +1,4 @@
+import { hasReportProof, REPORT_PROOF, requireServerRows, salesDifference, sameInvoiceTotals } from "./report-integrity";
 // ─────────────────────────────────────────────────────────────────────────────
 // 🧾 GST ENGINE — the accountant-tested invoice pipeline, extracted VERBATIM
 // from AuditPage.tsx (downloadCsv) on 2026-07-16 so the Venue Sales dashboard
@@ -6,7 +7,7 @@
 // ⚠️ EVERY function here is a behaviour-identical extraction. AuditPage imports
 // these; changing any rule here changes the GST report the CA reconciles.
 // ─────────────────────────────────────────────────────────────────────────────
-import { collection, query, where, getDocs, getDocsFromServer, doc, documentId, serverTimestamp, setDoc } from "firebase/firestore";
+import { collection, query, where, getCountFromServer, getDocsFromServer, Timestamp, doc, documentId, serverTimestamp, setDoc } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import {
   getBillKotPrintsByRange,
@@ -122,6 +123,7 @@ export async function buildCoverPayMap(fromYmd: string, toYmd: string, diag?: Pr
       collection(db, "covers"),
       where("date", ">=", fromYmd), where("date", "<=", toYmd),
     ));
+    if (strict) requireServerRows(csnap);
     if (diag) diag.fromCache = csnap.metadata.fromCache;
     csnap.forEach((doc) => {
       const c = doc.data() as Record<string, unknown>;
@@ -231,6 +233,7 @@ export async function buildSettledPayMap(fromYmd: string, toYmd: string, strict 
       try {
         // Server read — same offline-cache caution as buildCoverPayMap.
         const snap = await getDocsFromServer(query(collection(db, col), where("date", "==", night)));
+        if (strict) requireServerRows(snap);
         snap.forEach((d) => {
           const r = d.data() as Record<string, unknown>;
           // 🆕 voided bills (2026-07-16): the pre-void PRINT BILL stays in the
@@ -468,6 +471,7 @@ export function summarizeGstInvoices(
 
 export interface GstRangeResult {
   invoices: RangeBillRow[];
+  rawBills: RangeBillRow[];
   kots: RangeKotRow[];
   ncRows: BillDueDoc[];
   sum: GstSummary;
@@ -579,14 +583,15 @@ const cacheTimestampMs = (value: unknown): number => {
 };
 const cacheTrusted = (night: string, data: Record<string, unknown>): boolean => {
   const at = cacheTimestampMs(data._at);
-  return Number.isFinite(at) && at >= nightSettledAtMs(night);
+  return hasReportProof(night,data) && Number.isFinite(at) && at >= nightSettledAtMs(night);
 };
 
 const parseCachedNight = (data: Record<string, unknown>): GstNightSummary | null => {
   if (Number(data._schema) !== GST_NIGHT_SCHEMA || data._settlementAuthority !== 2) return null; // settlement authority + exact tobacco classification
   const n = emptyNight();
   for (const k of ["subtotal", "discount", "sc", "cgst", "sgst", "taxable", "exempt", "roundOff", "total", "invoiceCount", "food", "drink"] as const) {
-    n[k] = Number(data[k]) || 0;
+    if (typeof data[k] !== 'number' || !Number.isFinite(data[k])) return null;
+    n[k] = Number(data[k]);
   }
   const bm = (data.byMode || {}) as Record<string, unknown>;
   for (const col of BILL_MODE_COLS) n.byMode[col] = Number(bm[col]) || 0;
@@ -598,28 +603,45 @@ const parseCachedNight = (data: Record<string, unknown>): GstNightSummary | null
   return n;
 };
 
-// 🆕 2026-07-16 — DEVICE-LOCAL cache layer (localStorage). The Firestore cache
-// needs a security rule the venue may not have published yet; localStorage
-// needs nothing, so repeat loads on the SAME tablet are instant regardless.
-// Same schema guard, same closed-nights-only discipline. Quota/parse errors
-// are swallowed — it's an accelerator, never a source of truth.
-const LOCAL_KEY = (night: string) => `hod.gstNight.${night}`;
-const readLocalNight = (night: string): GstNightSummary | null => {
-  try {
-    const raw = localStorage.getItem(LOCAL_KEY(night));
-    if (!raw) return null;
-    const data = JSON.parse(raw) as Record<string, unknown>;
-    if (!cacheTrusted(night, data)) return null; // snapshot frozen before the night settled → recompute live
-    return parseCachedNight(data);
-  } catch { return null; }
-};
-const writeLocalNight = (night: string, n: GstNightSummary) => {
-  try {
-    localStorage.setItem(LOCAL_KEY(night), JSON.stringify({ ...n, _schema: GST_NIGHT_SCHEMA, _settlementAuthority: 2, _at: new Date().toISOString() }));
-  } catch { /* quota/private-mode — ignore */ }
-};
+// The shared server snapshot is authoritative over any older tablet copy.
+// Cached nights in the middle of a live query are NOT stray invoices. Never
+// move them to another date: that would count those nights twice.
+export async function compareVenueSummaries(from:string,to:string,g:GstRangeResult):Promise<string[]> {
+  const verified=summarizeGstPerNight(g.invoices,g.fillModeAmts,()=>false);
+  const records=requireServerRows(await getDocsFromServer(query(collection(db,GST_NIGHT_COL),
+    where(documentId(),">=",from),where(documentId(),"<=",to))));
+  const saved = new Map(records.docs.map(d => [d.id,d.data()]));
+  const changed:string[]=[];
+  const nights=ymdList(from,to);
+  // Venue Sales falls back to settlement records on nights with no invoices.
+  // Check that display path too, even when the two invoice totals are zero.
+  if(nights.some(n=>!verified[n]?.invoiceCount)) {
+    const daily=requireServerRows(await getDocsFromServer(query(collection(db,"daily_summaries"),
+      where(documentId(),">=",from),where(documentId(),"<=",to))));
+    for(const d of daily.docs){
+      const row=d.data();
+      if(!verified[d.id]?.invoiceCount && (row.settledNet>0 || row.settledTotal>0)) {
+        changed.push(`${d.id} — Venue settlement fallback: Net ₹${Number(row.settledNet||0).toFixed(2)} vs ₹0 · Gross ₹${Number(row.settledTotal||0).toFixed(2)} vs ₹0. Check missing invoices.`);
+      }
+    }
+  }
+  for(const night of nights) {
+    const row=saved.get(night);
+    if(!row){
+      changed.push(`${night} — No saved Venue Sales snapshot. Load Venue Sales first.`);
+      continue;
+    }
+    const previous=parseCachedNight(row);
+    if(!previous){changed.push(`${night} — Venue Sales snapshot cannot be verified.`);continue;}
+    const current=verified[night]??emptyNight();
+    const difference=salesDifference(night,previous,current);
+    if(difference) changed.push(difference+(row._provisional ? ' (live snapshot; sales may have changed)' : ''));
+  }
+  return changed;
+}
 
 export interface GstRangeCachedResult {
+  differences: string[];
   sum: GstSummary;
   invoiceCount: number;
   food: number;
@@ -636,41 +658,32 @@ export interface GstRangeCachedResult {
  *  next time. THROWS on live-fetch failure (fail-closed, same as fetchGstRange). */
 export async function fetchGstRangeCached(
   fromYmd: string, toYmd: string, isFood: FoodClassifier,
-  options?: { publishShared?: boolean; classifyDepartment?: DepartmentClassifier },
+  options?: { forceVerify?: boolean; publishShared?: boolean; classifyDepartment?: DepartmentClassifier },
 ): Promise<GstRangeCachedResult> {
   const nights = ymdList(fromYmd, toYmd);
   if (nights.length === 0) throw new Error("Invalid date range");
   const currentNight = opNight(new Date().toISOString());
   const closed = (night: string) => night < currentNight;
 
-  // 1a) DEVICE cache first (synchronous, free): closed nights this tablet has
-  //     already computed once are served instantly with zero network.
   const cached = new Map<string, GstNightSummary>();
-  for (const night of nights.filter(closed)) {
-    const n = readLocalNight(night);
-    if (n) cached.set(night, n);
-  }
-  // 1b) Firestore cache for the rest in ONE bounded range query. The old
-  // implementation issued one getDoc per night; on mobile a 30-day month paid
-  // 30 network round-trips before any missing-night rebuild could even begin.
-  // Hits are copied into the device cache so the NEXT load skips this query.
-  const remoteNeeded = nights.filter((n) => closed(n) && !cached.has(n));
-  if (remoteNeeded.length > 0) {
-    try {
-      const snap = await getDocs(query(
-        collection(db, GST_NIGHT_COL),
-        where(documentId(), ">=", remoteNeeded[0]),
-        where(documentId(), "<=", remoteNeeded[remoteNeeded.length - 1]),
-      ));
-      for (const d of snap.docs) {
-        const night = d.id;
-        if (!remoteNeeded.includes(night)) continue;
-        const data = d.data() as Record<string, unknown>;
-        if (!cacheTrusted(night, data)) continue;
-        const parsed = parseCachedNight(data);
-        if (parsed) { cached.set(night, parsed); writeLocalNight(night, parsed); }
-      }
-    } catch { /* miss → live compute below */ }
+  const prior = new Map<string,number>();
+  const previousRows = new Map<string, GstNightSummary>();
+  const differences:string[]=[];
+  if (options?.forceVerify || nights.some(closed)) {
+    const snap = requireServerRows(await getDocsFromServer(query(
+      collection(db, GST_NIGHT_COL), where(documentId(), ">=", fromYmd), where(documentId(), "<=", toYmd),
+    )));
+    for (const d of snap.docs) {
+      const data=d.data();
+      const prev=parseCachedNight(data);
+      if(prev) previousRows.set(d.id,prev);
+      else differences.push(`${d.id} — Previous snapshot could not be verified.`);
+      if (!closed(d.id)) continue;
+      prior.set(d.id,Number(data.invoiceCount));
+      if (!cacheTrusted(d.id,data) || (options?.forceVerify && d.id >= "2026-07-14")) continue;
+      const parsed=parseCachedNight(data);
+      if (parsed) cached.set(d.id,parsed);
+    }
   }
 
   // 2) Live compute for the contiguous span covering every uncached night.
@@ -681,66 +694,60 @@ export async function fetchGstRangeCached(
   if (missing.length > 0) {
     const g = await fetchGstRange(missing[0], missing[missing.length - 1]);
     const live = summarizeGstPerNight(g.invoices, g.fillModeAmts, isFood, options?.classifyDepartment);
-    // 🛡 2026-08-05 — BELT-AND-BRACES: if any invoice bucketed to a night key
-    // OUTSIDE the requested span (odd timestamps / future edge cases), fold it
-    // into the nearest requested night instead of silently dropping its money.
-    // The Sales Report sums the same invoice list directly, so this keeps the
-    // tiles ≡ Sales Report by construction.
-    for (const strayKey of Object.keys(live)) {
-      if (missing.includes(strayKey)) continue;
-      const nearest = strayKey < missing[0] ? missing[0] : missing[missing.length - 1];
-      const tgt = live[nearest] || (live[nearest] = emptyNight());
-      addNight(tgt, live[strayKey]);
-      delete live[strayKey];
+    const inSpan=ymdList(missing[0],missing[missing.length-1]);
+    if(Object.keys(live).some(n=>!inSpan.includes(n))) throw Error('Invoice outside report dates');
+    // Verify the complete span before publishing any of it, even with holes.
+    const check=emptyNight();
+    for(const night of inSpan){
+      const row=live[night] ?? emptyNight();
+      const previous=previousRows.get(night);
+      if(previous){
+        const difference=salesDifference(night,previous,row);
+        if(difference) differences.push(difference+(Date.now()<nightSettledAtMs(night)?' (live snapshot; sales may have changed)':''));
+      }
+      // An empty result must be confirmed separately before it becomes a final
+      // snapshot. A closed venue really can have zero prints (e.g. a dry day).
+      if (night >= '2026-07-14' && closed(night) && !row.invoiceCount) {
+        const start=gstNightStartMsOf(night);
+        const count=await getCountFromServer(query(collection(db,"posKOTs"),
+          where("createdAt",">=",Timestamp.fromMillis(start)),where("createdAt","<",Timestamp.fromMillis(start+86400000))));
+        const onNight=(iso:string)=>Date.parse(iso)>=start && Date.parse(iso)<start+86400000;
+        const seen=g.rawBills.filter(b=>onNight(b.origAt || b.at)).length + g.kots.filter(k=>onNight(k.at)).length;
+        if(count.data().count!==seen) throw Error(`Unverified empty GST night: ${night}`);
+      }
+      if((prior.get(night)??0)>0 && row.invoiceCount===0) throw new Error(`Sales mismatch on ${night}: previously ${prior.get(night)} invoices, now zero. Rebuild blocked.`);
+      addNight(check,row);
     }
-    for (const night of missing) {
+    if(!sameInvoiceTotals(check,{...g.sum,invoiceCount:g.invoices.length})) throw Error('GST reconciliation failed');
+    // A previously saved night between two misses was verified in the same
+    // read. Replace a mismatch in place, never fold it into either neighbour.
+    for (const night of inSpan) {
+      if(cached.has(night) && sameInvoiceTotals(cached.get(night)!,live[night]??emptyNight())) continue;
+      cached.delete(night);
       const n = live[night] || emptyNight(); // dead night → cached as zeros (scanned once, never again)
       perNight[night] = n;
       const settled = closed(night) && Date.now() >= nightSettledAtMs(night);
-      if (settled) {
-        // only snapshot a night once it has fully SETTLED (see cacheTrusted) —
-        // an earlier snapshot would be rejected on read anyway and could hide
-        // late-landing bills (journal flushes / heals) from the money tiles.
-        writeLocalNight(night, n); // device cache — works even without the Firestore rule
-        // Fire-and-forget shared cache write — a rules-denied write must never break the load.
-      }
       // Publish one compact snapshot for the private owner viewer. Moving
       // nights are explicitly provisional and authenticated POS reads will
       // reject them through cacheTrusted; fully-settled nights become final.
       publishWrites.push(setDoc(doc(db, GST_NIGHT_COL, night), {
         ...n,
-        _schema: GST_NIGHT_SCHEMA, _settlementAuthority: 2,
+        _schema: GST_NIGHT_SCHEMA, _settlementAuthority: 2, _reportProof: REPORT_PROOF,
         _at: serverTimestamp(),
         _provisional: !settled,
-      }).then(() => undefined).catch(() => { /* cache is an accelerator only */ }));
+      }));
     }
-    // Keep normal reports fail-open, while guaranteeing that an immediate
-    // owner-history verification cannot overtake these shared-cache writes.
     await Promise.all(publishWrites);
   }
-  // Owner-history repair must populate the shared collection even when this
-  // tablet served settled nights from localStorage. Without this explicit
-  // republish, a fully warm Boss tablet could leave the private viewer empty.
-  if (options?.publishShared) {
-    await Promise.all(nights.filter((night) => cached.has(night)).map((night) => {
-      const n = perNight[night];
-      const settled = closed(night) && Date.now() >= nightSettledAtMs(night);
-      return setDoc(doc(db, GST_NIGHT_COL, night), {
-        ...n,
-        _schema: GST_NIGHT_SCHEMA, _settlementAuthority: 2,
-        _at: serverTimestamp(),
-        _provisional: !settled,
-      });
-    }));
-  }
+  // Cache hits already came from the shared server, never a local re-publication.
 
   // 3) Aggregate the range totals from the per-night rows.
   const totalN = emptyNight();
   for (const night of nights) if (perNight[night]) addNight(totalN, perNight[night]);
   const { invoiceCount, food, drink, dept, ...sumRest } = totalN;
   return {
-    sum: sumRest, invoiceCount, food, drink, dept, perNight,
-    cachedNights: cached.size, liveNights: missing.length,
+    sum: sumRest, invoiceCount, food, drink, dept, perNight, differences,
+    cachedNights: cached.size, liveNights: nights.length-cached.size,
   };
 }
 
@@ -755,12 +762,10 @@ export async function fetchGstRange(fromYmd: string, toYmd: string, strictNcRows
     throw new Error("Invalid date range");
   }
   const [{ bills: rawBills, kots }, ncRows, coverPayByRef, settledPay] = await Promise.all([
-    getBillKotPrintsByRange(start, end, strictNcRows !== undefined),
-    strictNcRows !== undefined ? Promise.resolve(strictNcRows) : fetchNcForRange(fromYmd, toYmd).catch(() => [] as BillDueDoc[]),
-    buildCoverPayMap(fromYmd, toYmd, undefined, strictNcRows !== undefined),
-    buildSettledPayMap(fromYmd, toYmd, strictNcRows !== undefined).catch(
-      (error): SettledPayLookup => { if (strictNcRows !== undefined) throw error; return { map: new Map<string, SettledPayInfo>(), voided: new Set<string>() }; }
-    ),
+    getBillKotPrintsByRange(start, end, true),
+    strictNcRows !== undefined ? Promise.resolve(strictNcRows) : fetchNcForRange(fromYmd, toYmd, true),
+    buildCoverPayMap(fromYmd, toYmd, undefined, true),
+    buildSettledPayMap(fromYmd, toYmd, true),
   ]);
   // 🆕 2026-07-25 (owner) — PRE-PAYMENT customer view copies are paper only:
   // no invoice serial, no money collected yet. NEVER let them into the GST
@@ -772,5 +777,5 @@ export async function fetchGstRange(fromYmd: string, toYmd: string, strictNcRows
   dropVoidedBills(invoices, settledPay.voided);
   const fillModeAmts = makeFillModeAmts(coverPayByRef);
   const sum = summarizeGstInvoices(invoices, fillModeAmts);
-  return { invoices, kots, ncRows, sum, reprintCount, ncCrossRefCount, fillModeAmts };
+  return { invoices, rawBills, kots, ncRows, sum, reprintCount, ncCrossRefCount, fillModeAmts };
 }

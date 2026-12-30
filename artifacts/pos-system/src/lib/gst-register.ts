@@ -147,41 +147,18 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
   invoices: RangeBillRow[]; reprintCount: number; ncCrossRefCount: number;
 } {
   const finalByRef = new Map<string, RangeBillRow>();
-  // 🆕 2026-07-22 (owner: HOD26273121 double-count) — bill numbers that appear
-  // on at least one ORIGINAL (non-duplicate) print in this input set. A row
-  // flagged isDuplicate whose bill number has NO original here is a reprint of
-  // an invoice that belongs to ANOTHER night (Captain "PRINT SETTLED BILL
-  // (DUPLICATE)" via the past-night picker) — it must never become its own
-  // register row. Same-night duplicates keep collapsing onto their original
-  // via the key map below, so this only removes cross-night strays.
-  // Membership uses the SAME identity as the dedupe key below: full bill
-  // number for roundBill rows (each serial is its own invoice), baseRef for
-  // legacy rows (HODENT<ref>-1 original + <ref>-2 reprint are one invoice —
-  // exact-match here would wrongly drop a legacy pair whose winner is the -2).
-  const _origId = (b: RangeBillRow) =>
-    (b as { roundBill?: boolean }).roundBill ? b.billNumber : baseRef(b.billNumber);
+  // A later print can have the reprint timestamp in BOTH date fields. Its
+  // original must exist in this same register bucket, not just in this month.
+  // Preserve distinct round serials and the legacy HODENT suffix convention.
+  const identity = (b: RangeBillRow) =>
+    `${b.roundBill ? `RB|${b.billNumber}` : baseRef(b.billNumber)}|${regNight(b)}`;
   const originalBillNos = new Set<string>();
   for (const b of bills) {
-    if (!b.isDuplicate && b.billNumber) originalBillNos.add(_origId(b));
+    if (!b.isDuplicate && b.billNumber) originalBillNos.add(identity(b));
   }
   for (const b of bills) {
-    const night = regNight(b); // duplicates key by their ORIGINAL night (schema 18)
-    // 🆕 2026-07-16 (CASH & CARRY v2) — roundBill rows are TRUE per-round
-    // invoices, each with its own fresh serial: dedup on the FULL bill number
-    // (baseRef would collapse legacy HODENT<ref>-N siblings; round bills all
-    // carry distinct HODxxxx serials so each stays its own GST invoice).
-    // 🆕 2026-07-26 (owner: HOD26276517 counted twice, ₹2,378 Prepaid gap) —
-    // tableId REMOVED from the dedupe identity. Bill serials are globally
-    // unique, but a party that MOVES TABLES between the original print and a
-    // reprint (Proxy-7-DN → FD1) used to produce two register rows for the
-    // same invoice because the old key was `${ref}|${tableId}|${night}`.
-    // Same serial + same club night = same invoice, whatever table printed it.
-    // Rows with no bill number keep the table+timestamp fallback key.
-    const key = b.billNumber
-      ? ((b as { roundBill?: boolean }).roundBill
-          ? `RB|${b.billNumber}|${night}`
-          : `${baseRef(b.billNumber)}|${night}`)
-      : `__${b.tableId}__${b.at}`;
+    const key = b.billNumber ? identity(b) : `__${b.tableId}__${b.at}`;
+    if (b.isDuplicate && (!b.billNumber || !originalBillNos.has(key))) continue;
     const ex = finalByRef.get(key);
     // A paper duplicate cannot supersede a recorded, balanced settlement.
     // Evaluate both directions: Firestore input order is not guaranteed.
@@ -209,17 +186,6 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
         ? ex.tenders
         : b.tenders;
       finalByRef.set(key, { ...b, paymentMethod: inheritedPm, tenders: inheritedTenders });
-    }
-  }
-
-  // 🆕 2026-07-22 — drop CROSS-NIGHT reprint strays: a winning row that is
-  // flagged DUPLICATE and whose bill number has no original print anywhere in
-  // this set is a paper copy of an invoice already registered under another
-  // night. Counting it would file the same GST serial twice (HOD26273121:
-  // ₹6,510 real bill on Jul 17, reprinted Jul 21 → phantom ₹2,510 row).
-  for (const [key, b] of finalByRef.entries()) {
-    if (b.isDuplicate && b.billNumber && !originalBillNos.has(_origId(b))) {
-      finalByRef.delete(key);
     }
   }
 
@@ -277,7 +243,7 @@ export function buildGstInvoices(bills: RangeBillRow[], ncRows: BillDueDoc[]): {
      (pm || "").toLowerCase().includes("complimentary"));
 
   for (const b of bills) {
-    if (b.billNumber || !isNcCompReceipt(b.paymentMethod, b.total)) continue;
+    if (b.isDuplicate || b.billNumber || !isNcCompReceipt(b.paymentMethod, b.total)) continue;
     const night = regNight(b);
     const ncKey = `__${b.tableId}__${b.at}`;
     for (const [key, inv] of finalByRef.entries()) {

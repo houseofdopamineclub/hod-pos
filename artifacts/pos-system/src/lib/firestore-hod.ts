@@ -1,3 +1,4 @@
+import { requireServerRows } from "./report-integrity";
 import {
   collection, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, setDoc, updateDoc, addDoc, deleteDoc,
   onSnapshot, query, where, orderBy, limit, increment, arrayUnion, startAfter,
@@ -5031,6 +5032,7 @@ export async function getBillKotPrintsByRange(startMs: number, endMs: number, st
       strict ? getDocsFromServer(q) : getDocs(q),
       (strict ? getDocsFromServer(qReprints) : getDocs(qReprints)).catch((e) => { if (strict) throw e; console.warn("[getBillKotPrintsByRange] reprintedAt query failed", e); return null; }),
     ]);
+    if (strict) { requireServerRows(snap); if (snapRe) requireServerRows(snapRe); }
     const byId = new Map<string, { id: string; data: Record<string, unknown> }>();
     snap.forEach((d) => byId.set(d.id, { id: d.id, data: d.data() as Record<string, unknown> }));
     snapRe?.forEach((d) => { if (!byId.has(d.id)) byId.set(d.id, { id: d.id, data: d.data() as Record<string, unknown> }); });

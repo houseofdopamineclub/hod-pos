@@ -991,34 +991,18 @@ export default function AuditPage({ embedded = false }: { embedded?: boolean } =
     setDownloading(true);
     try {
       const [{ bills: rawBills, kots }, ncRows] = await Promise.all([
-        getBillKotPrintsByRange(start, end),
-        fetchNcForRange(dlFrom, dlTo).catch(() => [] as BillDueDoc[]),
+        getBillKotPrintsByRange(start, end, true),
+        fetchNcForRange(dlFrom, dlTo, true),
       ]);
       // 🆕 2026-07-25 — PRE-PAYMENT view copies are not invoices; keep them out
       // of the tax-register CSV (same exclusion as gst-engine fetchGstRange).
       const bills = rawBills.filter((b) => !b.prePayment);
 
-      // 🆕 2026-07-15 (CA reconciliation, Jul-14 night: Prepaid ₹123,896 vs door
-      // ₹123,500) — the HODENT "Prepaid = total − tenders" INFERENCE can overstate
-      // the wallet portion: cumulative bar bills only carry the LAST round's tender,
-      // while earlier rounds' fresh money is logged on the cover doc as *_direct
-      // transactions ("Direct payment on bill"). Jul-14: ₹4,919 of real Cash/UPI/Card
-      // landed in Prepaid this way. Fix: fetch the range's covers and CAP each bill's
-      // inferred Prepaid at the cover's ACTUAL bar-wallet spend, reallocating the
-      // residual to the direct tenders recorded on the cover (by method). FAIL-OPEN:
-      // any fetch error or missing cover → old inference, byte-identical output.
-      // Grand totals / GST / taxable are untouched — only the mode-column split.
-      // 🆕 2026-07-16 — diagnostics: a silently-failed cover fetch used to
-      // fail-open into uncapped Prepaid with NO trace. The diag object makes
-      // the cap's inputs/outcome visible in the CSV (display-only).
+      // Match the Sales Report: don't export if payment or void evidence is unavailable.
       const capDiag = newPrepaidCapDiag();
-      // 🆕 2026-07-16 — settled-pay fallback map fetched in parallel with the
-      // cover map (both fail-open; see gst-engine).
       const [coverPayByRef, settledPay] = await Promise.all([
-        buildCoverPayMap(dlFrom, dlTo, capDiag),
-        buildSettledPayMap(dlFrom, dlTo).catch(
-          (): SettledPayLookup => ({ map: new Map<string, SettledPayInfo>(), voided: new Set<string>() })
-        ),
+        buildCoverPayMap(dlFrom, dlTo, capDiag, true),
+        buildSettledPayMap(dlFrom, dlTo, true),
       ]);
       const esc = (v: unknown) => { const s = v == null ? "" : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
       const row = (cells: unknown[]) => cells.map(esc).join(",");

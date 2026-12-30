@@ -1,3 +1,4 @@
+import { hasReportProof, hasVenueProof } from "./report-integrity";
 import { collection, documentId, getDocsFromServer, query, where } from "firebase/firestore";
 import { db } from "./firebase";
 import { HOD_MENU_ITEMS } from "./hod-menu";
@@ -79,7 +80,7 @@ async function findMissingSummaries(nights: string[]): Promise<string[]> {
   return nights.filter((night) => {
     const venue = venues.get(night);
     const gst = gsts.get(night);
-    if (!venue || !gst || Number(venue._schema) !== SUMMARY_SCHEMA || Number(gst._schema) !== GST_NIGHT_SCHEMA) return true;
+    if (!venue || !gst || !hasVenueProof(night,venue) || !hasReportProof(night,gst) || Number(venue._schema) !== SUMMARY_SCHEMA || Number(gst._schema) !== GST_NIGHT_SCHEMA) return true;
     if (now >= venueNightSettledAtMs(night)
       && (venue._provisional === true || timestampMs(venue._computedAt) < venueNightSettledAtMs(night))) return true;
     if (now >= nightSettledAtMs(night)
