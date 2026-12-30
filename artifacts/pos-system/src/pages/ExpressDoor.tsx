@@ -1,6 +1,8 @@
+import ExpressDelivery from "./ExpressDelivery";
 import { useEffect, useRef, useState } from "react";
 import { auth } from "@/lib/firebase";
 type Row = {
+  link?: string; accepted?: boolean;
   id: string;
   ref: string;
   kind: string;
@@ -323,7 +325,8 @@ function Claim({ initial, close }: { initial?: Row; close: () => void }) {
                 <b>
                   Linked to {r.name} · {r.phone}
                 </b>
-                <p>WhatsApp: {r.delivery}</p>
+                <p className="text-sm">Automatic WhatsApp: {r.delivery === "submitted" ? "submitted · delivery unconfirmed" : r.delivery}</p>
+                {r.phone && ["cover","table","onlyentry"].includes(r.kind) && <ExpressDelivery key={r.id} id={r.id} phone={r.phone} reference={r.ref} request={api} />}
                 {(r.delivery === "failed" ||
                   (r.delivery === "sending" && now - (r.at || 0) > 60000)) && (
                   <button
