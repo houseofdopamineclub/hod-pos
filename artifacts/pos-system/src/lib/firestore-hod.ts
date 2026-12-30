@@ -1,3 +1,5 @@
+import {createNyeMenu} from './nye-menu.js';
+const specialMenu=createNyeMenu();
 import { requireServerRows } from "./report-integrity";
 import {
   collection, doc, getDoc, getDocFromServer, getDocs, getDocsFromServer, setDoc, updateDoc, addDoc, deleteDoc,
@@ -179,6 +181,7 @@ export interface HodCover {
 }
 
 export interface HodOrderItem {
+  nyeFixed?:boolean;
   n: string;
   p: number;
   qty: number;
@@ -7980,6 +7983,14 @@ export async function logBarSession(staffName: string): Promise<void> {
  *  runs print-server/index.js, subscribes to this collection, claims items
  *  whose `dest` matches its config, and prints to its local Ethernet printer.
  *  See replit.md → "🖨 KOT PRINTING ARCHITECTURE" for the full design. */
+// Only preparation tickets get included starter lines. Never append them to the charged round or bill.
+export function comboPrepLines(items:HodOrderItem[]):HodOrderItem[]{
+  return items.flatMap(it=>{
+    if(!it.n.startsWith('Signature Combo ₹')||!specialMenu.resolve(specialMenu.rows,it.n))return [it];
+    const starters=it.n.split(' / Starters: ')[1]!.split(' / ')[0]!.split(' + ');
+    return [it,...starters.map(n=>({n,p:0,qty:it.qty,t:'food' as const,alc:false,cat:'Included starter',v:n==='French Fries'||n==='Mushroom Pepper Dry',note:'Included · '+it.n.split(' / ')[0]}))];
+  });
+}
 export async function printKOT(data: {
   tableId: string; floorLabel?: string; customerName?: string; staff: string;
   roundNum: number; items: HodOrderItem[]; roundTotal: number;
@@ -8035,7 +8046,7 @@ export async function printKOT(data: {
     // rounds) stored items WITHOUT `v`, so the print-server defaulted every food
     // item to [NV]. A stored boolean ALWAYS wins; unknown/off-menu names stay
     // untagged rather than guessed.
-    const itemsTagged = (data.items || []).map((it) => {
+    const itemsTagged = comboPrepLines(data.items || []).map((it) => {
       const vFix = typeof it.v === "boolean" ? it.v : (it.t === "food" ? vegForMenuItem(it.n) : undefined);
       return {
         ...it, ...(typeof vFix === "boolean" ? { v: vFix } : {}),
@@ -8297,7 +8308,7 @@ export async function printKOTVoid(data: {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
     // Tag each voided item with its original destination so the right printer fires.
-    const itemsTagged = (data.voidedItems || []).map((it) => ({
+    const itemsTagged = comboPrepLines(data.voidedItems || []).map((it) => ({
       ...it,
       n: `🚫 VOID — ${it.n}`,
       dest: deriveItemDestination(it, tabletFloor),
@@ -8970,6 +8981,16 @@ export async function deleteMenuCategory(id: string): Promise<void> {
 }
 
 export async function toggleMenuCategoryLive(id: string, isLive: boolean): Promise<void> {
+  if(id===specialMenu.id){
+    const target=doc(db,MENU_CATEGORIES_COL,id);
+    await runTransaction(db,async tx=>{
+      const before=await tx.get(target);
+      if((before.data()?.isLive===true)===isLive) return;
+      tx.set(target,{name:'NYE Special Menu',isLive,discountPercent:0,items:[],updatedAt:serverTimestamp(),
+        ...(before.exists()?{}:{createdAt:serverTimestamp()})},{merge:true});
+    });
+    return;
+  }
   await updateDoc(doc(db, MENU_CATEGORIES_COL, id), { isLive, updatedAt: serverTimestamp() });
 }
 

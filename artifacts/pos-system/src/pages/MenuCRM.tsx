@@ -1,3 +1,4 @@
+import {nye,NyePicker} from "./NyePicker";
 import { useState, useEffect } from "react";
 import {
   createMenuCategory, updateMenuCategory,
@@ -45,7 +46,8 @@ export default function MenuCRM() {
 
   useEffect(() => {
     const unsub = subscribeToMenuCategories((cats) => {
-      setCategories(cats);
+      const special=cats.find(c=>c.id===nye.id);
+      setCategories([{id:nye.id,name:'NYE Special Menu',items:[],discountPercent:0,isLive:!!special?.isLive},...cats.filter(c=>c.id!==nye.id)]);
       setLoading(false);
     });
     return unsub;
@@ -98,6 +100,7 @@ export default function MenuCRM() {
   };
 
   const handleToggleLive = async (id: string, current: boolean) => {
+    if(id===nye.id && !(await requireManagerPin(current?'Restore the regular menu':'Use only the NYE menu and fixed prices until switched off'))) return;
     try {
       await toggleMenuCategoryLive(id, !current);
     } catch (e: any) { await centeredAlert("ERROR", "Error: " + e?.message, "error", true); }
@@ -274,7 +277,7 @@ export default function MenuCRM() {
             }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  <button onClick={() => handleToggleLive(cat.id, cat.isLive)} style={{
+                  <button role="switch" aria-checked={cat.isLive} aria-label={cat.name} onClick={() => handleToggleLive(cat.id, cat.isLive)} style={{
                     width: 46, height: 26, borderRadius: 13, border: `2px solid ${INK}`, cursor: "pointer",
                     background: cat.isLive ? TEAL : "#E8E8E2",
                     display: "flex", alignItems: "center",
@@ -288,11 +291,11 @@ export default function MenuCRM() {
                       {cat.name} {cat.isLive && <span style={{ color: TEAL, fontSize: 11, fontWeight: 900 }}>● LIVE</span>}
                     </div>
                     <div style={{ fontSize: 12, color: "#6B6B63", marginTop: 2, fontWeight: 700 }}>
-                      {(cat.items || []).length} items · {(cat.discountPercent || 0)}% discount
+                      {cat.id===nye.id ? '4 tabs · fixed prices · manual switch only' : `${(cat.items || []).length} items · ${cat.discountPercent || 0}% discount`}
                     </div>
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: 8 }}>
+                {cat.id!==nye.id && <div style={{ display: "flex", gap: 8 }}>
                   <button onClick={() => startEdit(cat)} style={{
                     padding: "6px 12px", borderRadius: 8, border: `2px solid ${INK}`,
                     background: "#fff", color: INK,
@@ -303,9 +306,11 @@ export default function MenuCRM() {
                     background: ORANGE, color: INK,
                     fontSize: 12, fontWeight: 900, cursor: "pointer",
                   }}>🗑️</button>
-                </div>
+                </div>}
               </div>
-
+              {cat.id===nye.id&&<details style={{marginTop:12}}><summary style={{cursor:'pointer',fontWeight:800}}>Review menu &amp; photos</summary>
+                <p>While live, only these four tabs appear. Other live categories resume when switched off. No peak hike or automatic item discounts.</p>
+                <NyePicker/></details>}
               {cat.items && cat.items.length > 0 && (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
                   {cat.items.slice(0, 8).map((it) => (

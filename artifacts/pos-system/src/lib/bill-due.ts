@@ -107,6 +107,7 @@ export interface BillDueWaLog {
 }
 
 export interface BillDueItem {
+  alc?:boolean;
   n: string;        // item name
   p: number;        // unit price (₹)
   qty: number;
@@ -244,9 +245,8 @@ export function computeNcBill(items: BillDueItem[], compCap = 1000): NcBill {
   const mapped: HodOrderItem[] = (items || []).map((it) => ({
     n: it.n, p: it.p || 0, qty: it.qty || 0, cat: "",
     t: it.t === "food" ? "food" : "drink",
-    // NC items don't carry an `alc` flag; mirror the bar default — food is
-    // GST-applicable, every drink is treated as alcohol (GST-exempt).
-    alc: it.t === "food" ? false : true,
+    // Legacy drinks default to alcohol; preserve explicit non-alcoholic selections.
+    alc: it.t === "food" ? false : it.alc!==false,
   }));
   const b = computeHodBreakdown(mapped);
   const r2 = (n: number) => Math.round(n * 100) / 100;

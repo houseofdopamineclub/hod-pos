@@ -1,0 +1,53 @@
+import {useEffect,useRef,useState} from 'react';
+import {createNyeMenu,chooseNyeCombo,type NyeRow} from '@/lib/nye-menu.js';
+import {subscribeToMenuOverrides,menuOverrideKey,publishedMenuLines} from '@/lib/firestore';
+import {useEffectiveMenu} from '@/lib/use-effective-menu';
+import {type HodOrderItem,type MenuCategory} from '@/lib/firestore-hod';
+
+export const nye=createNyeMenu();
+export const nyeLive=(cats:MenuCategory[])=>cats.some(c=>c.id===nye.id && c.isLive);
+export function NyePicker({add,bar=false}:{add?:(item:HodOrderItem)=>void;bar?:boolean}){
+  useEffectiveMenu(); // Keep the existing shared venueMenu snapshot warm.
+  const [stock,setStock]=useState<Record<string,{outOfStock?:boolean}>>({});
+  const [tab,setTab]=useState(bar?1:0),[q,search]=useState('');
+  const list=useRef<HTMLDivElement>(null),dialog=useRef<HTMLDialogElement|null>(null);
+  useEffect(()=>subscribeToMenuOverrides(setStock),[]);
+  useEffect(()=>()=>dialog.current?.close(),[]);
+  const rows=nye.hydrate(publishedMenuLines(),n=>!!stock[menuOverrideKey(n)]?.outOfStock);
+  const shown=rows.filter(r=>(!add||!r.out)&&(q.trim()?`${r.n} ${r.cat} ${r.groups?.flat(2).join(' ')||''}`.toLowerCase().includes(q.trim().toLowerCase()):r.tab===tab));
+  function pick(row:NyeRow){
+    if(!add)return;
+    const send=(n:string)=>{const item=nye.resolve(rows,n);if(item)add({...item,qty:1,nyeFixed:true})};
+    if(row.groups)dialog.current=chooseNyeCombo(nye,row,send);else send(row.n);
+  }
+  return <div style={{minHeight:190,flex:1,display:'flex',flexDirection:'column',maxHeight:add?'65vh':'55vh',background:'#fff',padding:10,color:'black'}}>
+    <input placeholder="Search NYE menu" type="search" value={q} onChange={e=>{search(e.target.value);list.current?.scrollTo(0,0)}} style={{border:'2px solid',borderRadius:8,padding:9,width:'100%',fontSize:16,background:'white',color:'black'}}/>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:4,margin:'8px 0'}}>{nye.labels.map((label,i)=><button key={label} type="button" aria-pressed={!q&&tab===i} onClick={()=>{setTab(i);search('');list.current?.scrollTo(0,0)}} style={{background:!q&&tab===i?['#ff90e8','#ffd644','#7fe3c0','#c3b0ff'][i]:'white',color:'black',border:'2px solid',borderRadius:7,padding:'8px 1px',fontSize:'clamp(10px,2vw,14px)',fontWeight:900,cursor:'pointer'}}>{label}</button>)}</div>
+    <div ref={list} style={{overflowY:'auto',minHeight:0}}>
+      {!shown.length&&<p>No matching items available</p>}
+      {shown.map((r,i)=><div key={r.n}>
+        {shown[i-1]?.cat!==r.cat&&<div style={{padding:8,fontWeight:900,background:'#f3eee8',position:'sticky',top:0}}>{r.cat}</div>}
+        <div style={{display:'flex',alignItems:'center',gap:9,borderBottom:'1px solid #ddd',padding:'9px 0'}}>
+          {r.imageUrl&&<img loading="lazy" src={r.imageUrl} alt="" width={48} height={48} style={{objectFit:r.imageFit||'cover',borderRadius:6}} onError={e=>e.currentTarget.hidden=true}/>}
+          <div style={{flex:1,fontWeight:700}}>{r.n}{r.out&&' · OUT OF STOCK'}{!add&&!r.imageUrl&&<small style={{display:'block',color:'#746b66'}}>No matched photo</small>}
+            {!add&&r.groups?.map(([label,count,choices])=><small key={label} style={{display:'block'}}>{label} ({count}): {choices.join(', ')}</small>)}{!add&&r.extra}
+          </div>
+          <b>₹{r.p.toLocaleString('en-IN')}</b>
+          {add&&<button type="button" onClick={()=>pick(r)} style={{background:'#ff90e8',border:'2px solid',borderRadius:7,padding:10,color:'black',fontWeight:800,cursor:'pointer'}}>{r.groups?'Choose':'Add +'}</button>}
+        </div>
+      </div>)}
+    </div>
+  </div>;
+}
+
+export function validNyeDraft(items:HodOrderItem[],cats:MenuCategory[],stock:Record<string,{outOfStock?:boolean}>){
+  if(!items.length)return true;
+  const active=nyeLive(cats);
+  const menu=active?nye.hydrate(publishedMenuLines(),n=>!!stock[menuOverrideKey(n)]?.outOfStock):nye.rows;
+  const valid=items.every(it=>{
+    const row=nye.resolve(menu,it.n);
+    return active?it.nyeFixed===true&&!!row&&row.p===it.p&&row.cat===it.cat:!it.nyeFixed;
+  });
+  if(!valid)window.alert('Menu or availability changed. Remove the pending items and choose again.');
+  return valid;
+}

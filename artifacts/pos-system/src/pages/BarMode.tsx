@@ -1,3 +1,4 @@
+import {NyePicker,nyeLive,validNyeDraft} from "./NyePicker";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "wouter";
@@ -259,6 +260,7 @@ const BAR_GROUP_TINT: Record<string, { bg: string; fg: string }> = {
 };
 
 interface CartItem {
+  nyeFixed?:boolean;
   n: string;
   p: number;
   qty: number;
@@ -1006,6 +1008,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
   };
 
   const doRecharge = async () => {
+    if(!validNyeDraft(Object.values(cart),liveCategories,menuOverrides))return;
     // 🆕 2026-06-13 v3.275 (Khushi) — WALK-IN COLLECT-&-SEND. A walk-in pays the EXACT
     // bill (activeTotal — already discount+SC adjusted), NOT an editable wallet top-up,
     // so we collect activeTotal directly (never rcNet, which would re-apply the discount
@@ -1318,10 +1321,11 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
   // PRINT KOT+BILL path (it surfaces through preOrderItems on reopen).
   // Fail-open: on ANY error the cart stays on screen, nothing is lost.
   const doPark = async () => {
+    if(!validNyeDraft(Object.values(cart),liveCategories,menuOverrides))return;
     if (parkBusy || rcBusy || actBusy || billBusy) return;
     const items: HodOrderItem[] = Object.values(cart).map((ci) => {
       const ciNote = (ci.note || "").trim();
-      return { n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ciNote ? { note: ciNote } : {}) };
+      return { n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) };
     });
     if (items.length === 0) { showToast("Nothing to park — cart is empty"); return; }
     setParkBusy(true);
@@ -1345,6 +1349,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
   // debited the wallet but printed NO KOT and NO bill — on 31 Jul that left
   // ₹3,980 of HODENT504142's wallet with no KOT and no invoice anywhere.
   const doActivate = async (alsoBill: boolean = false, balanceOverride?: number, tendersOverride?: Array<{ method: string; amount: number }>, pendingDirectOverride?: number, forceActivate: boolean = false) => {
+    if(!validNyeDraft(Object.values(cart),liveCategories,menuOverrides))return false;
     // 🆕 2026-07-31 (review) — SYNCHRONOUS re-entrancy lock. actBusy state
     // updates async, so a rapid double-tap could enter doActivate twice in the
     // same frame → two activations (and with force:true on the confirm retry,
@@ -1362,7 +1367,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
       const ciNote = (ci.note || "").trim();
       const existing = allItems.find((a) => a.n === ci.n && a.p === ci.p && (a.t || "drink") === ci.t && ((a.note || "").trim() === ciNote));
       if (existing) existing.qty += ci.qty;
-      else allItems.push({ n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ciNote ? { note: ciNote } : {}) });
+      else allItems.push({ n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) });
     });
     if (!allItems.length) { showToast("Select items first"); return false; }
     if (isExpired) { showToast("Wallet has expired. Cannot activate."); return false; }
@@ -2587,6 +2592,10 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
           <button onClick={() => setShowAddOrder(false)} aria-label="Close menu"
             style={{ padding: "8px 12px", borderRadius: 10, background: "#FF5733", border: "2px solid #000", color: "#fff", fontSize: 12, fontWeight: 900, cursor: "pointer", letterSpacing: 0.5, flexShrink: 0 }}>× CLOSE</button>
         </div>
+      {nyeLive(liveCategories) ? <NyePicker bar add={item=>setCart(prev=>{
+        const key='nye:'+item.n,old=prev[key];
+        return {...prev,[key]:old?{...old,qty:old.qty+1}:{...item,cat:item.cat||'',menuId:key,t:item.t||'drink',isVeg:item.v}};
+      })}/> : <>
       <div style={{ padding: "10px 16px 0", background: "#fff", flexShrink: 0 }}>
         <input value={searchTerm} onChange={(e) => {
             const v = e.target.value; setSearchTerm(v);
@@ -2683,6 +2692,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
           });
         })()}
       </div>
+      </>}
         {/* 🆕 v3.27 — overlay footer: gold ADD ROUND CTA. Closes the overlay,
             cart items PERSIST. Wallet card behind shows them as a pending
             preview with a big green PRINT KOT + BILL button. */}
@@ -5218,10 +5228,14 @@ export function BarReportsModal({ onClose, embedded }: { onClose: () => void; em
 //    "OWNER's special bottle" still possible) — small button below picker.
 function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRows: BillDueDoc[]; onClose: () => void }) {
   const MENU_ITEMS = useEffectiveMenu();
+  const [liveCategories,setLiveCategories]=useState<MenuCategory[]>([]);
+  useEffect(()=>subscribeToLiveMenuCategories(setLiveCategories),[]);
   const GOLD = "#FF90E8";
   const GREEN = "#23A094"; // 🆕 v3.188 — ADD + buttons (Khushi: green like the ADD ORDER menu)
   const RED = "#FF5733";   // 🆕 v3.188 — − decrement stepper
-  type NcItem = { n: string; p: number; qty: number; t: "food" | "drink" };
+  const [specialStock,setSpecialStock]=useState<Record<string, MenuOverride>>({});
+  useEffect(()=>subscribeToMenuOverrides(setSpecialStock),[]);
+  type NcItem = HodOrderItem & {t:"food"|"drink"};
   // 🆕 2026-06-30 (Khushi) — NC REWORK. THREE kinds via a TYPE dropdown:
   //   • comp    — FREE give-away, item value ≤ ₹1000, NO SC/GST, excluded from
   //               Net/Gross. Over ₹1000 is BLOCKED (must use BILL DUE).
@@ -5274,13 +5288,13 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
     return m;
   })();
 
-  const bumpLine = (it: { n: string; p: number; t: "food" | "drink" }, delta: number) => {
+  const bumpLine = (it: Omit<NcItem,"qty">, delta: number) => {
     setLines((L) => {
       const key = lineKey(it.n, it.p, it.t);
       const existing = L.find((l) => lineKey(l.n, l.p, l.t) === key);
       if (!existing) {
         if (delta <= 0) return L;
-        return [...L, { n: it.n, p: it.p, qty: delta, t: it.t }];
+        return [...L, { ...it, qty: delta }];
       }
       const nextQty = existing.qty + delta;
       if (nextQty <= 0) return L.filter((l) => lineKey(l.n, l.p, l.t) !== key);
@@ -5293,7 +5307,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
   const phoneKey = _digits(phone);
   const nameKey = name.trim().toLowerCase();
   // THIS-ROUND item value + per-kind bills.
-  const lineItems: BillDueItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t }));
+  const lineItems: BillDueItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t,...(it.nyeFixed?{alc:!!it.alc}:{}) }));
   const subtotalRaw = computeItemSubtotal(lineItems);   // sum p×qty, NO tax (comp + owner)
   const compChk = checkCompCap(lineItems);              // { ok, subtotal, over } for COMP cap
   const chargeBill = computeChargeBill(lineItems);      // full SC + GST (this BILL DUE round)
@@ -5353,6 +5367,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
   const submit = async () => {
     if (busy) return; // 🔴 v3.115 (architect fix) — hard re-entry guard.
     setErr("");
+    if(!validNyeDraft(lines,liveCategories,specialStock))return;
     if (!name.trim()) { setErr("Guest name required."); return; }
     if (lines.length === 0) { setErr("Add at least one item."); return; }
     // 🆕 2026-12-08 (owner) — BILL DUE needs the guest's phone: the bill is
@@ -5396,7 +5411,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       // validated selector instead of letting the print helper's legacy
       // null-floor fallback choose First/Dining.
       const ncPrintFloor: TabletFloor = normalizeBarPrintFloor(getTabletFloor());
-      const docItems: BillDueItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t }));
+      const docItems: BillDueItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t,...(it.nyeFixed?{alc:!!it.alc}:{}) }));
       // 1) KOT — print THIS round's items (kitchen prep ticket, raw prices).
       const kotItems: HodOrderItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t, cat: "" }));
       printKOT({
@@ -5417,7 +5432,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       // succeeds — a bill must never print for a row that failed to log.
       const billItems = lines.map((it) => ({
         n: it.n, p: it.p, qty: it.qty, t: it.t,
-        alc: it.t === "food" ? false : true,
+        alc: it.t === "food" ? false : it.alc!==false,
       }));
       // 🔴 2026-07-02 (Khushi LIVE) — printBill NEVER throws (it catches
       // internally and returns FALSE), so a bare .catch(()=>{}) hid every
@@ -5644,6 +5659,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           <button onClick={() => setShowPicker(false)} aria-label="Close menu"
             style={{ padding: "8px 12px", borderRadius: 10, background: "transparent", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, cursor: "pointer", letterSpacing: 0.5, flexShrink: 0 }}>× DONE</button>
         </div>
+      {nyeLive(liveCategories) ? <NyePicker bar add={item=>bumpLine({...item,t:item.t||"drink"},1)}/> : <>
         <div style={{ padding: "10px 16px 0", background: "#fff", flexShrink: 0 }}>
           <input value={pickSearch} onChange={(e) => {
               const v = e.target.value; setPickSearch(v);
@@ -5716,6 +5732,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
             );
           })}
         </div>
+      </>}
         <div style={{ flexShrink: 0, padding: "10px 14px 18px", background: "#fff", borderTop: "2px solid #000"}}>
           <button onClick={() => setShowPicker(false)}
             style={{ width: "100%", padding: "16px 12px", borderRadius: 12, fontSize: 16, fontWeight: 900, cursor: "pointer", letterSpacing: 0.5, textTransform: "uppercase",

@@ -552,6 +552,10 @@ const _emTabs: Partial<Record<VenueMenuTabId, VenueMenuTab | null>> = {};
 let _emSubs: Array<(items: HodMenuItem[]) => void> = [];
 let _emUnsubs: Unsubscribe[] | null = null;
 
+// Unfiltered published rows retain stock and photo metadata for fixed event menus.
+export function publishedMenuLines() {
+  return VENUE_MENU_TAB_ORDER.flatMap(id => (_emTabs[id]?.categories || []).flatMap(c => c.items || []));
+}
 function _emRecompute() {
   try {
     _emItems = buildEffectiveMenu(_emTabs);
