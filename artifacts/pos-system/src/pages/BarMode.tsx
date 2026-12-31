@@ -263,6 +263,7 @@ interface CartItem {
   v?:boolean;
   nyeKitchen?:HodOrderItem['nyeKitchen'];
   nyePrep?:HodOrderItem['nyePrep'];
+  nyeBar?:HodOrderItem['nyeBar'];
   nyeFixed?:boolean;
   nyeRouteSource?:string;
   n: string;
@@ -1329,7 +1330,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
     if (parkBusy || rcBusy || actBusy || billBusy) return;
     const items: HodOrderItem[] = Object.values(cart).map((ci) => {
       const ciNote = (ci.note || "").trim();
-      return { n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeRouteSource?{nyeRouteSource:ci.nyeRouteSource}:{}),...(ci.nyeKitchen?{nyeKitchen:ci.nyeKitchen}:{}),...(ci.nyePrep?{nyePrep:ci.nyePrep}:{}),...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) };
+      return { n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeBar?{nyeBar:ci.nyeBar}:{}),...(ci.nyeRouteSource?{nyeRouteSource:ci.nyeRouteSource}:{}),...(ci.nyeKitchen?{nyeKitchen:ci.nyeKitchen}:{}),...(ci.nyePrep?{nyePrep:ci.nyePrep}:{}),...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) };
     });
     if (items.length === 0) { showToast("Nothing to park — cart is empty"); return; }
     setParkBusy(true);
@@ -1363,7 +1364,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
     try {
     const allItems: HodOrderItem[] = [];
     // Carry tax class `t` end-to-end so wallet debit matches what the customer was shown.
-    preOrderItems.forEach((it) => allItems.push({ ...(it.nyeRouteSource?{nyeRouteSource:it.nyeRouteSource}:{}),...(it.nyeKitchen?{nyeKitchen:it.nyeKitchen}:{}),...(it.nyePrep?{nyePrep:it.nyePrep}:{}),n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc, v: it.v }));
+    preOrderItems.forEach((it) => allItems.push({ ...(it.nyeBar?{nyeBar:it.nyeBar}:{}),...(it.nyeRouteSource?{nyeRouteSource:it.nyeRouteSource}:{}),...(it.nyeKitchen?{nyeKitchen:it.nyeKitchen}:{}),...(it.nyePrep?{nyePrep:it.nyePrep}:{}),n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc, v: it.v }));
     Object.values(cart).forEach((ci) => {
       // 🆕 2026-07-03 — per-item note: dedupe ALSO matches the note so "2× Fries"
       // and "1× Fries — extra crispy" stay separate KOT lines (mirrors printKOT's
@@ -1371,7 +1372,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
       const ciNote = (ci.note || "").trim();
       const existing = allItems.find((a) => a.n === ci.n && a.p === ci.p && (a.t || "drink") === ci.t && ((a.note || "").trim() === ciNote));
       if (existing) existing.qty += ci.qty;
-      else allItems.push({ n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeRouteSource?{nyeRouteSource:ci.nyeRouteSource}:{}),...(ci.nyeKitchen?{nyeKitchen:ci.nyeKitchen}:{}),...(ci.nyePrep?{nyePrep:ci.nyePrep}:{}),...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) });
+      else allItems.push({ n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeBar?{nyeBar:ci.nyeBar}:{}),...(ci.nyeRouteSource?{nyeRouteSource:ci.nyeRouteSource}:{}),...(ci.nyeKitchen?{nyeKitchen:ci.nyeKitchen}:{}),...(ci.nyePrep?{nyePrep:ci.nyePrep}:{}),...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) });
     });
     if (!allItems.length) { showToast("Select items first"); return false; }
     if (isExpired) { showToast("Wallet has expired. Cannot activate."); return false; }

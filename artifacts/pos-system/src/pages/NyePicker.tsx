@@ -1,3 +1,4 @@
+import { useNyeBarControls } from "./useNyeBarControls";
 import { nyeBarMenu } from "@/lib/nye-bar";
 import { isConti, routeNyeLine } from "@/lib/nye-routing.js";
 import { NyeItemEditor } from "./NyeItemEditor";
@@ -45,6 +46,7 @@ export function NyePicker({
     edits,
   );
   const barMenu = nyeBarMenu(nye.rows, published, isRtBarItem);
+  const routes = useNyeBarControls(authorize, edits, barMenu.rt);
   const fries = rows.find((r) => r.key === "French Fries – Salted");
   function kitchenLabel(r: NyeRow) {
     const route = routeNyeLine(r, rows, published);
@@ -65,6 +67,7 @@ export function NyePicker({
   }
   const shown = rows.filter(
     (r) =>
+      (!routes.selected || r.tab === tab) &&
       (!add || !r.out || !!r.groups) &&
       (q.trim()
         ? `${r.n} ${r.cat} ${r.groups?.flat(2).join(" ") || ""}`
@@ -124,8 +127,10 @@ export function NyePicker({
           <button
             key={label}
             type="button"
+            disabled={routes.busy}
             aria-pressed={!q && tab === i}
             onClick={() => {
+              routes.reset();
               setTab(i);
               search("");
               list.current?.scrollTo(0, 0);
@@ -157,6 +162,12 @@ export function NyePicker({
           </button>
         ))}
       </div>
+      {(tab === 1 || tab === 3) && routes.toolbar}
+      {authorize && (routes.message || routes.busy) && (
+        <b role="status" style={{ fontSize: 13, paddingBottom: 6 }}>
+          {routes.busy ? "Checking…" : routes.message}
+        </b>
+      )}
       <div ref={list} style={{ overflowY: "auto", minHeight: 0 }}>
         {!shown.length && <p>No matching items available</p>}
         {shown.map((r, i) => (
@@ -215,11 +226,27 @@ export function NyePicker({
                 )}
                 {!add && (r.tab === 1 || r.tab === 3) && (
                   <small style={{ display: "block", color: "#43328c" }}>
-                    Rooftop tables: {barMenu.rt(r.n) ? "RT BAR" : "FF BAR"} ·{" "}
-                    {barMenu.match(r.n)}
+                    Rooftop tables: {routes.effective(r) ? "RT BAR" : "FF BAR"}{" "}
+                    ·{" "}
+                    {r.nyeBar
+                      ? "NYE override"
+                      : "General: " + barMenu.match(r.n)}
                   </small>
                 )}
                 {r.out && " · OUT OF STOCK"}
+                {!add && r.manualAvailable && !r.out && (
+                  <small style={{ display: "block", color: "#006747" }}>
+                    Available · NYE override
+                  </small>
+                )}
+                {!add &&
+                  r.inheritedOut &&
+                  !r.manualAvailable &&
+                  !r.manualOut && (
+                    <small style={{ display: "block" }}>
+                      From general menu
+                    </small>
+                  )}
                 {!add && !r.imageUrl && (
                   <small style={{ display: "block", color: "#746b66" }}>
                     No matched photo
@@ -228,23 +255,15 @@ export function NyePicker({
                 {!add &&
                   r.groups?.map(([label, count, choices]) => (
                     <small key={label} style={{ display: "block" }}>
-                      {label} ({count}):{" "}
-                      {choices
-                        .map(
-                          (n) =>
-                            n +
-                            " (" +
-                            (barMenu.rt(barMenu.choice(label, n))
-                              ? "RT BAR"
-                              : "FF BAR") +
-                            ")",
-                        )
-                        .join(", ")}
+                      {label} ({count}): {choices.join(", ")}
                     </small>
                   ))}
-                {!add &&
-                  r.extra &&
-                  `3 water bottles (${barMenu.rt("Water Bottle") ? "RT BAR" : "FF BAR"}) + ice with bottle`}
+                {!add && r.groups && (
+                  <small style={{ display: "block", color: "#43328c" }}>
+                    One bar ticket · Same floor as the table
+                    {r.extra ? " · " + r.extra : ""}
+                  </small>
+                )}
                 {r.included && (
                   <small style={{ display: "block" }}>
                     All 4 included: {r.included.join(" · ")}
@@ -293,7 +312,8 @@ export function NyePicker({
                 )}
               </div>
               <b>₹{r.p.toLocaleString("en-IN")}</b>
-              {authorize && (
+              {routes.control(r)}
+              {authorize && !routes.selected && (
                 <NyeItemEditor
                   row={r}
                   conti={r.t === "food" && isConti(r.n)}
@@ -351,6 +371,7 @@ export function validNyeDraft(
           row.cat === it.cat &&
           row.v === it.v &&
           row.nyeRouteSource === it.nyeRouteSource &&
+          row.nyeBar === it.nyeBar &&
           row.nyeKitchen === it.nyeKitchen &&
           JSON.stringify(row.nyePrep) === JSON.stringify(it.nyePrep)
       : !it.nyeFixed;

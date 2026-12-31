@@ -20,7 +20,7 @@ type Props = {
 export function NyeItemEditor({ row, edit, authorize, conti }: Props) {
   const [draft, setDraft] = useState<{
     price: string;
-    out: boolean;
+    stock: "Available" | "Out of stock" | "Follow general menu";
     veg: boolean;
     kitchen: NyeKitchen | "";
     revision: number;
@@ -39,7 +39,11 @@ export function NyeItemEditor({ row, edit, authorize, conti }: Props) {
           setError("");
           setDraft({
             price: String(row.p),
-            out: !!row.manualOut,
+            stock: row.manualOut
+              ? "Out of stock"
+              : row.manualAvailable
+                ? "Available"
+                : "Follow general menu",
             veg: !!row.v,
             kitchen: row.nyeKitchen || "",
             revision: edit?.revision || 0,
@@ -65,13 +69,18 @@ export function NyeItemEditor({ row, edit, authorize, conti }: Props) {
         ? {}
         : {
             ...(price === row.basePrice ? {} : { price }),
-            out: d.out,
+            ...(d.stock === "Out of stock"
+              ? { out: true }
+              : d.stock === "Available"
+                ? { available: true }
+                : {}),
+            ...(edit?.bar ? { bar: edit.bar } : {}),
             ...(food ? { veg: d.veg } : {}),
             ...(d.kitchen ? { kitchen: d.kitchen } : {}),
           };
       if (
         !(await authorize(
-          `${d.reset ? "Reset" : "Update"} NYE only: ${row.n}${d.reset ? "" : ` · ₹${price} · ${d.out ? "Out of stock" : "Available"}`}`,
+          `${d.reset ? "Reset" : "Update"} NYE only: ${row.n}${d.reset ? "" : ` · ₹${price} · ${d.stock}`}`,
         ))
       )
         return;
@@ -123,7 +132,7 @@ export function NyeItemEditor({ row, edit, authorize, conti }: Props) {
       {d.reset ? (
         <p>
           Restore the original price (₹{row.basePrice}), availability, dietary
-          label and standard routing?
+          label and standard kitchen/bar routing?
         </p>
       ) : (
         <>
@@ -139,20 +148,31 @@ export function NyeItemEditor({ row, edit, authorize, conti }: Props) {
               onChange={(e) => setDraft({ ...d, price: e.target.value })}
             />
           </label>
+          <strong>Stock · NYE only</strong>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            {option(
-              "Available",
-              !d.out,
-              () => setDraft({ ...d, out: false }),
-              "#80e4c4",
-            )}
-            {option(
-              "Out of stock",
-              d.out,
-              () => setDraft({ ...d, out: true }),
-              "#ffac95",
-            )}
+            {(
+              ["Follow general menu", "Available", "Out of stock"] as const
+            ).map((stock, i) => (
+              <span key={stock}>
+                {option(
+                  stock,
+                  d.stock === stock,
+                  () => setDraft({ ...d, stock }),
+                  ["#ffda52", "#80e4c4", "#ffac95"][i],
+                )}
+              </span>
+            ))}
           </div>
+          {d.stock === "Follow general menu" ? (
+            <span>
+              General menu: {row.inheritedOut ? "Out of stock" : "Available"}
+            </span>
+          ) : (
+            <span>
+              Overrides general stock for NYE until you select Follow general
+              menu.
+            </span>
+          )}
           {food && (
             <>
               <div style={{ display: "flex", gap: 6 }}>
@@ -188,9 +208,6 @@ export function NyeItemEditor({ row, edit, authorize, conti }: Props) {
                 </>
               )}
             </>
-          )}
-          {row.inheritedOut && (
-            <b>Unavailable in the general menu. Restore stock there first.</b>
           )}
           {!!row.unavailable?.length && (
             <b>Unavailable components: {row.unavailable.join(", ")}</b>

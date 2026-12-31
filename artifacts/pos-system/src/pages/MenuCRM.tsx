@@ -308,8 +308,8 @@ export default function MenuCRM() {
                   }}>🗑️</button>
                 </div>}
               </div>
-              {cat.id===nye.id&&<details style={{marginTop:12}}><summary style={{cursor:'pointer',fontWeight:800}}>Edit prices, stock, veg &amp; kitchen</summary>
-                <p>While live, only these six tabs appear. Prices and stock changes here apply only to NYE. General stock blocks still apply. All four starters are included per combo. Other live categories resume when switched off. No peak hike or automatic item discounts.</p>
+              {cat.id===nye.id&&<details style={{marginTop:12}}><summary style={{cursor:'pointer',fontWeight:800}}>Edit prices, stock, veg, kitchen &amp; bar</summary>
+                <p>While live, only these six tabs appear. Prices and stock changes here apply only to NYE. Stock follows the general menu unless you select Available or Out of stock here. All four starters are included per combo. Other live categories resume when switched off. No peak hike or automatic item discounts.</p>
                 <NyePicker categories={[cat]} authorize={requireManagerPin}/></details>}
               {cat.items && cat.items.length > 0 && (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>

@@ -1,6 +1,8 @@
 export type NyeKitchen = "kitchen" | "rt_kitchen";
 export type NyeEdit = {
   price?: number;
+  available?: boolean;
+  bar?: "rt_bar" | "ff_bar";
   out?: boolean;
   veg?: boolean;
   kitchen?: NyeKitchen;
@@ -11,6 +13,8 @@ export type NyePrep = { n: string; v: boolean; nyeKitchen?: NyeKitchen };
 export type NyeRow = {
   key?: string;
   basePrice?: number;
+  manualAvailable?: boolean;
+  nyeBar?: "rt_bar" | "ff_bar" | "floor";
   manualOut?: boolean;
   inheritedOut?: boolean;
   nyeKitchen?: NyeKitchen;
@@ -47,7 +51,7 @@ export function createNyeMenu(): {
     name: string,
   ): Pick<
     NyeRow,
-    "n" | "p" | "t" | "alc" | "v" | "cat" | "nyeKitchen" | "nyePrep"
+    "n" | "p" | "t" | "alc" | "v" | "cat" | "nyeKitchen" | "nyePrep" | "nyeBar"
   > | null;
 };
 export function chooseNyeCombo(

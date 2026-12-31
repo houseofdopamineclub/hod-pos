@@ -99,6 +99,9 @@ export function nyeBarMenu(
   const rt = (n: string) => flagged(match(n));
   function route(it: Line): Line[] {
     if (it.dest || it.t === "food") return [it];
+    // Called for rooftop tables only. Historical combo rounds have no stamp.
+    if (it.nyeBar === "floor" && it.nyePrep) return [{...it,dest:"rt_bar"}];
+    if (it.nyeBar === "rt_bar" || it.nyeBar === "ff_bar") return [{...it,dest:it.nyeBar}];
     if (!it.nyePrep || !it.n.startsWith("Signature Combo ₹")) {
       const row = drinks.find(
         (r) => r.n === it.n && (it.nyeFixed || it.cat === r.cat),

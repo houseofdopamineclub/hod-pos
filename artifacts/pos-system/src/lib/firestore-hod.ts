@@ -182,6 +182,7 @@ export interface HodCover {
 }
 
 export interface HodOrderItem {
+  nyeBar?:"rt_bar"|"ff_bar"|"floor";
   nyeFixed?:boolean;
   nyeRouteSource?:string;
   nyeKitchen?:import('./nye-menu.js').NyeKitchen;
@@ -8960,6 +8961,25 @@ export interface MenuCategoryItem {
   categoryType: "food" | "drink";
   veg?: boolean;
   alc?: boolean;
+}
+
+// Apply a selection as one transaction. Never overwrite another manager's edit.
+export async function saveNyeBarRoutes(selection: Map<string, number>, bar: "rt_bar" | "ff_bar" | null) {
+  const target = doc(db, MENU_CATEGORIES_COL, specialMenu.id);
+  if (!selection.size) throw Error('Select a drink first.');
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(target);
+    if (!snap.exists()) throw Error('NYE menu missing. Reopen Menu CRM.');
+    const next: import('./nye-menu.js').NyeEdits = {...snap.data().nyeItems};
+    for (const [key, revision] of selection) {
+      if (!specialMenu.rows.some(r=>r.n===key && (r.tab===1 || r.tab===3))) throw Error('Only NYE drinks can be routed here.');
+      if ((next[key]?.revision ?? 0) !== revision) throw Error(`${key} changed. Cancel and select again.`);
+      const edit = {...next[key], revision:revision+1};
+      if (bar) edit.bar = bar; else delete edit.bar;
+      next[key] = edit;
+    }
+    tx.update(target, {nyeItems:next, updatedAt:serverTimestamp()});
+  });
 }
 
 export async function saveNyeItem(key:string, edit:import('./nye-menu.js').NyeEdit, revision:number){
