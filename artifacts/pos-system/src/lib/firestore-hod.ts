@@ -1,3 +1,4 @@
+import {nyeBarMenu} from './nye-bar';
 import {createNyeMenu} from './nye-menu.js';
 const specialMenu=createNyeMenu();
 import { requireServerRows } from "./report-integrity";
@@ -26,7 +27,7 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 // 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — synchronous lookup against
 // the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
 // Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
-import { isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem, peakPrintNote } from "./firestore";
+import { publishedMenuLines, isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem, peakPrintNote } from "./firestore";
 import { drinkDestinationForFloor, parseBarPrintFloor, printerDestinationForFloor } from "./kot-routing";
 import { durableWritePosBill, mintPosKotDocId } from "./pos-bill-journal";
 import {
@@ -8000,6 +8001,11 @@ export async function logBarSession(staffName: string): Promise<void> {
 export function comboPrepLines(items:HodOrderItem[]):HodOrderItem[]{
   return specialMenu.prepLines(items);
 }
+function kotPreparation(items:HodOrderItem[],floor:TabletFloor|null){
+  const lines=comboPrepLines(items);
+  if(floor!=="rooftop"||!lines.some(i=>i.t!=="food"))return lines;
+  return lines.flatMap(nyeBarMenu(specialMenu.rows,publishedMenuLines(),isRtBarItem).route);
+}
 export async function printKOT(data: {
   tableId: string; floorLabel?: string; customerName?: string; staff: string;
   roundNum: number; items: HodOrderItem[]; roundTotal: number;
@@ -8055,7 +8061,7 @@ export async function printKOT(data: {
     // rounds) stored items WITHOUT `v`, so the print-server defaulted every food
     // item to [NV]. A stored boolean ALWAYS wins; unknown/off-menu names stay
     // untagged rather than guessed.
-    const itemsTagged = comboPrepLines(data.items || []).map((it) => {
+    const itemsTagged = kotPreparation(data.items || [],tabletFloor).map((it) => {
       const vFix = typeof it.v === "boolean" ? it.v : (it.t === "food" ? vegForMenuItem(it.n) : undefined);
       return {
         ...it, ...(typeof vFix === "boolean" ? { v: vFix } : {}),
@@ -8317,7 +8323,7 @@ export async function printKOTVoid(data: {
   try {
     const tabletFloor = data.tabletFloor ?? getTabletFloor();
     // Tag each voided item with its original destination so the right printer fires.
-    const itemsTagged = comboPrepLines(data.voidedItems || []).map((it) => ({
+    const itemsTagged = kotPreparation(data.voidedItems || [],tabletFloor).map((it) => ({
       ...it,
       n: `🚫 VOID — ${it.n}`,
       dest: deriveItemDestination(it, tabletFloor),
@@ -9698,11 +9704,11 @@ export async function writeKDSItemsFromKOT(input: {
 }): Promise<number> {
   try {
     const includeDrinks = input.tabletFloor !== undefined && input.tabletFloor !== null;
-    const rows = (input.items || []).filter((i) => {
+    const requested = (input.items || []).filter((i) => {
       const isFood = (i.t || "").toLowerCase() === "food";
       return isFood || includeDrinks;
     });
-    if (rows.length === 0) return 0;
+    if (requested.length === 0) return 0;
     // 🆕 2026-07-26 — same routing warm-up as printKOT so KDS station tags
     // (main vs rt) can never disagree with the paper chit on a cold cache.
     try {
@@ -9711,6 +9717,7 @@ export async function writeKDSItemsFromKOT(input: {
         new Promise<void>((res) => setTimeout(res, 2500)),
       ]);
     } catch { /* fail-open */ }
+    const rows = includeDrinks && input.tabletFloor === "rooftop" ? requested.flatMap(nyeBarMenu(specialMenu.rows,publishedMenuLines(),isRtBarItem).route) : requested;
     const opNight = getOperationalNightStr();
     const idBase = input.reservationId || input.coverDocId || `${input.tableId}_${Date.now()}`;
     const nonce = input.idNonce ? `_${input.idNonce.replace(/[^a-z0-9]/gi, "")}` : "";
@@ -9734,7 +9741,7 @@ export async function writeKDSItemsFromKOT(input: {
            // with selected rooftop-table drinks going to rt_bar.
           station: isFood
             ? (deriveItemDestination(it, input.tabletFloor ?? null) === "rt_kitchen" ? "rt" : "main")
-             : drinkDestinationForFloor(input.tabletFloor ?? null, isRtBarItem(it.n)),
+             : deriveItemDestination(it, input.tabletFloor ?? null),
           tableLabel: input.tableLabel || input.tableId || "—",
           floorLabel: input.floorLabel || "",
           customerName: input.customerName || "",
