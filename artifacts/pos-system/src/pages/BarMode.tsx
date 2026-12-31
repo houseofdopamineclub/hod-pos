@@ -260,6 +260,9 @@ const BAR_GROUP_TINT: Record<string, { bg: string; fg: string }> = {
 };
 
 interface CartItem {
+  v?:boolean;
+  nyeKitchen?:HodOrderItem['nyeKitchen'];
+  nyePrep?:HodOrderItem['nyePrep'];
   nyeFixed?:boolean;
   n: string;
   p: number;
@@ -1325,7 +1328,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
     if (parkBusy || rcBusy || actBusy || billBusy) return;
     const items: HodOrderItem[] = Object.values(cart).map((ci) => {
       const ciNote = (ci.note || "").trim();
-      return { n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) };
+      return { n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeKitchen?{nyeKitchen:ci.nyeKitchen}:{}),...(ci.nyePrep?{nyePrep:ci.nyePrep}:{}),...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) };
     });
     if (items.length === 0) { showToast("Nothing to park — cart is empty"); return; }
     setParkBusy(true);
@@ -1359,7 +1362,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
     try {
     const allItems: HodOrderItem[] = [];
     // Carry tax class `t` end-to-end so wallet debit matches what the customer was shown.
-    preOrderItems.forEach((it) => allItems.push({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc, v: it.v }));
+    preOrderItems.forEach((it) => allItems.push({ ...(it.nyeKitchen?{nyeKitchen:it.nyeKitchen}:{}),...(it.nyePrep?{nyePrep:it.nyePrep}:{}),n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc, v: it.v }));
     Object.values(cart).forEach((ci) => {
       // 🆕 2026-07-03 — per-item note: dedupe ALSO matches the note so "2× Fries"
       // and "1× Fries — extra crispy" stay separate KOT lines (mirrors printKOT's
@@ -1367,7 +1370,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
       const ciNote = (ci.note || "").trim();
       const existing = allItems.find((a) => a.n === ci.n && a.p === ci.p && (a.t || "drink") === ci.t && ((a.note || "").trim() === ciNote));
       if (existing) existing.qty += ci.qty;
-      else allItems.push({ n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) });
+      else allItems.push({ n: ci.n, p: ci.p, qty: ci.qty, cat: ci.cat || "", t: ci.t, alc: ci.alc, ...(ci.nyeKitchen?{nyeKitchen:ci.nyeKitchen}:{}),...(ci.nyePrep?{nyePrep:ci.nyePrep}:{}),...(ci.nyeFixed&&ci.isVeg!==undefined?{v:ci.isVeg}:{}), ...(ciNote ? { note: ciNote } : {}) });
     });
     if (!allItems.length) { showToast("Select items first"); return false; }
     if (isExpired) { showToast("Wallet has expired. Cannot activate."); return false; }
@@ -2592,7 +2595,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
           <button onClick={() => setShowAddOrder(false)} aria-label="Close menu"
             style={{ padding: "8px 12px", borderRadius: 10, background: "#FF5733", border: "2px solid #000", color: "#fff", fontSize: 12, fontWeight: 900, cursor: "pointer", letterSpacing: 0.5, flexShrink: 0 }}>× CLOSE</button>
         </div>
-      {nyeLive(liveCategories) ? <NyePicker bar add={item=>setCart(prev=>{
+      {nyeLive(liveCategories) ? <NyePicker categories={liveCategories} bar add={item=>setCart(prev=>{
         const key='nye:'+item.n,old=prev[key];
         return {...prev,[key]:old?{...old,qty:old.qty+1}:{...item,cat:item.cat||'',menuId:key,t:item.t||'drink',isVeg:item.v}};
       })}/> : <>
@@ -5413,7 +5416,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
       const ncPrintFloor: TabletFloor = normalizeBarPrintFloor(getTabletFloor());
       const docItems: BillDueItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t,...(it.nyeFixed?{alc:!!it.alc}:{}) }));
       // 1) KOT — print THIS round's items (kitchen prep ticket, raw prices).
-      const kotItems: HodOrderItem[] = lines.map((it) => ({ n: it.n, p: it.p, qty: it.qty, t: it.t, cat: "" }));
+      const kotItems: HodOrderItem[] = lines.map((it) => ({ ...it,cat: it.cat||"" }));
       printKOT({
         tableId: "NC", floorLabel: kind === "owner" ? "NC · OWNER" : kind === "ladies" ? "NC · LADIES" : `NC · ${role}`,
         customerName: name.trim(),
@@ -5659,7 +5662,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
           <button onClick={() => setShowPicker(false)} aria-label="Close menu"
             style={{ padding: "8px 12px", borderRadius: 10, background: "transparent", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, cursor: "pointer", letterSpacing: 0.5, flexShrink: 0 }}>× DONE</button>
         </div>
-      {nyeLive(liveCategories) ? <NyePicker bar add={item=>bumpLine({...item,t:item.t||"drink"},1)}/> : <>
+      {nyeLive(liveCategories) ? <NyePicker categories={liveCategories} bar add={item=>bumpLine({...item,t:item.t||"drink"},1)}/> : <>
         <div style={{ padding: "10px 16px 0", background: "#fff", flexShrink: 0 }}>
           <input value={pickSearch} onChange={(e) => {
               const v = e.target.value; setPickSearch(v);

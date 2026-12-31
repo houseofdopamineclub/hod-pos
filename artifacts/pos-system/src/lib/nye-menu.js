@@ -149,15 +149,15 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
     const groups=bottles?[
       ['Bottle',1,bottles.split('|')],['Mixers',2,['Coke','Sprite','Soda'],true]
     ]:[['Cocktails',3,['Long Island Iced Tea','Bullfrog','Long Boot Iced Tea','Cosmopolitan']],['Mocktails',2,['Fruit Punch','Blue Lagoon','HOD Special']]];
-    groups.push(['Starters',2,starters]);
-    rows.push({n:name,base:name,source:name,tab:5,cat:'Signature Combo',t:'drink',alc:true,p,groups,extra:bottles?'3 water bottles + ice':''});
+
+    rows.push({n:name,base:name,source:name,tab:5,cat:'Signature Combo',t:'drink',alc:true,p,groups,included:starters,extra:bottles?'3 water bottles + ice':''});
   }
   combo(12500,'Teacher’s Highland Cream|Black & White|100 Pipers|Smirnoff Red');
   combo(24000,'Jack Daniel’s|Jack Daniel’s Honey|U’Luvka Vodka|Jura|Glenlivet 12 YO|Glenfiddich 12 YO');
   combo(17000,'Camino Gold|Camino Silver|Baileys Irish Cream|Bombay Sapphire|Stoli The Vodka');
   combo(6000);
   const norm=s=>String(s||'').normalize('NFD').toLowerCase().replace(/[^a-z0-9]/g,'');
-  function hydrate(raw,blocked){
+  function hydrate(raw,blocked,edits={}){
     const lookup=new Map();
     for(const it of raw){const key=norm(it.n);if(!lookup.has(key)) lookup.set(key,[]);lookup.get(key).push(it)}
     // Only the published cigarette lines inherit normal prices. Never trust a submitted price.
@@ -173,14 +173,28 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
       const names=[...new Set([r.n,r.source,r.base])];
       const candidates=names.flatMap(n=>lookup.get(norm(n))||[]);
       const photo=candidates.concat(lookup.get(norm(photos[r.base]))||[]).find(i=>i.imageUrl&&/^https:\/\//.test(i.imageUrl));
-      const out=names.some(blocked)||candidates.some(i=>blocked(i.n))||[...new Set(names.map(norm))].some(k=>lookup.has(k)&&lookup.get(k).every(i=>i.oos||i.available===false||i.active===false));
-      return {...r,out,imageUrl:photo?.imageUrl,imageFit:photo?.imageFit};
+      // A retired FRENCH FRIES SALTED duplicate is not the published Salted French Fries SKU.
+      const stockRows=r.n==='French Fries – Salted'&&lookup.has(norm(r.source))?lookup.get(norm(r.source)):candidates;
+      const out=names.some(blocked)||stockRows.some(i=>blocked(i.n))||[...new Set(stockRows.map(i=>norm(i.n)))].some(k=>lookup.get(k).every(i=>i.oos||i.available===false||i.active===false));
+      const edit=edits?.[r.n]||{};
+      const p=Number.isInteger(edit.price)&&edit.price>0&&edit.price<=999999?edit.price:r.p;
+      // The original title is the persistent key, not the current displayed price.
+      const n=r.groups&&p!==r.p?'Signature Combo ₹'+p.toLocaleString('en-IN')+' (#'+(rows.filter(x=>x.groups).indexOf(r)+1)+')':r.n;
+      const cat=(r.cat==='Veg Appetizer'||r.cat==='Non-Veg Appetizer')&&typeof edit.veg==='boolean'?(edit.veg?'Veg Appetizer':'Non-Veg Appetizer'):r.cat;
+      return {...r,cat,key:r.n,basePrice:r.p,n,p,manualOut:edit.out===true,inheritedOut:out,out:out||edit.out===true,
+        ...(r.t==='food'&&typeof edit.veg==='boolean'?{v:edit.veg}:{}),
+        ...(r.t==='food'&&['kitchen','rt_kitchen'].includes(edit.kitchen)?{nyeKitchen:edit.kitchen}:{}),
+        imageUrl:photo?.imageUrl,imageFit:photo?.imageFit};
     });
     for(const r of result.filter(i=>i.groups)){
-      if(r.extra&&result.some(i=>i.n==='Water Bottle'&&i.out))r.out=true;
+      const required=starters.map(n=>result.find(i=>i.n===(n==='French Fries'?'French Fries – Salted':n)));
+      r.unavailable=starters.filter((n,j)=>!required[j]||required[j].out||blocked(n));
+      if(r.extra&&result.some(i=>i.n==='Water Bottle'&&i.out))r.unavailable.push('Water Bottle');
+      if(r.unavailable.length)r.out=true;
+      r.nyePrep=starters.map((n,i)=>({n,v:required[i].v,...(required[i].nyeKitchen?{nyeKitchen:required[i].nyeKitchen}:{})}));
       r.groups=r.groups.map(([label,count,options,repeat])=>{
         const available=options.filter(n=>!blocked(n)&&!result.some(i=>i.out && (i.n===n || i.n===n+' (Bottle)' || i.n===n+' (500 ml)')) && (n!=='French Fries'||result.some(i=>i.n.startsWith('French Fries')&&!i.out)));
-        if(available.length<(repeat?1:count))r.out=true;
+        if(available.length<(repeat?1:count)){r.out=true;r.unavailable.push(label)}
         return [label,count,available,repeat];
       });
     }
@@ -195,6 +209,7 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
       if(!Array.isArray(picks)||picks.length!==count||(!repeat&&new Set(picks).size!==count)||picks.some(n=>!options.includes(n)))return null;
       parts.push(label+': '+picks.join(' + '));
     }
+    parts.push('Starters: '+starters.join(' + '));
     return row.n+' / '+parts.join(' / ')+(row.extra?' / '+row.extra:'');
   }
   function resolve(menu,n){
@@ -202,12 +217,27 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
     const [title,...parts]=n.split(' / ');
     const row=menu.find(i=>i.n===title&&!i.out);if(!row)return null;
     if(row.groups){
-      const picks=parts.slice(0,3).map(p=>p.slice(p.indexOf(': ')+2).split(' + '));
+      const picks=parts.slice(0,row.groups.length).map(p=>p.slice(p.indexOf(': ')+2).split(' + '));
       if(configure(row,picks)!==n)return null;
     }else if(n!==title)return null;
-    return {n,p:row.p,cat:row.cat,t:row.t,alc:row.alc,...(row.v===undefined?{}:{v:row.v})};
+    const prep=row.groups?(row.nyePrep||starters.map(n=>({n,v:n==='French Fries'||n==='Mushroom Pepper Dry'}))):null;
+    return {n,p:row.p,cat:row.cat,t:row.t,alc:row.alc,...(row.nyeKitchen?{nyeKitchen:row.nyeKitchen}:{}),...(prep?{nyePrep:prep}:{}),...(row.v===undefined?{}:{v:row.v})};
   }
-  return {id,labels,rows,hydrate,configure,resolve};
+  // Never change the billed item. Expand only for KOT, reprint and void notices.
+  // Historical rounds carry two choices; use the actual recorded portion list.
+  function prepLines(items){
+    return items.flatMap(it=>{
+      if(!it.n.startsWith('Signature Combo ₹')||!it.n.includes(' / Starters: '))return [it];
+      const names=it.n.split(' / Starters: ')[1].split(' / ')[0].split(' + ');
+      if(![2,4].includes(names.length)||new Set(names).size!==names.length||names.some(n=>!starters.includes(n)))return [it];
+      return [it,...names.map(n=>{
+        const detail=it.nyePrep?.find(p=>p.n===n);
+        return {n,p:0,qty:it.qty,t:'food',alc:false,cat:'Included starter',v:detail?.v??(n==='French Fries'||n==='Mushroom Pepper Dry'),
+          ...(detail?.nyeKitchen?{nyeKitchen:detail.nyeKitchen}:{}),note:'Included · '+it.n.split(' / ')[0]};
+      })];
+    });
+  }
+  return {id,labels,rows,hydrate,configure,resolve,prepLines};
 }
 
 export function chooseNyeCombo(menu,row,add){
@@ -259,6 +289,7 @@ export function chooseNyeCombo(menu,row,add){
     if(repeat)el(section,'small','Tap twice for two of the same mixer.');
     updates.push(()=>{const left=count-picks[i].length;status.textContent=left?`Choose ${left}${picks[i].length?' more':''}`:`✓ ${count} selected`;buttons.forEach(fn=>fn())});
   });
+  el(dialog,'p','All 4 starters included: '+row.included.join(' · '));
   if(row.extra)el(dialog,'p','Includes '+row.extra);
   const footer=el(dialog,'footer');el(footer,'button','Cancel').onclick=()=>dialog.close();
   const submit=el(footer,'button');

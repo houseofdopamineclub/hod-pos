@@ -47,7 +47,7 @@ export default function MenuCRM() {
   useEffect(() => {
     const unsub = subscribeToMenuCategories((cats) => {
       const special=cats.find(c=>c.id===nye.id);
-      setCategories([{id:nye.id,name:'NYE Special Menu',items:[],discountPercent:0,isLive:!!special?.isLive},...cats.filter(c=>c.id!==nye.id)]);
+      setCategories([{id:nye.id,name:'NYE Special Menu',items:[],discountPercent:0,isLive:!!special?.isLive,nyeItems:special?.nyeItems},...cats.filter(c=>c.id!==nye.id)]);
       setLoading(false);
     });
     return unsub;
@@ -308,9 +308,9 @@ export default function MenuCRM() {
                   }}>🗑️</button>
                 </div>}
               </div>
-              {cat.id===nye.id&&<details style={{marginTop:12}}><summary style={{cursor:'pointer',fontWeight:800}}>Review menu &amp; photos</summary>
-                <p>While live, only these six tabs appear. Cigarettes use the published Smoke prices. Other live categories resume when switched off. No peak hike or automatic item discounts.</p>
-                <NyePicker/></details>}
+              {cat.id===nye.id&&<details style={{marginTop:12}}><summary style={{cursor:'pointer',fontWeight:800}}>Edit prices, stock, veg &amp; kitchen</summary>
+                <p>While live, only these six tabs appear. Prices and stock changes here apply only to NYE. General stock blocks still apply. All four starters are included per combo. Other live categories resume when switched off. No peak hike or automatic item discounts.</p>
+                <NyePicker categories={[cat]} authorize={requireManagerPin}/></details>}
               {cat.items && cat.items.length > 0 && (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
                   {cat.items.slice(0, 8).map((it) => (

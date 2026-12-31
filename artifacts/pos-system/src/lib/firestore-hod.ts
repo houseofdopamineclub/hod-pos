@@ -182,6 +182,8 @@ export interface HodCover {
 
 export interface HodOrderItem {
   nyeFixed?:boolean;
+  nyeKitchen?:import('./nye-menu.js').NyeKitchen;
+  nyePrep?:import('./nye-menu.js').NyePrep[];
   n: string;
   p: number;
   qty: number;
@@ -772,6 +774,8 @@ export function deriveItemDestination(it: HodOrderItem & { dest?: string }, tabl
   // 🆕 2026-07-02 — rooftop-kitchen items (pizza/continental, tagged in
   // Boss → Menu) route to the ROOFTOP kitchen printer; everything else food
   // → main kitchen, exactly as before.
+  if (it.t === "food" && (it.nyeKitchen==='kitchen'||it.nyeKitchen==='rt_kitchen'))return it.nyeKitchen;
+  if(it.t==='food'&&it.cat==='Included starter'&&it.n==='French Fries'&&it.note?.includes('Signature Combo'))return isRtKitchenItem('Salted French Fries')?'rt_kitchen':'kitchen';
   if (it.t === "food") return isRtKitchenItem(it.n) ? "rt_kitchen" : "kitchen";
   return drinkDestinationForFloor(tabletFloor, isRtBarItem(it.n));
 }
@@ -7993,11 +7997,7 @@ export async function logBarSession(staffName: string): Promise<void> {
  *  See replit.md → "🖨 KOT PRINTING ARCHITECTURE" for the full design. */
 // Only preparation tickets get included starter lines. Never append them to the charged round or bill.
 export function comboPrepLines(items:HodOrderItem[]):HodOrderItem[]{
-  return items.flatMap(it=>{
-    if(!it.n.startsWith('Signature Combo ₹')||!specialMenu.resolve(specialMenu.rows,it.n))return [it];
-    const starters=it.n.split(' / Starters: ')[1]!.split(' / ')[0]!.split(' + ');
-    return [it,...starters.map(n=>({n,p:0,qty:it.qty,t:'food' as const,alc:false,cat:'Included starter',v:n==='French Fries'||n==='Mushroom Pepper Dry',note:'Included · '+it.n.split(' / ')[0]}))];
-  });
+  return specialMenu.prepLines(items);
 }
 export async function printKOT(data: {
   tableId: string; floorLabel?: string; customerName?: string; staff: string;
@@ -8955,7 +8955,18 @@ export interface MenuCategoryItem {
   alc?: boolean;
 }
 
+export async function saveNyeItem(key:string, edit:import('./nye-menu.js').NyeEdit, revision:number){
+  const target=doc(db,MENU_CATEGORIES_COL,specialMenu.id);
+  await runTransaction(db,async tx=>{
+    const snap=await tx.get(target), old=snap.data()?.nyeItems||{};
+    if((old[key]?.revision||0)!==revision)throw Error('Another manager changed this item. Cancel and reopen it.');
+    const next={...old,[key]:{...edit,revision:revision+1}};
+    if(snap.exists())tx.update(target,{nyeItems:next,updatedAt:serverTimestamp()});
+    else tx.set(target,{name:'NYE Special Menu',nyeItems:next,discountPercent:0,items:[],isLive:false,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+  });
+}
 export interface MenuCategory {
+  nyeItems?:import('./nye-menu.js').NyeEdits;
   id: string;
   name: string;
   discountPercent: number;
