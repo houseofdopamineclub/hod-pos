@@ -23,6 +23,7 @@ export function useNyeBarControls(
   authorize: ((reason: string) => Promise<boolean>) | undefined,
   edits: NyeEdits | undefined,
   rt: (name: string) => boolean,
+  combos: boolean,
 ) {
   const [selected, setSelected] = useState<Map<string, number> | null>(null);
   const [busy, setBusy] = useState(false),
@@ -39,7 +40,7 @@ export function useNyeBarControls(
     setSelected(next);
     setMessage("");
   }
-  async function save(bar: Route, key?: string) {
+  async function save(bar: Route, key?: string, combo = combos) {
     if (!authorize || locked.current) return;
     const keys = key
       ? new Map([[key, edits?.[key]?.revision ?? 0]])
@@ -50,20 +51,20 @@ export function useNyeBarControls(
         ? "RT BAR"
         : bar === "ff_bar"
           ? "FF BAR"
-          : "Follow general menu";
+          : combo ? "Table floor" : "Follow general menu";
     locked.current = true;
     setBusy(true);
     setMessage("");
     try {
       if (
         !(await authorize(
-          `NYE rooftop tables only: ${key || `${keys.size} drinks`} → ${label}`,
+          `NYE rooftop tables only: ${key || `${keys.size} ${combo ? 'combos' : 'drinks'}`} → ${label}`,
         ))
       )
         return;
       await saveNyeBarRoutes(keys, bar);
       setSelected(null);
-      setMessage(`${key || `${keys.size} drinks`} · ${label} saved`);
+      setMessage(`${key || `${keys.size} ${combo ? 'combos' : 'drinks'}`} · ${label} saved`);
     } catch (e) {
       setMessage(
         e instanceof Error ? e.message : "Not saved. Please try again.",
@@ -101,7 +102,7 @@ export function useNyeBarControls(
             disabled={disabled}
             onClick={() => save(null)}
           >
-            Follow general menu
+            {combos ? "Use table floor" : "Follow general menu"}
           </button>
           <button type="button" style={style} disabled={busy} onClick={reset}>
             Cancel
@@ -117,17 +118,17 @@ export function useNyeBarControls(
             setMessage("");
           }}
         >
-          ☑ SELECT DRINKS → RT BAR
+          ☑ SELECT {combos ? "COMBOS" : "DRINKS"} → RT BAR
         </button>
       )}
-      <small>Rooftop tables only · Excludes Signature Combos</small>
+      <small>Rooftop tables only · {combos ? "Default: RT BAR" : "Standalone drinks"}</small>
     </div>
   );
   function effective(r: NyeRow) {
-    return r.nyeBar ? r.nyeBar === "rt_bar" : rt(r.n);
+    return r.nyeBar ? r.nyeBar === "rt_bar" : !!r.groups || rt(r.n);
   }
   function control(r: NyeRow) {
-    if (!authorize || ![1, 3].includes(r.tab)) return null;
+    if (!authorize || ![1, 3, 5].includes(r.tab)) return null;
     const active = effective(r),
       key = r.key!;
     return selected ? (
@@ -146,7 +147,7 @@ export function useNyeBarControls(
           disabled={busy}
           aria-label={`${r.n}: ${active ? "RT BAR" : "FF BAR"}`}
           style={{ ...style, background: active ? "#B5E5FB" : "white" }}
-          onClick={() => save(active ? "ff_bar" : "rt_bar", key)}
+          onClick={() => save(active ? "ff_bar" : "rt_bar", key, !!r.groups)}
         >
           {active ? "🍸 RT BAR" : "🍸 FF BAR"}
         </button>
@@ -155,9 +156,9 @@ export function useNyeBarControls(
             type="button"
             disabled={busy}
             style={{ ...style, fontSize: 11 }}
-            onClick={() => save(null, key)}
+            onClick={() => save(null, key, !!r.groups)}
           >
-            Follow general menu
+            {r.groups ? "Use table floor" : "Follow general menu"}
           </button>
         )}
       </div>

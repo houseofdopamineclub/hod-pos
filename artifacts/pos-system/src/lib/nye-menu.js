@@ -184,7 +184,7 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
       const cat=(r.cat==='Veg Appetizer'||r.cat==='Non-Veg Appetizer')&&typeof edit.veg==='boolean'?(edit.veg?'Veg Appetizer':'Non-Veg Appetizer'):r.cat;
       return {...r,cat,key:r.n,basePrice:r.p,n,p,manualOut:edit.out===true,manualAvailable:edit.available===true,inheritedOut:out,
         out:edit.out===true||(edit.available!==true&&out),
-        ...([1,3].includes(r.tab)&&['rt_bar','ff_bar'].includes(edit.bar)?{nyeBar:edit.bar}:{}),
+        ...([1,3,5].includes(r.tab)&&['rt_bar','ff_bar'].includes(edit.bar)?{nyeBar:edit.bar}:{}),
         ...(r.t==='food'&&typeof edit.veg==='boolean'?{v:edit.veg}:{}),
         ...(r.t==='food'&&['kitchen','rt_kitchen'].includes(edit.kitchen)?{nyeKitchen:edit.kitchen}:{}),
         imageUrl:photo?.imageUrl,imageFit:photo?.imageFit};
@@ -227,7 +227,7 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
       if(configure(row,picks)!==n)return null;
     }else if(n!==title)return null;
     const prep=row.groups?(row.nyePrep||starters.map(n=>({n,v:n==='French Fries'||n==='Mushroom Pepper Dry'}))):null;
-    return {n,p:row.p,cat:row.cat,t:row.t,alc:row.alc,...(row.nyeKitchen?{nyeKitchen:row.nyeKitchen}:{}),...(prep?{nyePrep:prep,nyeBar:"floor"}:row.nyeBar?{nyeBar:row.nyeBar}:{}),...(row.v===undefined?{}:{v:row.v})};
+    return {n,p:row.p,cat:row.cat,t:row.t,alc:row.alc,...(row.nyeKitchen?{nyeKitchen:row.nyeKitchen}:{}),...(prep?{nyePrep:prep,nyeBar:row.nyeBar||"floor"}:row.nyeBar?{nyeBar:row.nyeBar}:{}),...(row.v===undefined?{}:{v:row.v})};
   }
   // Never change the billed item. Expand only for KOT, reprint and void notices.
   // Historical rounds carry two choices; use the actual recorded portion list.

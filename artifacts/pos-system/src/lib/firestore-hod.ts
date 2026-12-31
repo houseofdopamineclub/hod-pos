@@ -7178,6 +7178,12 @@ export async function addRoundToTable(
       t: it.t || "drink",
       alc: it.alc === false ? false : (it.t === "food" ? false : true),
       ...(typeof it.v === "boolean" ? { v: it.v } : {}),
+      // Keep the order-time routing snapshot, not arbitrary client destination fields.
+      ...(it.nyeFixed ? { nyeFixed: true } : {}),
+      ...(it.nyeBar ? { nyeBar: it.nyeBar } : {}),
+      ...(it.nyePrep ? { nyePrep: it.nyePrep } : {}),
+      ...(it.nyeKitchen ? { nyeKitchen: it.nyeKitchen } : {}),
+      ...(it.nyeRouteSource ? { nyeRouteSource: it.nyeRouteSource } : {}),
       // 🆕 2026-07-02 — PER-ITEM note survives normalisation (blank = stripped).
       ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}),
     }));
@@ -7205,6 +7211,8 @@ export async function addRoundToTable(
       for (const ni of normItems) {
         const matchIdx = merged.findIndex((mi) =>
           mi.n === ni.n && Number(mi.p) === Number(ni.p) && (mi.v ?? null) === (ni.v ?? null)
+          && mi.nyeBar === ni.nyeBar && mi.nyeKitchen === ni.nyeKitchen
+          && mi.nyeRouteSource === ni.nyeRouteSource && JSON.stringify(mi.nyePrep) === JSON.stringify(ni.nyePrep)
           && ((mi.note || "") === ((ni as { note?: string }).note || ""))
         );
         if (matchIdx >= 0) merged[matchIdx] = { ...merged[matchIdx], qty: Number(merged[matchIdx].qty || 0) + Number(ni.qty || 0) };
@@ -7999,6 +8007,13 @@ export async function logBarSession(staffName: string): Promise<void> {
  *  whose `dest` matches its config, and prints to its local Ethernet printer.
  *  See replit.md → "🖨 KOT PRINTING ARCHITECTURE" for the full design. */
 // Only preparation tickets get included starter lines. Never append them to the charged round or bill.
+export function kotDestinationLabels(items: HodOrderItem[], floor: TabletFloor) {
+  const labels: Record<string,string> = {gf_bar:"GF BAR",ff_bar:"FF BAR",rt_bar:"RT BAR",kitchen:"2F KITCHEN",rt_kitchen:"RT KITCHEN"};
+  return Array.from(new Set(kotPreparation(items, floor).map(it => {
+    const station = deriveItemDestination(it, floor);
+    return labels[station] || station;
+  })));
+}
 export function comboPrepLines(items:HodOrderItem[]):HodOrderItem[]{
   return specialMenu.prepLines(items);
 }
@@ -8972,7 +8987,7 @@ export async function saveNyeBarRoutes(selection: Map<string, number>, bar: "rt_
     if (!snap.exists()) throw Error('NYE menu missing. Reopen Menu CRM.');
     const next: import('./nye-menu.js').NyeEdits = {...snap.data().nyeItems};
     for (const [key, revision] of selection) {
-      if (!specialMenu.rows.some(r=>r.n===key && (r.tab===1 || r.tab===3))) throw Error('Only NYE drinks can be routed here.');
+      if (!specialMenu.rows.some(r=>r.n===key && (r.tab===1 || r.tab===3 || r.tab===5))) throw Error('Only NYE drinks and combos can be routed here.');
       if ((next[key]?.revision ?? 0) !== revision) throw Error(`${key} changed. Cancel and select again.`);
       const edit = {...next[key], revision:revision+1};
       if (bar) edit.bar = bar; else delete edit.bar;

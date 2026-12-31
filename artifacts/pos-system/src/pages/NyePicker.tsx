@@ -46,7 +46,7 @@ export function NyePicker({
     edits,
   );
   const barMenu = nyeBarMenu(nye.rows, published, isRtBarItem);
-  const routes = useNyeBarControls(authorize, edits, barMenu.rt);
+  const routes = useNyeBarControls(authorize, edits, barMenu.rt, tab === 5);
   const fries = rows.find((r) => r.key === "French Fries – Salted");
   function kitchenLabel(r: NyeRow) {
     const route = routeNyeLine(r, rows, published);
@@ -162,7 +162,7 @@ export function NyePicker({
           </button>
         ))}
       </div>
-      {(tab === 1 || tab === 3) && routes.toolbar}
+      {(tab === 1 || tab === 3 || tab === 5) && routes.toolbar}
       {authorize && (routes.message || routes.busy) && (
         <b role="status" style={{ fontSize: 13, paddingBottom: 6 }}>
           {routes.busy ? "Checking…" : routes.message}
@@ -260,7 +260,7 @@ export function NyePicker({
                   ))}
                 {!add && r.groups && (
                   <small style={{ display: "block", color: "#43328c" }}>
-                    One bar ticket · Same floor as the table
+                    One bar ticket · Rooftop tables: {routes.effective(r) ? "RT BAR" : "FF BAR"} · {r.nyeBar ? "NYE override" : "Table floor default"}
                     {r.extra ? " · " + r.extra : ""}
                   </small>
                 )}
@@ -298,6 +298,7 @@ export function NyePicker({
                               color: "black",
                             }}
                             onClick={() => {
+                              routes.reset();
                               setTab(0);
                               search("French Fries – Salted");
                               list.current?.scrollTo(0, 0);

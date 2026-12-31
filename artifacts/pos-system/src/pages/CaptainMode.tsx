@@ -16,7 +16,7 @@ import {
   markTablePaid, releaseTable, setReservationAggregator, updateRoundItems,
   setSettleRequest, clearSettleRequest,
   recordBillPrint, runBillBookkeepingBg,
-  printKOT, printBill, AGGREGATOR_OPTIONS, getAggregatorDiscount,
+  kotDestinationLabels, printKOT, printBill, AGGREGATOR_OPTIONS, getAggregatorDiscount,
   createWalkInTable, addRoundToTable, reassignTable, createProxyTable,
   recordKotVoid, recordWalkInDiscountOverride, getTabletFloor, setTabletFloor, printKOTVoid, allocateInvoiceNumber, allocateNcInvoiceNumber,
   voidBill, printBillVoid, assertCaptainCanVoid, recordCaptainVoidUsage,
@@ -1060,7 +1060,7 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
           addedQty = added.reduce((s, a) => s + (a.qty || 0), 0);
           printKOT({
             tableId, floorLabel, customerName, staff: captainName,
-            roundNum: round.roundNum, items: added,
+            roundNum: round.roundNum, items: added, tabletFloor: tableFloorForId(tableId),
             roundTotal: computeHodBreakdown(added).grandTotal,
             bookingRef, reservationId: docId, roundNote,
             kdsNonce: `add${Date.now()}`,
@@ -5361,15 +5361,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     const floorName = tableFloor === "ground" ? "GROUND FLOOR"
       : tableFloor === "rooftop" ? "ROOFTOP"
       : "FIRST FLOOR";
-    const hasFood = (round.items || []).some((it) => it.t === "food");
-    const hasDrink = (round.items || []).some((it) => it.t !== "food");
-    // Rooftop has no bar → drinks made at FF bar (runners carry up)
-    const barLabel = tableFloor === "ground" ? "GF BAR"
-      : tableFloor === "rooftop" ? "FF BAR (no bar at RT)"
-      : "FF BAR";
-    const dests: string[] = [];
-    if (hasFood) dests.push("2F KITCHEN");
-    if (hasDrink) dests.push(barLabel);
+    const dests = kotDestinationLabels(round.items || [], tableFloor);
     // 🔴 2026-07-17 (owner: DOUBLE-KOT fix) — the status flip used to be fully
     // fire-and-forget with NO idempotency: two tablets both seeing the round
     // un-sent both printed a chit (Jul-16 FD2 round 7, two captains, 1 min
@@ -5440,7 +5432,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     // rounds are already in the live `r.tabRounds` prop, so no read-back is needed;
     // both writes are display/print only (no money) and queue durably the instant
     // they're called. A genuine async print failure pops a per-round notice.
-    let anyFood = false, anyDrink = false;
+    const sentItems: HodOrderItem[] = [];
     let sentCount = 0;
     let skippedCount = 0; let skippedBy = "";
     // 🔴 2026-07-17 (owner: DOUBLE-KOT fix) — SEND ALL used to re-flip AND
@@ -5470,8 +5462,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       if (!round) continue;
       if (!g.won) { skippedCount++; skippedBy = g.by || skippedBy; continue; }
       sentCount++;
-      if ((round.items || []).some((it) => it.t === "food")) anyFood = true;
-      if ((round.items || []).some((it) => it.t !== "food")) anyDrink = true;
+      sentItems.push(...(round.items || []));
       const kotP = printKOT({
         tableId: r.tableId, floorLabel: r.floorLabel, customerName: r.customerName,
         customerPhone: (r as any).customerPhone || (r as any).phone,
@@ -5488,13 +5479,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       // 🆕 2026-07-31 — stuck-KOT probe per round (SEND ALL).
       scheduleStuckKotAlert(kotP, round.roundNum, r.tableId, r.customerName);
     }
-    // Rooftop has no bar → drinks made at FF bar (runners carry up)
-    const barLabel = tableFloor === "ground" ? "GF BAR"
-      : tableFloor === "rooftop" ? "FF BAR (no bar at RT)"
-      : "FF BAR";
-    const dests: string[] = [];
-    if (anyFood) dests.push("2F KITCHEN");
-    if (anyDrink) dests.push(barLabel);
+    const dests = kotDestinationLabels(sentItems, tableFloor);
     if (sentCount === 0 && skippedCount > 0) {
       setKotNotice({ kind: "warn", title: "⚠ KOTs ALREADY SENT", lines: [
         `All ${skippedCount} round${skippedCount > 1 ? "s were" : " was"} already sent${skippedBy ? ` (by ${skippedBy})` : ""}.`,
