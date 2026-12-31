@@ -3221,7 +3221,8 @@ export async function markRoundActivated(
    *  (KOT already printed), the txn is a NO-OP and the return says who won —
    *  the caller must NOT print a second chit. Default false so every legacy
    *  caller (undo-served, wallet flows) keeps the old unconditional behavior. */
-  onlyIfPreparing = false
+  onlyIfPreparing = false,
+  expectedDiningRound?: HodTabRound & {roundKey:string}
 ): Promise<{ alreadyActivated: boolean; activatedBy?: string; activatedAt?: string }> {
   // 🔴 2026-07-09 (Khushi — race-condition fix) — was a plain getDoc+updateDoc.
   // Two captains on the same table writing tabRounds concurrently caused last-
@@ -3241,6 +3242,12 @@ export async function markRoundActivated(
     linkedCoverDocId = (data as { linkedCoverDocId?: string }).linkedCoverDocId;
     const rounds: HodTabRound[] = [...(data.tabRounds || [])];
     const cur = rounds[roundIndex];
+    if(expectedDiningRound){
+      if (!cur || (cur as HodTabRound & {roundKey?:string}).roundKey!==expectedDiningRound.roundKey || data.bookingRef!==bookingRef || isTableBillSettled(data)) throw Error('Table or round changed');
+      if(cur.status!=='preparing'){lost={alreadyActivated:true};return;}
+      const lines=(r:HodTabRound)=>JSON.stringify(r.items.map(i=>[i.n,i.p,i.qty,i.t,i.alc,i.cat,i.v,i.note]));
+      if(lines(cur)!==lines(expectedDiningRound)||cur.roundTotal!==expectedDiningRound.roundTotal)throw Error('Items changed before printing');
+    }
     if (onlyIfPreparing && cur && cur.status === "activated") {
       // Another tablet's txn landed first — KOT already printed. Do NOT
       // rewrite (would stomp their activatedBy stamp) and tell the caller.
@@ -7180,6 +7187,7 @@ export async function addRoundToTable(
     // missing-from-billing when the other round is eventually edited/voided.
     const lastIdx = rounds.length - 1;
     const canMerge = lastIdx >= 0
+      && !(rounds[lastIdx] as HodTabRound & {roundKey?:string}).roundKey?.startsWith('dine_')
       && rounds[lastIdx].status === "preparing"
       && (rounds[lastIdx].placedBy || "") === staffName;
     if (canMerge) {
@@ -9987,6 +9995,7 @@ export async function updateKDSTableForReassign(input: {
 export const TABLE_CALL_REQUESTS_COL = "tableCallRequests";
 
 export interface HodTableCallRequest {
+  dining?: boolean;
   id: string;
   tableId: string;                    // "FD5", "C2", "TVIP3"
   type: "call_waiter" | "place_order";

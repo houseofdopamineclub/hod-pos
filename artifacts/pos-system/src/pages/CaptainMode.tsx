@@ -1,3 +1,4 @@
+import {DiningVisits,DiningRequest,alertName} from "./DiningRequests";
 import {NyePicker,nyeLive,validNyeDraft} from "./NyePicker";
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactElement, type CSSProperties } from "react";
 import { Link, useLocation } from "wouter";
@@ -8764,6 +8765,10 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
         try { playAlert(true); } catch {}
         const f = fresh[0];
         const label = f.type === "place_order" ? `📋 NEW ORDER · ${f.tableId}` : `🛎 CALL WAITER · ${f.tableId}`;
+        if(f.dining && f.id.startsWith('dine_')){
+          const current = `${label} · ${f.customerName}`;
+          void alertName(f.id).then(name=>setAlertBadge(prev=>prev?.text===current?{...prev,text:`${label} · ${name}`}:prev)).catch(()=>{});
+        }
         setAlertBadge({ text: `${label} · ${f.customerName || "Guest"}`, color: "#fff", bg: "#FF5733" });
         setTimeout(() => setAlertBadge({ text: "● LIVE", color: "#000", bg: "#FBF3D6" }), 8000);
       }
@@ -9213,11 +9218,13 @@ function CaptainDashboard({ captainName }: { captainName: string }) {
               }}>✕ CLOSE</button>
             </div>
             <div style={{ padding: 12, display: "flex", flexDirection: "column", gap: 10, maxHeight: "78vh", overflowY: "auto" }}>
+              <DiningVisits/>
               {tableCallRequests.length === 0 ? (
                 <div style={{ padding: "40px 16px", textAlign: "center", color: "#6B6B6B", fontSize: 13, fontWeight: 700 }}>
                   No pending table-QR requests right now.
                 </div>
               ) : tableCallRequests.map((r) => {
+                if(r.dining===true&&r.id.startsWith("dine_"))return <DiningRequest key={r.id} row={r} today={date===getOperationalNightStr()} watch={scheduleStuckKotAlert}/>;
                 const mins = Math.max(0, Math.floor((Date.now() - new Date(r.createdAt).getTime()) / 60000));
                 const isOrder = r.type === "place_order";
                 const itemSummary = (r.items || []).map((i) => `${i.name}×${i.qty}`).join(" · ");
