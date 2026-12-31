@@ -1,3 +1,4 @@
+import { isConti, routeNyeLine } from "@/lib/nye-routing.js";
 import { NyeItemEditor } from "./NyeItemEditor";
 import { useEffect, useRef, useState } from "react";
 import { createNyeMenu, chooseNyeCombo, type NyeRow } from "@/lib/nye-menu.js";
@@ -5,6 +6,7 @@ import {
   subscribeToMenuOverrides,
   menuOverrideKey,
   publishedMenuLines,
+  isRtKitchenItem,
 } from "@/lib/firestore";
 import { useEffectiveMenu } from "@/lib/use-effective-menu";
 import { type HodOrderItem, type MenuCategory } from "@/lib/firestore-hod";
@@ -34,12 +36,30 @@ export function NyePicker({
   useEffect(() => subscribeToMenuOverrides(setStock), []);
   useEffect(() => () => dialog.current?.close(), []);
   const edits = categories.find((c) => c.id === nye.id)?.nyeItems;
+  const published = publishedMenuLines();
   const rows = nye.hydrate(
-    publishedMenuLines(),
+    published,
     (n) => !!stock[menuOverrideKey(n)]?.outOfStock,
     edits,
   );
   const fries = rows.find((r) => r.key === "French Fries – Salted");
+  function kitchenLabel(r: NyeRow) {
+    const route = routeNyeLine(r, rows, published);
+    if (isConti(r.n)) return "Rooftop Kitchen · Conti";
+    if (route.nyeKitchen)
+      return route.nyeKitchen === "rt_kitchen"
+        ? "Rooftop Kitchen"
+        : "Main Kitchen";
+    const name = route.nyeRouteSource || r.n;
+    const matched = published.some(
+      (i) =>
+        i.menuTab === "food" && menuOverrideKey(i.n) === menuOverrideKey(name),
+    );
+    return (
+      (isRtKitchenItem(name) ? "Rooftop Kitchen" : "Main Kitchen") +
+      (matched ? " · General menu" : " · No general match")
+    );
+  }
   const shown = rows.filter(
     (r) =>
       (!add || !r.out || !!r.groups) &&
@@ -52,7 +72,7 @@ export function NyePicker({
   function pick(row: NyeRow) {
     if (!add || row.out) return;
     const send = (n: string) => {
-      const item = nye.resolve(rows, n);
+      const item = routeNyeLine(nye.resolve(rows, n), rows, published);
       if (item) add({ ...item, qty: 1, nyeFixed: true });
     };
     if (row.groups) dialog.current = chooseNyeCombo(nye, row, send);
@@ -182,13 +202,7 @@ export function NyePicker({
                     }}
                   >
                     {r.v ? "● Veg" : "● Non-veg"}
-                    {!add &&
-                      " · " +
-                        (r.nyeKitchen === "rt_kitchen"
-                          ? "Rooftop Kitchen"
-                          : r.nyeKitchen === "kitchen"
-                            ? "Main Kitchen"
-                            : "General routing")}
+                    {!add && " · " + kitchenLabel(r)}
                   </small>
                 )}
                 {r.key === "French Fries – Salted" && !add && (
@@ -215,13 +229,42 @@ export function NyePicker({
                   </small>
                 )}
                 {!!r.unavailable?.length && (
-                  <small style={{ display: "block", color: "#a42a18", marginTop: 4 }}>
-                    Unavailable: {r.unavailable.map(n => n === "French Fries" ? "French Fries – Salted" : n).join(", ")}
+                  <small
+                    style={{ display: "block", color: "#a42a18", marginTop: 4 }}
+                  >
+                    Unavailable:{" "}
+                    {r.unavailable
+                      .map((n) =>
+                        n === "French Fries" ? "French Fries – Salted" : n,
+                      )
+                      .join(", ")}
                     {r.unavailable.includes("French Fries") && (
                       <span style={{ display: "block" }}>
-                        {fries?.inheritedOut && "General menu: check Salted French Fries. "}
-                        {fries?.manualOut && "NYE Food: check French Fries – Salted. "}
-                        {!add && <button type="button" style={{background:"white",border:"2px solid black",borderRadius:6,padding:6,marginTop:5,fontWeight:800,color:"black"}} onClick={() => {setTab(0); search("French Fries – Salted"); list.current?.scrollTo(0,0);}}>View NYE fries</button>}
+                        {fries?.inheritedOut &&
+                          "General menu: check Salted French Fries. "}
+                        {fries?.manualOut &&
+                          "NYE Food: check French Fries – Salted. "}
+                        {!add && (
+                          <button
+                            type="button"
+                            style={{
+                              background: "white",
+                              border: "2px solid black",
+                              borderRadius: 6,
+                              padding: 6,
+                              marginTop: 5,
+                              fontWeight: 800,
+                              color: "black",
+                            }}
+                            onClick={() => {
+                              setTab(0);
+                              search("French Fries – Salted");
+                              list.current?.scrollTo(0, 0);
+                            }}
+                          >
+                            View NYE fries
+                          </button>
+                        )}
                       </span>
                     )}
                   </small>
@@ -231,6 +274,7 @@ export function NyePicker({
               {authorize && (
                 <NyeItemEditor
                   row={r}
+                  conti={r.t === "food" && isConti(r.n)}
                   edit={edits?.[r.key!]}
                   authorize={authorize}
                 />
@@ -268,21 +312,23 @@ export function validNyeDraft(
 ) {
   if (!items.length) return true;
   const active = nyeLive(cats);
+  const published = publishedMenuLines();
   const menu = active
     ? nye.hydrate(
-        publishedMenuLines(),
+        published,
         (n) => !!stock[menuOverrideKey(n)]?.outOfStock,
         cats.find((c) => c.id === nye.id)?.nyeItems,
       )
     : nye.rows;
   const valid = items.every((it) => {
-    const row = nye.resolve(menu, it.n);
+    const row = routeNyeLine(nye.resolve(menu, it.n), menu, published);
     return active
       ? it.nyeFixed === true &&
           !!row &&
           row.p === it.p &&
           row.cat === it.cat &&
           row.v === it.v &&
+          row.nyeRouteSource === it.nyeRouteSource &&
           row.nyeKitchen === it.nyeKitchen &&
           JSON.stringify(row.nyePrep) === JSON.stringify(it.nyePrep)
       : !it.nyeFixed;

@@ -182,6 +182,7 @@ export interface HodCover {
 
 export interface HodOrderItem {
   nyeFixed?:boolean;
+  nyeRouteSource?:string;
   nyeKitchen?:import('./nye-menu.js').NyeKitchen;
   nyePrep?:import('./nye-menu.js').NyePrep[];
   n: string;
@@ -776,7 +777,7 @@ export function deriveItemDestination(it: HodOrderItem & { dest?: string }, tabl
   // → main kitchen, exactly as before.
   if (it.t === "food" && (it.nyeKitchen==='kitchen'||it.nyeKitchen==='rt_kitchen'))return it.nyeKitchen;
   if(it.t==='food'&&it.cat==='Included starter'&&it.n==='French Fries'&&it.note?.includes('Signature Combo'))return isRtKitchenItem('Salted French Fries')?'rt_kitchen':'kitchen';
-  if (it.t === "food") return isRtKitchenItem(it.n) ? "rt_kitchen" : "kitchen";
+  if (it.t === "food") return isRtKitchenItem(it.nyeRouteSource || it.n) ? "rt_kitchen" : "kitchen";
   return drinkDestinationForFloor(tabletFloor, isRtBarItem(it.n));
 }
 
@@ -9732,7 +9733,7 @@ export async function writeKDSItemsFromKOT(input: {
            // food → main/rooftop kitchen; drink → the table-floor's bar,
            // with selected rooftop-table drinks going to rt_bar.
           station: isFood
-            ? (isRtKitchenItem(it.n) ? "rt" : "main")
+            ? (deriveItemDestination(it, input.tabletFloor ?? null) === "rt_kitchen" ? "rt" : "main")
              : drinkDestinationForFloor(input.tabletFloor ?? null, isRtBarItem(it.n)),
           tableLabel: input.tableLabel || input.tableId || "—",
           floorLabel: input.floorLabel || "",

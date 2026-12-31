@@ -13,10 +13,11 @@ const button = {
 } as const;
 type Props = {
   row: NyeRow;
+  conti?: boolean;
   edit?: NyeEdit;
   authorize: (reason: string) => Promise<boolean>;
 };
-export function NyeItemEditor({ row, edit, authorize }: Props) {
+export function NyeItemEditor({ row, edit, authorize, conti }: Props) {
   const [draft, setDraft] = useState<{
     price: string;
     out: boolean;
@@ -168,18 +169,24 @@ export function NyeItemEditor({ row, edit, authorize }: Props) {
                   "#ffac95",
                 )}
               </div>
-              <strong>Kitchen routing</strong>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {option("Follow general menu", !d.kitchen, () =>
-                  setDraft({ ...d, kitchen: "" }),
-                )}
-                {option("Main Kitchen", d.kitchen === "kitchen", () =>
-                  setDraft({ ...d, kitchen: "kitchen" }),
-                )}
-                {option("Rooftop Kitchen", d.kitchen === "rt_kitchen", () =>
-                  setDraft({ ...d, kitchen: "rt_kitchen" }),
-                )}
-              </div>
+              {conti ? (
+                <strong>NYE routing: Rooftop Kitchen · Conti</strong>
+              ) : (
+                <>
+                  <strong>Kitchen routing</strong>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {option("Follow general menu", !d.kitchen, () =>
+                      setDraft({ ...d, kitchen: "" }),
+                    )}
+                    {option("Main Kitchen", d.kitchen === "kitchen", () =>
+                      setDraft({ ...d, kitchen: "kitchen" }),
+                    )}
+                    {option("Rooftop Kitchen", d.kitchen === "rt_kitchen", () =>
+                      setDraft({ ...d, kitchen: "rt_kitchen" }),
+                    )}
+                  </div>
+                </>
+              )}
             </>
           )}
           {row.inheritedOut && (
