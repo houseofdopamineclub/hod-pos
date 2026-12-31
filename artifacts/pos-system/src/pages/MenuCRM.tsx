@@ -291,7 +291,7 @@ export default function MenuCRM() {
                       {cat.name} {cat.isLive && <span style={{ color: TEAL, fontSize: 11, fontWeight: 900 }}>● LIVE</span>}
                     </div>
                     <div style={{ fontSize: 12, color: "#6B6B63", marginTop: 2, fontWeight: 700 }}>
-                      {cat.id===nye.id ? '4 tabs · fixed prices · manual switch only' : `${(cat.items || []).length} items · ${cat.discountPercent || 0}% discount`}
+                      {cat.id===nye.id ? '6 tabs · NYE pricing · manual switch only' : `${(cat.items || []).length} items · ${cat.discountPercent || 0}% discount`}
                     </div>
                   </div>
                 </div>
@@ -309,7 +309,7 @@ export default function MenuCRM() {
                 </div>}
               </div>
               {cat.id===nye.id&&<details style={{marginTop:12}}><summary style={{cursor:'pointer',fontWeight:800}}>Review menu &amp; photos</summary>
-                <p>While live, only these four tabs appear. Other live categories resume when switched off. No peak hike or automatic item discounts.</p>
+                <p>While live, only these six tabs appear. Cigarettes use the published Smoke prices. Other live categories resume when switched off. No peak hike or automatic item discounts.</p>
                 <NyePicker/></details>}
               {cat.items && cat.items.length > 0 && (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>

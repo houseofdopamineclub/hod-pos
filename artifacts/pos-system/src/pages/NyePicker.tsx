@@ -22,7 +22,7 @@ export function NyePicker({add,bar=false}:{add?:(item:HodOrderItem)=>void;bar?:b
   }
   return <div style={{minHeight:190,flex:1,display:'flex',flexDirection:'column',maxHeight:add?'65vh':'55vh',background:'#fff',padding:10,color:'black'}}>
     <input placeholder="Search NYE menu" type="search" value={q} onChange={e=>{search(e.target.value);list.current?.scrollTo(0,0)}} style={{border:'2px solid',borderRadius:8,padding:9,width:'100%',fontSize:16,background:'white',color:'black'}}/>
-    <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:4,margin:'8px 0'}}>{nye.labels.map((label,i)=><button key={label} type="button" aria-pressed={!q&&tab===i} onClick={()=>{setTab(i);search('');list.current?.scrollTo(0,0)}} style={{background:!q&&tab===i?['#ff90e8','#ffd644','#7fe3c0','#c3b0ff'][i]:'white',color:'black',border:'2px solid',borderRadius:7,padding:'8px 1px',fontSize:'clamp(10px,2vw,14px)',fontWeight:900,cursor:'pointer'}}>{label}</button>)}</div>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(3,minmax(0,1fr))',gap:4,margin:'8px 0'}}>{nye.labels.map((label,i)=><button key={label} type="button" aria-pressed={!q&&tab===i} onClick={()=>{setTab(i);search('');list.current?.scrollTo(0,0)}} style={{background:!q&&tab===i?['#ff90e8','#ffd644','#dad5fc','#7fe3c0','#ffb589','#c3b0ff'][i]:'white',color:'black',border:'2px solid',borderRadius:7,padding:'8px 1px',minHeight:40,lineHeight:1.1,fontSize:'clamp(10px,2vw,14px)',fontWeight:900,cursor:'pointer'}}>{label}</button>)}</div>
     <div ref={list} style={{overflowY:'auto',minHeight:0}}>
       {!shown.length&&<p>No matching items available</p>}
       {shown.map((r,i)=><div key={r.n}>

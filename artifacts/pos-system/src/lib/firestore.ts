@@ -554,7 +554,7 @@ let _emUnsubs: Unsubscribe[] | null = null;
 
 // Unfiltered published rows retain stock and photo metadata for fixed event menus.
 export function publishedMenuLines() {
-  return VENUE_MENU_TAB_ORDER.flatMap(id => (_emTabs[id]?.categories || []).flatMap(c => c.items || []));
+  return VENUE_MENU_TAB_ORDER.flatMap(id => (_emTabs[id]?.categories || []).flatMap(c => (c.items || []).map(it=>({...it,menuTab:id,menuSection:c.cat}))));
 }
 function _emRecompute() {
   try {

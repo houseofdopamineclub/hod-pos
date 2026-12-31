@@ -1,7 +1,7 @@
 // One catalogue for the CRM, both order pickers, customer wallet and walletOrder.
 // A section is a display group, not the item's financial classification.
 export function createNyeMenu(){
-  const id='nye-special-2026', labels=['FOOD','DRINK','SIGNATURE PLATTER','SIGNATURE COMBO'];
+  const id='nye-special-2026', labels=['FOOD','DRINKS','SMOKE','NAB','SIGNATURE PLATTER','SIGNATURE COMBO'];
   const rows=[];
   function group(tab,cat,type,lines){
     for(const line of lines.split('\n')){
@@ -86,7 +86,7 @@ Long Boot Iced Tea (500 ml)|1300|Long Boot Iced Tea
 Bullfrog (500 ml)|1300|Bull Frog (Glass)
 Long Island Iced Tea (500 ml)|1300|Long Island Ice Tea (Glass)
 Long Beach Iced Tea (500 ml)|1300|Long Beach Ice Tea (Glass)`);
-  group(1,'Soft Beverages','nab',`Water Bottle|100
+  group(3,'Soft Beverages','nab',`Water Bottle|100
 Fresh Lime Soda|260
 Fresh Lime Water|260
 Red Bull|455
@@ -128,14 +128,14 @@ Beefeater Gin|1180|Beefeater (30ml)|12500`);
 Bacardi Orange|910|Bacardi Orange (30ml)|9500
 Bacardi Lemon|910|Bacardi Lemon (30ml)|9500
 Old Monk Dark|546|Old Monk Dark (30ml)|5500`);
-  group(1,'Mocktails','nab',`Fruit Punch|450
+  group(3,'Mocktails','nab',`Fruit Punch|450
 Blue Lagoon|450
 HOD Special|450`);
   group(1,'Red / White Wine','alc',`Big Banyan Shiraz Red (Glass)|715|Big Banyan Shiraz
 Big Banyan Chardonnay White (Glass)|715|Big Banyan Chardonnay Glass
 Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
   group(1,'Sparkling Wine','alc',`Chandon Brut (Bottle)|8450|Chandon Brut`);
-  group(2,'Signature NYE Selections','food',`Veg Bingo Platter|1950
+  group(4,'Signature NYE Selections','food',`Veg Bingo Platter|1950
 !Tawa Pomfret|910|Tawa Fry Pomfret
 !Smoke & Flame Platter|2999
 !Sizzling Soy & Pepper Mutton|799
@@ -150,7 +150,7 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
       ['Bottle',1,bottles.split('|')],['Mixers',2,['Coke','Sprite','Soda'],true]
     ]:[['Cocktails',3,['Long Island Iced Tea','Bullfrog','Long Boot Iced Tea','Cosmopolitan']],['Mocktails',2,['Fruit Punch','Blue Lagoon','HOD Special']]];
     groups.push(['Starters',2,starters]);
-    rows.push({n:name,base:name,source:name,tab:3,cat:'Signature Combo',t:'drink',alc:true,p,groups,extra:bottles?'3 water bottles + ice':''});
+    rows.push({n:name,base:name,source:name,tab:5,cat:'Signature Combo',t:'drink',alc:true,p,groups,extra:bottles?'3 water bottles + ice':''});
   }
   combo(12500,'Teacher’s Highland Cream|Black & White|100 Pipers|Smirnoff Red');
   combo(24000,'Jack Daniel’s|Jack Daniel’s Honey|U’Luvka Vodka|Jura|Glenlivet 12 YO|Glenfiddich 12 YO');
@@ -160,10 +160,19 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
   function hydrate(raw,blocked){
     const lookup=new Map();
     for(const it of raw){const key=norm(it.n);if(!lookup.has(key)) lookup.set(key,[]);lookup.get(key).push(it)}
-    const result=rows.map(r=>{
+    // Only the published cigarette lines inherit normal prices. Never trust a submitted price.
+    const cigarettes=[];
+    for(const it of raw){
+      if(it.menuTab!=='smoke'||!/^cigarettes?$/i.test((it.menuSection||'').trim())||!it.n?.trim()||!Number.isFinite(it.p)||it.p<=0)continue;
+      if(rows.some(r=>r.n===it.n)||cigarettes.some(r=>r.n===it.n))continue;
+      cigarettes.push({n:it.n,p:it.p,source:it.n,base:it.n,tab:2,cat:'Cigarettes',t:'drink',alc:false});
+    }
+    // Photo-only aliases: never inherit the regular price, size, availability or tax from a photo.
+    const photos={'Patrón':'Patron Silver (30ml)','Beluga Export':'Beluga (30ml)','Breezer':'Breezer Cranberry'};
+    const result=rows.concat(cigarettes).map(r=>{
       const names=[...new Set([r.n,r.source,r.base])];
       const candidates=names.flatMap(n=>lookup.get(norm(n))||[]);
-      const photo=candidates.find(i=>i.imageUrl&&/^https:\/\//.test(i.imageUrl));
+      const photo=candidates.concat(lookup.get(norm(photos[r.base]))||[]).find(i=>i.imageUrl&&/^https:\/\//.test(i.imageUrl));
       const out=names.some(blocked)||candidates.some(i=>blocked(i.n))||[...new Set(names.map(norm))].some(k=>lookup.has(k)&&lookup.get(k).every(i=>i.oos||i.available===false||i.active===false));
       return {...r,out,imageUrl:photo?.imageUrl,imageFit:photo?.imageFit};
     });
@@ -204,31 +213,56 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
 export function chooseNyeCombo(menu,row,add){
   const dialog=document.createElement('dialog');
   dialog.className='nye-options';dialog.setAttribute('aria-label',row.n);
-  dialog.style.cssText='position:fixed;inset:0;margin:auto;max-height:88vh;width:min(92vw,410px);padding:18px;background:#fbf5ea;color:#17121b;border:2px solid;border-radius:16px;box-shadow:5px 5px #17121b;font:600 16px system-ui;overscroll-behavior:contain';
-  const form=document.createElement('form');dialog.appendChild(form);
-  const title=document.createElement('strong');title.textContent=row.n;title.style.fontSize='21px';form.appendChild(title);
-  const inputs=row.groups.map(([label,count,options,repeat])=>{
-    const field=document.createElement('fieldset');field.style.cssText='border:0;padding:0;margin:16px 0 0';
-    const legend=document.createElement('legend');legend.textContent=label+' · choose '+count+(repeat?' bottles':'');field.appendChild(legend);form.appendChild(field);
-    return Array.from({length:count},(_,i)=>{
-      const select=document.createElement('select');select.setAttribute('aria-label',label+' '+(i+1));select.required=true;
-      select.style.cssText='font:500 16px system-ui;width:100%;background:white;color:#17121b;border:2px solid;padding:8px;border-radius:8px;margin:4px 0';
-      select.add(new Option('Select '+(i+1),''));
-      options.forEach(n=>select.add(new Option(n,n)));field.appendChild(select);return select;
-    });
-  });
-  if(row.extra){const p=document.createElement('p');p.textContent='Includes '+row.extra;form.appendChild(p)}
-  const error=document.createElement('p');error.setAttribute('role','alert');error.style.color='#ae2116';form.appendChild(error);
-  for(const text of ['Cancel','Add combo']){
-    const button=document.createElement('button');button.textContent=text;button.type=text==='Cancel'?'button':'submit';
-    button.style.cssText='margin:12px 8px 0 0;padding:11px;border:2px solid;border-radius:8px;color:black;font:700 15px system-ui;background:'+(text==='Cancel'?'white':'#ff90e8');
-    if(button.type==='button')button.onclick=()=>dialog.close();form.appendChild(button);
+  function el(parent,tag,text=''){
+    const node=document.createElement(tag);node.textContent=text;parent.appendChild(node);return node;
   }
-  form.onchange=()=>{error.textContent=''};
-  form.onsubmit=e=>{e.preventDefault();const n=menu.configure(row,inputs.map(group=>group.map(el=>el.value)));
-    if(!n){error.textContent='Choose different starters and different cocktails or mocktails. Only mixers can repeat.';return}
-    dialog.close();add(n);
-  };
-  dialog.onclose=()=>dialog.remove();document.body.appendChild(dialog);dialog.showModal();
-  return dialog;
+  el(dialog,'style',`
+    dialog.nye-options{position:fixed;inset:0;margin:auto;width:min(93vw,460px);max-height:90vh;max-height:90dvh;overflow:auto;overscroll-behavior:contain;background:#fbf5ea;color:#17121b;border:2px solid;border-radius:16px;box-shadow:5px 5px #17121b;padding:0;font:600 15px/1.24 system-ui;text-align:left}
+    .nye-options::backdrop{background:#19142088}
+    .nye-options *{box-sizing:border-box}
+    .nye-options header,.nye-options footer{position:sticky;z-index:1;display:flex;align-items:center;gap:10px;background:#fbf5ea;padding:12px 15px}
+    .nye-options header{top:0;font-size:18px;font-weight:900;border-bottom:2px solid;background:#ffda52;justify-content:space-between}
+    .nye-options footer{bottom:0;border-top:2px solid}
+    .nye-options section{margin:14px 15px 17px}
+    .nye-options h3{margin:0 0 8px;display:flex;justify-content:space-between;align-items:center;font:850 16px system-ui}
+    .nye-options small{font:700 12px system-ui}
+    .nye-options .choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+    .nye-options button{color:#17121b;cursor:pointer;font:700 14px/1.15 system-ui;background:white;padding:8px;border:2px solid #17121b;border-radius:9px;min-height:42px;text-align:left;display:flex;align-items:center;gap:7px;overflow-wrap:anywhere}
+    .nye-options button:focus-visible{outline:3px solid #6241b9;outline-offset:1px}
+    .nye-options button[aria-pressed=true]{background:#ff90e8;box-shadow:2px 2px #17121b}
+    .nye-options button span{flex:none;display:grid;place-items:center;width:19px;height:19px;border-radius:5px;border:1.5px solid;background:#fff;font-size:13px}
+    .nye-options button[aria-pressed=true] span{background:#17121b;color:white;border-color:#17121b}
+    .nye-options footer button{justify-content:center;padding:10px 14px}
+    .nye-options footer button:last-child{flex:1;background:#ff90e8;box-shadow:2px 2px #17121b}
+    .nye-options footer button:disabled{background:#eee9df;color:#605b55;box-shadow:none;cursor:default}
+    .nye-options p{margin:6px 15px 12px;font-size:13px}
+  `);
+  const heading=el(dialog,'header',row.n);
+  const close=el(heading,'button','✕');close.setAttribute('aria-label','Close');close.onclick=()=>dialog.close();
+  const picks=row.groups.map(()=>[]),updates=[];
+  row.groups.forEach(([label,count,options,repeat],i)=>{
+    const section=el(dialog,'section');section.setAttribute('aria-label',label);
+    const h=el(section,'h3',label);const status=el(h,'small');status.setAttribute('aria-live','polite');
+    const list=el(section,'div');list.className='choices';
+    const buttons=options.map(name=>{
+      const btn=el(list,'button');const mark=el(btn,'span');mark.setAttribute('aria-hidden','true');btn.append(name);
+      btn.onclick=()=>{
+        const chosen=picks[i],idx=chosen.indexOf(name);
+        if(count===1)picks[i]=[name];
+        else if(idx>=0 && (!repeat||chosen.length===count))chosen.splice(idx,1);
+        else if(chosen.length<count)chosen.push(name);
+        else {status.textContent='Deselect one first';return;}
+        refresh();
+      };
+      return ()=>{const qty=picks[i].filter(v=>v===name).length;btn.setAttribute('aria-pressed',String(qty>0));mark.textContent=qty>1?'×'+qty:qty?'✓':'';btn.setAttribute('aria-label',name+(qty>1?' × '+qty:''))};
+    });
+    if(repeat)el(section,'small','Tap twice for two of the same mixer.');
+    updates.push(()=>{const left=count-picks[i].length;status.textContent=left?`Choose ${left}${picks[i].length?' more':''}`:`✓ ${count} selected`;buttons.forEach(fn=>fn())});
+  });
+  if(row.extra)el(dialog,'p','Includes '+row.extra);
+  const footer=el(dialog,'footer');el(footer,'button','Cancel').onclick=()=>dialog.close();
+  const submit=el(footer,'button');
+  function refresh(){updates.forEach(fn=>fn());const left=row.groups.reduce((sum,g,i)=>sum+g[1]-picks[i].length,0);submit.disabled=left>0;submit.textContent=left?`${left} left to choose`:'Add combo';}
+  submit.onclick=()=>{const name=menu.configure(row,picks);if(name&&dialog.open){dialog.close();add(name)}};
+  refresh();dialog.onclose=()=>dialog.remove();document.body.appendChild(dialog);dialog.showModal();return dialog;
 }
