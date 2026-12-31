@@ -39,9 +39,10 @@ export function NyePicker({
     (n) => !!stock[menuOverrideKey(n)]?.outOfStock,
     edits,
   );
+  const fries = rows.find((r) => r.key === "French Fries – Salted");
   const shown = rows.filter(
     (r) =>
-      (!add || !r.out) &&
+      (!add || !r.out || !!r.groups) &&
       (q.trim()
         ? `${r.n} ${r.cat} ${r.groups?.flat(2).join(" ") || ""}`
             .toLowerCase()
@@ -49,7 +50,7 @@ export function NyePicker({
         : r.tab === tab),
   );
   function pick(row: NyeRow) {
-    if (!add) return;
+    if (!add || row.out) return;
     const send = (n: string) => {
       const item = nye.resolve(rows, n);
       if (item) add({ ...item, qty: 1, nyeFixed: true });
@@ -214,8 +215,15 @@ export function NyePicker({
                   </small>
                 )}
                 {!!r.unavailable?.length && (
-                  <small style={{ display: "block" }}>
-                    Unavailable: {r.unavailable.join(", ")}
+                  <small style={{ display: "block", color: "#a42a18", marginTop: 4 }}>
+                    Unavailable: {r.unavailable.map(n => n === "French Fries" ? "French Fries – Salted" : n).join(", ")}
+                    {r.unavailable.includes("French Fries") && (
+                      <span style={{ display: "block" }}>
+                        {fries?.inheritedOut && "General menu: check Salted French Fries. "}
+                        {fries?.manualOut && "NYE Food: check French Fries – Salted. "}
+                        {!add && <button type="button" style={{background:"white",border:"2px solid black",borderRadius:6,padding:6,marginTop:5,fontWeight:800,color:"black"}} onClick={() => {setTab(0); search("French Fries – Salted"); list.current?.scrollTo(0,0);}}>View NYE fries</button>}
+                      </span>
+                    )}
                   </small>
                 )}
               </div>
@@ -230,18 +238,19 @@ export function NyePicker({
               {add && (
                 <button
                   type="button"
+                  disabled={!!r.out}
                   onClick={() => pick(r)}
                   style={{
-                    background: "#ff90e8",
+                    background: r.out ? "#eee" : "#ff90e8",
                     border: "2px solid",
                     borderRadius: 7,
                     padding: 10,
                     color: "black",
                     fontWeight: 800,
-                    cursor: "pointer",
+                    cursor: r.out ? "not-allowed" : "pointer",
                   }}
                 >
-                  {r.groups ? "Choose" : "Add +"}
+                  {r.out ? "Unavailable" : r.groups ? "Choose" : "Add +"}
                 </button>
               )}
             </div>

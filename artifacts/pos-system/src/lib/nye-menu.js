@@ -174,8 +174,9 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
       const candidates=names.flatMap(n=>lookup.get(norm(n))||[]);
       const photo=candidates.concat(lookup.get(norm(photos[r.base]))||[]).find(i=>i.imageUrl&&/^https:\/\//.test(i.imageUrl));
       // A retired FRENCH FRIES SALTED duplicate is not the published Salted French Fries SKU.
-      const stockRows=r.n==='French Fries – Salted'&&lookup.has(norm(r.source))?lookup.get(norm(r.source)):candidates;
-      const out=names.some(blocked)||stockRows.some(i=>blocked(i.n))||[...new Set(stockRows.map(i=>norm(i.n)))].some(k=>lookup.get(k).every(i=>i.oos||i.available===false||i.active===false));
+      const useSource=r.n==='French Fries – Salted'&&lookup.has(norm(r.source));
+      const stockRows=useSource?lookup.get(norm(r.source)):candidates;
+      const out=(useSource?[r.source]:names).some(blocked)||stockRows.some(i=>blocked(i.n))||[...new Set(stockRows.map(i=>norm(i.n)))].some(k=>lookup.get(k).every(i=>i.oos||i.available===false||i.active===false));
       const edit=edits?.[r.n]||{};
       const p=Number.isInteger(edit.price)&&edit.price>0&&edit.price<=999999?edit.price:r.p;
       // The original title is the persistent key, not the current displayed price.
@@ -188,7 +189,7 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
     });
     for(const r of result.filter(i=>i.groups)){
       const required=starters.map(n=>result.find(i=>i.n===(n==='French Fries'?'French Fries – Salted':n)));
-      r.unavailable=starters.filter((n,j)=>!required[j]||required[j].out||blocked(n));
+      r.unavailable=starters.filter((n,j)=>!required[j]||required[j].out||(n==='French Fries'&&!lookup.has(norm(required[j].source))&&blocked(n)));
       if(r.extra&&result.some(i=>i.n==='Water Bottle'&&i.out))r.unavailable.push('Water Bottle');
       if(r.unavailable.length)r.out=true;
       r.nyePrep=starters.map((n,i)=>({n,v:required[i].v,...(required[i].nyeKitchen?{nyeKitchen:required[i].nyeKitchen}:{})}));
