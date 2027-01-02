@@ -33,6 +33,8 @@ export function usePeakPricing(disabled?: boolean): PeakState {
   const pct = active && cfg ? cfg.pct : 0;
   const priceFor = (name: string, p: number): number => {
     if (!active || !cfg) return p;
+    // Both the plain menu key and the configured order line are fixed-price.
+    if (/^Signature Combo (?:[1-4]$|₹[\d,]+(?: \(#[1-4]\))?(?: \/ |$))/i.test(name.trim())) return p;
     // Re-check at the exact moment of use (button tap), not just the last tick.
     if (!isPeakActive(cfg, serverNow())) return p;
     const bases = baseMenuPricesFor(name);

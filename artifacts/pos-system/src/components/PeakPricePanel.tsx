@@ -189,7 +189,7 @@ export default function PeakPricePanel({ currentStaff, overrides, requireManager
             • Applies to FOOD, LIQUOR, NAB and SMOKE on the wallet, Captain and Bar. Prices round to the nearest ₹5.<br />
             • An item keeps the price it had when it was ordered (ordered 10:59 PM = old price).<br />
             • Not applied to Swiggy/Zomato/aggregator tables or to items that already have a discount.<br />
-            • Only the KOT shows "PEAK PRICE +X%". Customer bills omit the note. The public menu PDF does not change.
+            • Bills and KOTs omit the peak price note. The public menu PDF does not change.
           </div>
 
           <div className="flex gap-2 mt-3">

@@ -27,7 +27,7 @@ import { doorTableOccupantAt, doorNowMinutesIST, doorParseClockToMinutes, isTabl
 // 🆕 2026-07-02 (Khushi — 2nd kitchen on ROOFTOP) — synchronous lookup against
 // the rtKitchen menu-override cache (warmed by subscribeToMenuOverrides on
 // Captain/Bar tablets). Fail-open: cold cache → main kitchen, as before.
-import { publishedMenuLines, isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem, peakPrintNote } from "./firestore";
+import { publishedMenuLines, isRtKitchenItem, isRtBarItem, ensureRtKitchenRouting, vegForMenuItem } from "./firestore";
 import { drinkDestinationForFloor, parseBarPrintFloor, printerDestinationForFloor } from "./kot-routing";
 import { durableWritePosBill, mintPosKotDocId } from "./pos-bill-journal";
 import {
@@ -8131,11 +8131,11 @@ export async function printKOT(data: {
       prints,
       status: "pending",
       token: data.token || null,
-      // 🆕 2026-12-09 (owner — PEAK PRICE) — display-only marker on the chit.
+      // Legacy tickets could carry an automatic prefix before the staff note.
       roundNote: (() => {
-        const base = (data.printNonce ? "REPRINT — DO NOT PREPARE AGAIN. " + (data.roundNote || "") : (data.roundNote || "")).toString().trim();
-        const pk = base.includes("PEAK PRICE") ? "" : peakPrintNote(data.items);
-        return (pk ? (base ? pk + " · " + base : pk) : base).slice(0, 120) || null;
+        const note = String(data.roundNote || "").trim().replace(/^PEAK PRICE \+\d+(?:\.\d+)?%(?: · |$)/, "");
+        const warning = data.printNonce ? "REPRINT — DO NOT PREPARE AGAIN. " : "";
+        return (warning + note).trim().slice(0, 120) || null;
       })(),
       punchedBy: (data.punchedBy || "").toString().trim().slice(0, 60) || null,
       punchedAt: data.punchedAt || null,
@@ -8532,7 +8532,7 @@ export async function printBill(data: {
       status: "pending",
       token: data.token || null,
       approvedBy: data.approvedBy || null,
-      // Older bills saved the automatic KOT marker as a suffix. Omit it on
+      // Older bills saved the automatic price marker as a suffix. Omit it on
       // reprints without editing the original invoice or other staff notes.
       notes: (data.isDuplicate
         ? String(data.notes || "").replace(/(?:^| · )PEAK PRICE \+\d+(?:\.\d+)?%$/, "")
