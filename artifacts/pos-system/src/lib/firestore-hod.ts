@@ -8532,12 +8532,11 @@ export async function printBill(data: {
       status: "pending",
       token: data.token || null,
       approvedBy: data.approvedBy || null,
-      // 🆕 2026-12-09 (owner — PEAK PRICE) — display-only "Notes:" marker.
-      notes: (() => {
-        const n = String(data.notes || "");
-        const pk = n.includes("PEAK PRICE") ? "" : peakPrintNote(data.paperItems || data.items);
-        return (pk ? (n ? n + " · " + pk : pk) : n) || null;
-      })(),
+      // Older bills saved the automatic KOT marker as a suffix. Omit it on
+      // reprints without editing the original invoice or other staff notes.
+      notes: (data.isDuplicate
+        ? String(data.notes || "").replace(/(?:^| · )PEAK PRICE \+\d+(?:\.\d+)?%$/, "")
+        : data.notes) || null,
       // createdAt is stamped inside durableWritePosBill (original mint time),
       // unless a reprint backdates it to the ORIGINAL bill's moment.
     }, undefined, data.createdAtIsoOverride);
