@@ -1,5 +1,5 @@
 import {DiningVisits,DiningRequest,alertName} from "./DiningRequests";
-import {NyePicker,nyeLive,validNyeDraft} from "./NyePicker";
+import {SignatureCombos,NyePicker,nyeLive,validNyeDraft} from "./NyePicker";
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactElement, type CSSProperties } from "react";
 import { Link, useLocation } from "wouter";
 import { useStaff } from "@/lib/staff-context";
@@ -1186,6 +1186,7 @@ function EditOrderModal({ round, roundIndex, docId, captainName, bookingRef, tab
           <div style={{ marginTop: 14, paddingTop: 12, borderTop: "2px dashed #000" }}>
             <div style={{ fontSize: 13, fontWeight: 900, color: "#000", marginBottom: 8, letterSpacing: 0.5 }}>➕ ADD ITEMS TO THIS ROUND</div>
       {nyeLive(liveCategories) ? <NyePicker categories={liveCategories} add={item=>setItems(prev=>prev.some(i=>i.n===item.n&&i.p===item.p)?prev.map(i=>i.n===item.n&&i.p===item.p?{...i,qty:i.qty+1}:i):[...prev,item])}/> : <>
+      <SignatureCombos stock={menuOverrides} add={item=>setItems(prev=>prev.some(i=>i.n===item.n&&i.p===item.p)?prev.map(i=>i.n===item.n&&i.p===item.p?{...i,qty:i.qty+1}:i):[...prev,item])} />
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search the whole menu…"
               style={{ width: "100%", padding: "10px 12px", borderRadius: 6, background: "transparent", border: "1px solid #000", color: "#000", fontSize: 15, outline: "none", boxSizing: "border-box", marginBottom: 8, textAlign: "center", fontFamily: "'Manrope','Space Grotesk',sans-serif" }} />
             <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 8 }}>
@@ -4652,6 +4653,7 @@ function AddOrderModal({ docId, tableId, captainName, isPastDate, noPeak, onClos
           + red sub-category strip. Mirrors rms-diner.digitory.com so captains
           see the same shape the customer sees on hodclub.in. */}
       {nyeLive(liveCategories) ? <NyePicker categories={liveCategories} add={item=>setCart(prev=>prev.some(i=>i.n===item.n&&i.p===item.p)?prev.map(i=>i.n===item.n&&i.p===item.p?{...i,qty:i.qty+1}:i):[...prev,item])}/> : <>
+      <SignatureCombos stock={menuOverrides} add={item=>setCart(prev=>prev.some(i=>i.n===item.n&&i.p===item.p)?prev.map(i=>i.n===item.n&&i.p===item.p?{...i,qty:i.qty+1}:i):[...prev,item])} />
       <div style={{ padding: "10px 16px 0", background: "#fff", flexShrink: 0, maxHeight: "55vh", overflowY: "auto" }}>
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search"
           style={{ width: "100%", padding: "12px 14px", borderRadius: 6, background: "transparent", border: "1px solid #000", color: "#000", fontSize: 16, outline: "none", boxSizing: "border-box", marginBottom: 10, textAlign: "center" }} />

@@ -38,6 +38,8 @@ export function createNyeMenu(): {
   id: string;
   labels: string[];
   rows: NyeRow[];
+  packages: {n:string;p:number;t:"drink";alc:true}[];
+  regular(raw:unknown[], override:(name:string)=>{rtBar?:boolean;outOfStock?:boolean}|undefined):NyeRow[];
   prepLines(
     items: import("./firestore-hod").HodOrderItem[],
   ): import("./firestore-hod").HodOrderItem[];

@@ -19,6 +19,9 @@ import {
 } from "@/lib/venue-menu";
 import { sha256 } from "@/lib/firestore-hod";
 import { checkManagerPin } from "@/lib/manager-pin";
+import { createNyeMenu } from "@/lib/nye-menu.js";
+const packages = createNyeMenu().packages;
+const isPackage = (name:string) => packages.some(p => p.n === name);
 import { HOD_MENU_ITEMS } from "@/lib/hod-menu";
 import type { StaffMember, MenuOverride } from "@/lib/types";
 import { centeredTextPrompt, centeredConfirm } from "@/lib/centered-ui";
@@ -155,7 +158,7 @@ export default function MenuEditor({ currentStaff }: Props) {
     const failedNames: string[] = [];
     for (const name of names) {
       const already = isDrinkRouting
-        ? !!overrides[menuOverrideKey(name)]?.rtBar
+        ? (overrides[menuOverrideKey(name)]?.rtBar ?? isPackage(name))
         : !!overrides[menuOverrideKey(name)]?.rtKitchen;
       if (already === goingRt) { skipped++; continue; }
       try {
@@ -342,6 +345,16 @@ export default function MenuEditor({ currentStaff }: Props) {
   const addCategory = async () => {
     const name = await centeredTextPrompt("NEW CATEGORY", "New category name (e.g. Cigarettes, Hookah, Mocktails)", { brutalist: true });
     if (!name) return;
+    if (/^signature\s+combos?$/i.test(name.trim())) {
+      if (tabId !== "liquor") { showNotice("warn", "OPEN LIQUOR", "Select Liquor, then Add Category → Signature Combo."); return; }
+      const found = draft.find(c => c.cat.trim().toLowerCase() === "signature combo");
+      const missing = packages.filter(p => !found?.items.some(i => i.n === p.n));
+      setSearch("Signature Combo");
+      if (!missing.length) { showNotice("warn", "ALREADY ADDED", "All four packages are already listed."); return; }
+      const category = {cat:"Signature Combo",items:[...(found?.items || []), ...missing.map(p=>({...p}))]};
+      setDraft(d => found ? d.map(c=> c===found ? category : c) : [category,...d]);
+      return;
+    }
     setDraft((d) => [...d, { cat: name.trim(), items: [] }]);
   };
   const restoreDefaults = async () => {
@@ -359,6 +372,9 @@ export default function MenuEditor({ currentStaff }: Props) {
     // Sanity: catch obviously bad prices BEFORE the manager-PIN prompt.
     for (const c of draft) {
       for (const it of c.items) {
+        if (isPackage(it.n) && (tabId !== "liquor" || c.cat !== "Signature Combo" || !Number.isSafeInteger(it.p) || it.p < 1 || c.items.filter(i=>i.n===it.n).length!==1)) {
+          showNotice("err", "CHECK SIGNATURE COMBO", "Keep each package in Liquor → Signature Combo with a positive whole-rupee price, listed once."); return;
+        }
         if (!it.n.trim()) { showNotice("err", "CAN'T PUBLISH", `Item with empty name in "${c.cat}". Fix or delete it.`); return; }
         if (!isFinite(it.p) || it.p < 0) { showNotice("err", "CAN'T PUBLISH", `"${it.n}" has an invalid price (${it.p}).`); return; }
       }
@@ -429,7 +445,7 @@ export default function MenuEditor({ currentStaff }: Props) {
   // the old AdminPage bulk button (scope = the entire HOD_MENU_ITEMS list). OOS items
   // auto-skip; writes posMenuOverrides → live-syncs to Captain, Bar & hodclub.in.
   const setBulkDiscount = async () => {
-    const targetItems = HOD_MENU_ITEMS;
+    const targetItems = HOD_MENU_ITEMS.filter(i => !isPackage(i.name));
     const scopeLabel = `ALL ${targetItems.length} menu items`;
     const input = await centeredTextPrompt(
       "BULK DISCOUNT",
@@ -726,14 +742,15 @@ export default function MenuEditor({ currentStaff }: Props) {
               <div className="flex items-center gap-2 mb-2">
                 <h3 className="text-sm flex-1" style={{ color: INK, fontWeight: 900, letterSpacing: 0.3, textTransform: "uppercase" }}>{cat.cat}</h3>
                 <span className="text-xs" style={{ color: "#6B6B63", fontWeight: 700 }}>{cat.items.length} items</span>
-                <button onClick={() => renameCategory(realCi)} className="text-xs px-2 py-1 rounded"
+                <button hidden={cat.cat === "Signature Combo"} onClick={() => renameCategory(realCi)} className="text-xs px-2 py-1 rounded"
                   style={{ background: "#fff", color: INK, border: `2px solid ${INK}`, fontWeight: 800 }}>Rename</button>
                 <button onClick={() => deleteCategory(realCi)} className="text-xs px-2 py-1 rounded"
                   style={{ background: ORANGE, color: INK, border: `2px solid ${INK}`, fontWeight: 800 }}>Delete</button>
-                <button onClick={() => addItem(realCi)} className="text-xs px-2 py-1 rounded"
+                <button hidden={cat.cat === "Signature Combo"} onClick={() => addItem(realCi)} className="text-xs px-2 py-1 rounded"
                   style={{ background: TEAL, color: "#fff", border: `2px solid ${INK}`, fontWeight: 800 }}>+ Item</button>
               </div>
               <div className="space-y-1">
+                {cat.cat === "Signature Combo" && <p style={{color:INK}} className="text-xs font-bold mb-2">Fixed prices · No automatic hike or discount · RT/FF controls affect rooftop tables only</p>}
                 {cat.items.map((item) => {
                   // Same trick as above for item index inside the unfiltered draft.
                   const realIi = draft[realCi]?.items.findIndex((x) => x === draft[realCi].items.find((y) => y.n === item.n && y.p === item.p)) ?? -1;
@@ -785,7 +802,7 @@ export default function MenuEditor({ currentStaff }: Props) {
                         // rooftop selection is keyed by item name, so a rename mid-
                         // selection would silently target the OLD name's override doc
                         // (wrong routing). Tap ✕ Exit Select to edit names again.
-                        readOnly={selectMode}
+                        readOnly={selectMode || isPackage(item.n)}
                         onChange={(e) => { if (!selectMode) updateItem(realCi, ii, { n: e.target.value }); }}
                         className="flex-1 px-2 py-1 rounded text-sm"
                         style={{
@@ -797,10 +814,11 @@ export default function MenuEditor({ currentStaff }: Props) {
                       />
                       <input
                         type="text"
-                        value={item.sub || ""}
+                        value={isPackage(item.n) ? (item.n.endsWith("1") ? "3 cocktails + 2 mocktails" : "Bottle + mixers") : item.sub || ""}
+                        readOnly={isPackage(item.n)}
                         placeholder="sub-cat (e.g. 30ml)"
                         onChange={(e) => updateItem(realCi, ii, { sub: e.target.value || undefined })}
-                        className="w-32 px-2 py-1 rounded text-xs"
+                        className={isPackage(item.n) ? "w-44 px-2 py-1 rounded text-xs" : "w-32 px-2 py-1 rounded text-xs"}
                         style={{ background: "#fff", border: `1px solid ${INK}`, color: "#3D3D3D", fontWeight: 600 }}
                         title="Optional sub-category label (serving size, variant, etc.)"
                       />
@@ -876,7 +894,7 @@ export default function MenuEditor({ currentStaff }: Props) {
                         );
                       })()}
                       {(tabId === "liquor" || tabId === "nab") && (() => {
-                        const isRtBar = !!overrides[menuOverrideKey(item.n)]?.rtBar;
+                        const isRtBar = (overrides[menuOverrideKey(item.n)]?.rtBar ?? isPackage(item.n));
                         return (
                           <button
                             onClick={async () => {

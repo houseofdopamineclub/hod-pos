@@ -107,6 +107,8 @@ export function buildEffectiveMenu(
     for (const cat of tab.categories || []) {
       for (const it of cat?.items || []) {
         if (!it || !it.n) continue;
+        // These require a configured recipe, never a plain one-tap drink.
+        if (tabId === "liquor" && cat.cat === "Signature Combo" && /^Signature Combo [1-4]$/.test(it.n)) continue;
         const slug = menuNameSlug(it.n);
         if (!slug || seen.has(slug)) continue; // dedupe across tabs
         seen.add(slug);

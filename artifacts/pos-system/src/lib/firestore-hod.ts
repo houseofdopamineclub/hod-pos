@@ -2681,7 +2681,7 @@ export async function parkBarOrder(
   const discountPct = Number(meta?.discountPct) > 0 ? Number(meta?.discountPct) : 0;
   const noteClean = (meta?.note || "").toString().trim().slice(0, 120);
   // Same normalization as activateCoverOrder so the round shape is identical.
-  const normItems = items.map((it) => ({ n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}), ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}) }));
+  const normItems = items.map((it) => ({ ...(it.nyePrep ? {nyePrep:it.nyePrep,...(it.nyeBar?{nyeBar:it.nyeBar}:{})} : {}), n: it.n, p: it.p, qty: it.qty, cat: it.cat || "", t: it.t || "drink", alc: it.alc === false ? false : (it.t === "food" ? false : true), ...(typeof it.v === "boolean" ? { v: it.v } : {}), ...(typeof it.note === "string" && it.note.trim() ? { note: it.note.trim().slice(0, 80) } : {}) }));
   if (normItems.length === 0) throw new Error("Nothing to park — cart is empty");
   await withTxnTimeout(runTransaction(db, async (txn) => {
     const snap = await txn.get(ref);

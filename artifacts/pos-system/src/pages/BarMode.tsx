@@ -1,4 +1,4 @@
-import {NyePicker,nyeLive,validNyeDraft} from "./NyePicker";
+import {SignatureCombos,NyePicker,nyeLive,validNyeDraft} from "./NyePicker";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "wouter";
@@ -2601,6 +2601,10 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
         const key='nye:'+item.n,old=prev[key];
         return {...prev,[key]:old?{...old,qty:old.qty+1}:{...item,cat:item.cat||'',menuId:key,t:item.t||'drink',isVeg:item.v}};
       })}/> : <>
+      <SignatureCombos stock={menuOverrides} add={item=>setCart(prev=>{
+        const key='combo:'+item.n,old=prev[key];
+        return {...prev,[key]:old?{...old,qty:old.qty+1}:{...item,cat:item.cat||'',menuId:key,t:item.t||'drink',isVeg:item.v}};
+      })} />
       <div style={{ padding: "10px 16px 0", background: "#fff", flexShrink: 0 }}>
         <input value={searchTerm} onChange={(e) => {
             const v = e.target.value; setSearchTerm(v);
@@ -5665,6 +5669,7 @@ function NcModal({ staffName, priorRows, onClose }: { staffName: string; priorRo
             style={{ padding: "8px 12px", borderRadius: 10, background: "transparent", border: "2px solid #000", color: "#000", fontSize: 12, fontWeight: 900, cursor: "pointer", letterSpacing: 0.5, flexShrink: 0 }}>× DONE</button>
         </div>
       {nyeLive(liveCategories) ? <NyePicker categories={liveCategories} bar add={item=>bumpLine({...item,t:item.t||"drink"},1)}/> : <>
+      <SignatureCombos stock={specialStock} add={item=>bumpLine({...item,t:item.t||"drink"},1)} />
         <div style={{ padding: "10px 16px 0", background: "#fff", flexShrink: 0 }}>
           <input value={pickSearch} onChange={(e) => {
               const v = e.target.value; setPickSearch(v);

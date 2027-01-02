@@ -243,7 +243,23 @@ Big Banyan Rosé (Glass)|715|Big Banyan Rose Glass`);
       })];
     });
   }
-  return {id,labels,rows,hydrate,configure,resolve,prepLines};
+  // Regular inventory is opt-in via the published Liquor category. Recipe keys
+  // stay constant when prices change; no NYE overrides or dates are consulted.
+  const recipes=rows.filter(r=>r.groups).sort((a,b)=>a.p-b.p);
+  const packages=recipes.map((r,i)=>({n:'Signature Combo '+(i+1),p:r.p,t:'drink',alc:true}));
+  function regular(raw,override){
+    return packages.flatMap(({n:key},i)=>{
+      const item=raw.find(r=>r.menuTab==='liquor' && r.menuSection==='Signature Combo' && r.n===key);
+      const flags=override(key)||{};
+      if(!item || !Number.isSafeInteger(item.p) || item.p<1 || item.active===false || item.available===false || (flags.outOfStock??item.oos))return [];
+      const recipe=recipes[i];
+      const n='Signature Combo ₹'+item.p.toLocaleString('en-IN')+' (#'+(i+1)+')';
+      const nyePrep=starters.map(name=>({n:name,v:name==='French Fries'||name==='Mushroom Pepper Dry',
+        ...(name==='French Fries'?{nyeKitchen:'rt_kitchen'}:{})}));
+      return [{...recipe,n,key,tab:1,p:item.p,nyePrep,nyeBar:flags.rtBar===false?'ff_bar':'floor'}];
+    });
+  }
+  return {id,labels,rows,hydrate,configure,resolve,prepLines,packages,regular};
 }
 
 export function chooseNyeCombo(menu,row,add){
@@ -271,7 +287,10 @@ export function chooseNyeCombo(menu,row,add){
     .nye-options footer button{justify-content:center;padding:10px 14px}
     .nye-options footer button:last-child{flex:1;background:#ff90e8;box-shadow:2px 2px #17121b}
     .nye-options footer button:disabled{background:#eee9df;color:#605b55;box-shadow:none;cursor:default}
-    .nye-options p{margin:6px 15px 12px;font-size:13px}
+    .nye-options .included{border-top:1px solid #c9c4bc;padding-top:12px;margin-bottom:12px}
+    .nye-options .included div{display:flex;align-items:center;gap:9px;padding:4px 0;font:650 14px/1.3 system-ui}
+    .nye-options .included b{display:grid;place-items:center;border-radius:50%;width:19px;height:19px;background:#007a49;color:white;font:900 13px system-ui}
+    .nye-options footer strong{font:900 17px system-ui;white-space:nowrap}
   `);
   const heading=el(dialog,'header',row.n);
   const close=el(heading,'button','✕');close.setAttribute('aria-label','Close');close.onclick=()=>dialog.close();
@@ -295,11 +314,17 @@ export function chooseNyeCombo(menu,row,add){
     if(repeat)el(section,'small','Tap twice for two of the same mixer.');
     updates.push(()=>{const left=count-picks[i].length;status.textContent=left?`Choose ${left}${picks[i].length?' more':''}`:`✓ ${count} selected`;buttons.forEach(fn=>fn())});
   });
-  el(dialog,'p','All 4 starters included: '+row.included.join(' · '));
-  if(row.extra)el(dialog,'p','Includes '+row.extra);
-  const footer=el(dialog,'footer');el(footer,'button','Cancel').onclick=()=>dialog.close();
+  function included(title,items){
+    const section=el(dialog,'section');section.className='included';el(section,'h3',title);
+    for(const name of items){
+      const line=el(section,'div');el(line,'b','✓').setAttribute('aria-hidden','true');line.append(name);
+    }
+  }
+  included('Starters included',row.included);
+  if(row.extra)included('Also included',['3 water bottles','Ice']);
+  const footer=el(dialog,'footer');el(footer,'strong','₹'+row.p.toLocaleString('en-IN'));
   const submit=el(footer,'button');
-  function refresh(){updates.forEach(fn=>fn());const left=row.groups.reduce((sum,g,i)=>sum+g[1]-picks[i].length,0);submit.disabled=left>0;submit.textContent=left?`${left} left to choose`:'Add combo';}
+  function refresh(){updates.forEach(fn=>fn());const left=row.groups.reduce((sum,g,i)=>sum+g[1]-picks[i].length,0);submit.disabled=left>0;submit.textContent=left?`${left} left to choose`:'Add to order';}
   submit.onclick=()=>{const name=menu.configure(row,picks);if(name&&dialog.open){dialog.close();add(name)}};
   refresh();dialog.onclose=()=>dialog.remove();document.body.appendChild(dialog);dialog.showModal();return dialog;
 }

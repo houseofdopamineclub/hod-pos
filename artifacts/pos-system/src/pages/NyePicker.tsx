@@ -348,6 +348,29 @@ export function NyePicker({
   );
 }
 
+type ComboStock = Record<string, {outOfStock?:boolean; rtBar?:boolean}>;
+function packageRows(stock:ComboStock) {
+  return nye.regular(publishedMenuLines(), name=>stock[menuOverrideKey(name)]);
+}
+export function SignatureCombos({stock,add}:{stock:ComboStock;add:(item:HodOrderItem)=>void}) {
+  const dialog = useRef<HTMLDialogElement|null>(null);
+  useEffect(()=>()=>dialog.current?.close(),[]);
+  const rows = packageRows(stock);
+  if (!rows.length) return null;
+  return <details style={{background:"#f1ebff",border:"2px solid black",margin:"6px 14px",borderRadius:7,color:"black",flexShrink:0}}>
+    <summary style={{cursor:"pointer",padding:"8px 12px",fontSize:13,fontWeight:900}}>SIGNATURE COMBO · {rows.length} available</summary>
+    <div style={{display:"flex",flexWrap:"wrap",gap:6,padding:"0 8px 8px"}}>
+      {rows.map(row=><button key={row.key} type="button" style={{flex:"1 0 130px",cursor:"pointer",padding:8,borderRadius:6,background:"white",border:"2px solid black",fontWeight:800,fontSize:13}}
+        onClick={()=>{ dialog.current=chooseNyeCombo(nye,row,name=>{
+          const line=nye.resolve(rows,name);
+          if(line)add({...line,qty:1});
+        }); }}>
+        {row.key} · ₹{row.p.toLocaleString("en-IN")} +
+      </button>)}
+    </div>
+  </details>;
+}
+
 export function validNyeDraft(
   items: HodOrderItem[],
   cats: MenuCategory[],
@@ -363,7 +386,12 @@ export function validNyeDraft(
         cats.find((c) => c.id === nye.id)?.nyeItems,
       )
     : nye.rows;
+  const regular = !active && items.some(it => it.nyePrep) ? packageRows(stock) : [];
   const valid = items.every((it) => {
+    if (!active && it.nyePrep) {
+      const combo = nye.resolve(regular,it.n);
+      return !it.nyeFixed && !!combo && combo.p===it.p && combo.nyeBar===it.nyeBar && combo.cat===it.cat;
+    }
     const row = routeNyeLine(nye.resolve(menu, it.n), menu, published);
     return active
       ? it.nyeFixed === true &&
