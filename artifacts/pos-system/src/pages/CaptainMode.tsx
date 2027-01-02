@@ -1,4 +1,5 @@
 import {DiningVisits,DiningRequest,alertName} from "./DiningRequests";
+import { incompleteCombo, comboCorrection } from "@/lib/signature-order";
 import {SignatureCombos,NyePicker,nyeLive,validNyeDraft} from "./NyePicker";
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactElement, type CSSProperties } from "react";
 import { Link, useLocation } from "wouter";
@@ -5334,6 +5335,14 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
   };
 
   const kotSendLocks = useRef(new Set<number>());
+  const checkComboRound = (round: HodTabRound, reprint = false) => {
+    if (!round.items?.some(incompleteCombo)) return true;
+    setKotNotice({ kind: "warn", title: `Round ${round.roundNum} · Incomplete combo`,
+      lines: reprint
+        ? ["Reprint stopped. Verify the original choices with the captain. Do not punch another order."]
+        : ["KOT not sent. Edit this round.", comboCorrection] });
+    return false;
+  };
   const handleServe = async (roundIdx: number, reprint = false) => {
     if (isPastDate) { setKotNotice({ kind: "warn", title: "⏪ Past night", lines: ["Can't print KOT on a past night.", "Switch the date to tonight first."] }); return; }
     // ⚡ 2026-06-25 — FULLY OPTIMISTIC KOT. The round we're printing is already in
@@ -5346,6 +5355,7 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
     const round = (r.tabRounds || [])[roundIdx];
     if (!round) return;
     if (busy === `serve-${roundIdx}` || kotSendLocks.current.has(roundIdx)) return;
+    if (!checkComboRound(round, reprint)) return;
     kotSendLocks.current.add(roundIdx);
     // A lock covers both the dialog and the async send, including rapid taps.
     window.setTimeout(() => kotSendLocks.current.delete(roundIdx), 30000);
@@ -5422,6 +5432,11 @@ function TableCard({ r, captainName, playAlert, existingTables, allReservations,
       .map(({ i }) => i);
     if (pendingIdxs.length === 0) return;
     if (busy === "serve-all") return;
+    // Check before activating ANY round; never partially send a batch on validation failure.
+    if (pendingIdxs.some(idx => {
+      const rd = r.tabRounds![idx];
+      return isLivePreparingRound(rd) && !checkComboRound(rd);
+    })) return;
     setBusy("serve-all");
     // Derive floor from TABLE ID, not tablet localStorage — matches bill logic
     // and BarMode. Captain may use any tablet; routing must follow the table.

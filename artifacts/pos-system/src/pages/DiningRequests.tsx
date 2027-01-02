@@ -1,4 +1,5 @@
 import { useState, useRef } from "react";
+import { incompleteCombo } from "@/lib/signature-order";
 import { auth } from "@/lib/firebase";
 import {
   markRoundActivated,
@@ -133,6 +134,10 @@ export function DiningRequest({
         const r = await call<Review>(op, id);
         setInfo(r);
         setTarget(r.seats.length ? "" : "new");
+        return;
+      }
+      if (op === "approve" && info?.items.some(incompleteCombo)) {
+        setErr("Incomplete Signature Combo. Ask the guest to choose the drinks again before approval.");
         return;
       }
       const response = await call<Receipt>(op, id, {

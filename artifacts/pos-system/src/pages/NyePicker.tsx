@@ -1,4 +1,5 @@
 import { useNyeBarControls } from "./useNyeBarControls";
+import { incompleteCombo, comboCorrection } from "@/lib/signature-order";
 import { nyeBarMenu } from "@/lib/nye-bar";
 import { isConti, routeNyeLine } from "@/lib/nye-routing.js";
 import { NyeItemEditor } from "./NyeItemEditor";
@@ -358,7 +359,7 @@ export function SignatureCombos({stock,add}:{stock:ComboStock;add:(item:HodOrder
   const rows = packageRows(stock);
   if (!rows.length) return null;
   return <details style={{background:"#f1ebff",border:"2px solid black",margin:"6px 14px",borderRadius:7,color:"black",flexShrink:0}}>
-    <summary style={{cursor:"pointer",padding:"8px 12px",fontSize:13,fontWeight:900}}>SIGNATURE COMBO · {rows.length} available</summary>
+    <summary style={{cursor:"pointer",padding:"8px 12px",fontSize:13,fontWeight:900}}>SIGNATURE COMBO · {rows.length} available · Choose drinks</summary>
     <div style={{display:"flex",flexWrap:"wrap",gap:6,padding:"0 8px 8px"}}>
       {rows.map(row=><button key={row.key} type="button" style={{flex:"1 0 130px",cursor:"pointer",padding:8,borderRadius:6,background:"white",border:"2px solid black",fontWeight:800,fontSize:13}}
         onClick={()=>{ dialog.current=chooseNyeCombo(nye,row,name=>{
@@ -377,6 +378,10 @@ export function validNyeDraft(
   stock: Record<string, { outOfStock?: boolean }>,
 ) {
   if (!items.length) return true;
+  if (items.some(incompleteCombo)) {
+    window.alert(comboCorrection);
+    return false;
+  }
   const active = nyeLive(cats);
   const published = publishedMenuLines();
   const menu = active
@@ -390,7 +395,9 @@ export function validNyeDraft(
   const valid = items.every((it) => {
     if (!active && it.nyePrep) {
       const combo = nye.resolve(regular,it.n);
-      return !it.nyeFixed && !!combo && combo.p===it.p && combo.nyeBar===it.nyeBar && combo.cat===it.cat;
+      return !it.nyeFixed && !!combo && combo.p===it.p && combo.nyeBar===it.nyeBar && combo.cat===it.cat &&
+        combo.t===it.t && combo.alc===it.alc && combo.nyePrep?.every(p=>
+          it.nyePrep?.some(actual=>actual.n===p.n && actual.v===p.v && actual.nyeKitchen===p.nyeKitchen));
     }
     const row = routeNyeLine(nye.resolve(menu, it.n), menu, published);
     return active

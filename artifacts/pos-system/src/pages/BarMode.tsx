@@ -1,4 +1,5 @@
 import {SignatureCombos,NyePicker,nyeLive,validNyeDraft} from "./NyePicker";
+import { incompleteCombo, comboCorrection } from "@/lib/signature-order";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "wouter";
@@ -1026,6 +1027,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
     // Both cases auto-SEND right after collecting, so preflight the gates.
     const willAutoSend = walkin || (hasItems && deficit > 0);
     if (willAutoSend) {
+      if (preOrderItems.some(incompleteCombo)) { showToast(comboCorrection); return; }
       // PREFLIGHT the gates BEFORE charging — never collect money if the order can't be
       // sent right after (the 30s activate cooldown / webhook-tick gate would make the
       // immediately-following doActivate throw, leaving cash collected with no round).
@@ -1354,6 +1356,7 @@ function WalletOverlay({ cover, staffName, onClose, openNonce, onSwitchCover }: 
   // debited the wallet but printed NO KOT and NO bill — on 31 Jul that left
   // ₹3,980 of HODENT504142's wallet with no KOT and no invoice anywhere.
   const doActivate = async (alsoBill: boolean = false, balanceOverride?: number, tendersOverride?: Array<{ method: string; amount: number }>, pendingDirectOverride?: number, forceActivate: boolean = false) => {
+    if (preOrderItems.some(incompleteCombo)) { showToast(comboCorrection); return false; }
     if(!validNyeDraft(Object.values(cart),liveCategories,menuOverrides))return false;
     // 🆕 2026-07-31 (review) — SYNCHRONOUS re-entrancy lock. actBusy state
     // updates async, so a rapid double-tap could enter doActivate twice in the
